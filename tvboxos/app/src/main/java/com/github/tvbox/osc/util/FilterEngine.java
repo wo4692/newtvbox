@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 
 /**
  * 客户端筛选核心规则：
- * 1) 片名严格搜索（完全一致或片名是关键词的严格子集）
+ * 1) 片名关键词搜索（片名包含关键词，过滤解说/预告等衍生内容）
  * 2) 类型（genre）多选取交集
  * 3) 评分下限 6+ / 7+ / 8+ / 9+
  * 4) 数据源「需绑定账号/可能失效」诊断与低价值源识别
@@ -73,15 +73,32 @@ public final class FilterEngine {
         return s.replaceAll(SUFFIX, "");
     }
 
-    /** 严格匹配：完全一致，或片名是关键词的严格子集（如「梦响年代 全22集」命中「梦响年代」）。 */
+    /** 解说/预告等非正片衍生词：搜索正片时不混入。 */
+    private static final String[] DERIVATIVE_WORDS = {"解说", "预告", "花絮", "混剪", "速看", "盘点", "精彩片段", "番外"};
+
+    private static boolean hasDerivativeWord(String s) {
+        if (s == null) return false;
+        for (String w : DERIVATIVE_WORDS) {
+            if (s.contains(w)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 关键词匹配：片名包含关键词即命中（如「哈利」命中「哈利·波特与魔法石」、
+     * 「庆余年」命中「庆余年第二季」）；仅排除「解说/预告/花絮/番外」等衍生内容，
+     * 除非关键词本身就包含这些词。
+     */
     public static boolean strictTitleMatch(String query, String title) {
         String q = normalizeTitle(query);
         String t = normalizeTitle(title);
         if (q.length() == 0 || t.length() == 0) return false;
-        return q.equals(t) || (t.length() < q.length() && q.contains(t));
+        if (!t.contains(q)) return false;
+        if (!q.equals(t) && hasDerivativeWord(t) && !hasDerivativeWord(q)) return false;
+        return true;
     }
 
-    /** 模糊匹配（对照用）：关键词是片名的子串即命中。 */
+    /** 模糊匹配（关闭严格模式时的对照实现）：只要片名包含关键词即命中，不过滤衍生内容。 */
     public static boolean looseTitleMatch(String query, String title) {
         String q = normalizeTitle(query);
         String t = normalizeTitle(title);

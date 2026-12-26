@@ -105,7 +105,7 @@ public class SearchHelper {
         if (videos != null) {
             for (Movie.Video video : videos) {
                 if (video == null) continue;
-                // 片名严格模式：完全一致，或片名是关键词的严格子集；搜索目录项保留
+                // 关键词搜索：片名包含关键词即命中（过滤解说/预告等衍生内容）；搜索目录项保留
                 if ("folder".equals(video.tag) || FilterEngine.strictTitleMatch(searchTitle, video.name)) {
                     results.add(video);
                 }

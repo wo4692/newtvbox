@@ -486,11 +486,11 @@
         '<aside class="source-sidebar" id="source-sidebar">' + renderSearchSidebar() + '</aside>' +
         '<section class="search-panel">' +
           '<div class="search-bar">' +
-            '<input type="text" id="search-input" placeholder="输入片名，严格匹配完全一致或严格子集…" value="' + esc(state.query) + '" />' +
+            '<input type="text" id="search-input" placeholder="输入片名关键词，如 哈利 / 庆余年…" value="' + esc(state.query) + '" />' +
             '<label class="strict-pill' + (state.strict ? ' on' : '') + '" id="strict-pill">' +
               '<input type="checkbox" id="strict-checkbox"' + (state.strict ? ' checked' : '') + ' /> 片名严格模式' +
             '</label>' +
-            '<div class="strict-tip">严格模式：仅显示「片名与关键词完全一致」或「片名是关键词严格子集」的影片；' +
+            '<div class="strict-tip">关键词模式：显示片名包含关键词的影片（如「哈利」命中「哈利·波特」）；' +
               '例如搜「梦响年代 全22集」命中「梦响年代」，不会显示「梦响年代：番外篇」「梦响年代解说」。</div>' +
           '</div>' +
           '<div class="result-count" id="search-count" style="margin-bottom:12px"></div>' +

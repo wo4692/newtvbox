@@ -13,8 +13,8 @@ android {
     defaultConfig {
         applicationId 'com.github.tvbox.osc.jun'
         targetSdkVersion 28
-        versionCode 302
-        versionName '3.0.2'
+        versionCode 303
+        versionName '3.0.3'
         multiDexEnabled true
         //设置room的Schema的位置
         javaCompileOptions {

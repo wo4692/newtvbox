@@ -26,14 +26,28 @@
    *   2) 或片名是关键词的严格子集（如搜「梦响年代 全22集」命中「梦响年代」）。
    * 不会命中「梦响年代番外篇」「梦响年代解说」这类含额外字样的无关影片。
    */
+  var DERIVATIVE_WORDS = ['解说', '预告', '花絮', '混剪', '速看', '盘点', '精彩片段', '番外'];
+
+  function hasDerivativeWord(s) {
+    if (!s) return false;
+    return DERIVATIVE_WORDS.some(function (w) { return s.indexOf(w) !== -1; });
+  }
+
+  /**
+   * 关键词匹配：片名包含关键词即命中（如「哈利」命中「哈利·波特与魔法石」、
+   * 「庆余年」命中「庆余年第二季」）；仅排除解说/预告/花絮/番外等衍生内容，
+   * 除非关键词本身就包含这些词。
+   */
   function strictTitleMatch(query, title) {
     var q = normalizeTitle(query);
     var t = normalizeTitle(title);
     if (!q || !t) return false;
-    return q === t || (t.length < q.length && q.indexOf(t) !== -1);
+    if (t.indexOf(q) === -1) return false;
+    if (q !== t && hasDerivativeWord(t) && !hasDerivativeWord(q)) return false;
+    return true;
   }
 
-  /** 模糊匹配（对照用）：关键词只要是片名的子串即命中。 */
+  /** 模糊匹配（关闭严格模式时的对照实现）：只要片名包含关键词即命中，不过滤衍生内容。 */
   function looseTitleMatch(query, title) {
     var q = normalizeTitle(query);
     var t = normalizeTitle(title);

@@ -1678,7 +1678,7 @@ public class DetailActivity extends BaseActivity {
                 // 去除当前相同的影片
                 if (video.sourceKey.equals(sourceKey) && video.id.equals(vodId))
                     continue;
-                // 快搜同样使用片名严格模式
+                // 快搜同样使用关键词匹配（片名包含关键词）
                 if (!FilterEngine.strictTitleMatch(searchTitle, video.name))
                     continue;
                 data.add(video);

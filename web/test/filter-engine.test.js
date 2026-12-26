@@ -47,12 +47,15 @@ test('评分下限 6+/7+/8+/9+ 为累计阈值（大于该分值，不是区间�
   assert.equal(F.filterItems(items, { minRating: 9.5 }).items.length, 0);
 });
 
-test('严格片名搜索：完全一致或片名是关键词严格子集', () => {
+test('关键词搜索：片名包含关键词即命中，过滤解说/番外等衍生内容', () => {
   assert.equal(F.strictTitleMatch('梦响年代', '梦响年代'), true);
   assert.equal(F.strictTitleMatch('梦响年代 全22集', '梦响年代'), true);
   assert.equal(F.strictTitleMatch('梦响年代', '梦响年代：番外篇'), false);
   assert.equal(F.strictTitleMatch('梦响年代', '梦响年代解说'), false);
-  assert.equal(F.strictTitleMatch('哈利波特', '哈利·波特与魔法石'), false);
+  assert.equal(F.strictTitleMatch('梦响年代 番外', '梦响年代：番外篇'), true);
+  assert.equal(F.strictTitleMatch('哈利波特', '哈利·波特与魔法石'), true);
+  assert.equal(F.strictTitleMatch('哈利', '哈利·波特与魔法石'), true);
+  assert.equal(F.strictTitleMatch('庆余年', '庆余年第二季'), true);
   assert.equal(F.strictTitleMatch('', '梦响年代'), false);
   assert.equal(F.looseTitleMatch('梦响年代', '梦响年代：番外篇'), true);
 });
@@ -64,6 +67,9 @@ test('搜索严格模式可过滤无关结果并兼容模糊模式', () => {
   assert.deepEqual(loose.items.map(i => i.id), ['1', '2', '3']);
   const withEpisode = F.filterItems(items, { query: '梦响年代 全22集', strict: true });
   assert.deepEqual(withEpisode.items.map(i => i.id), ['1']);
+  const partial = F.filterItems(items, { query: '梦响', strict: true });
+  assert.deepEqual(partial.items.map(i => i.id), ['1']);
+  assert.equal(F.strictTitleMatch('梦响', '梦响年代'), true);
 });
 
 test('数据源显示定制与筛选组合', () => {
