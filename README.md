@@ -63,6 +63,17 @@ GitHub 加速前缀可选：`https://github.moeyy.xyz`、`https://mirror.ghproxy
 3. 部分源依赖网络环境，无法访问时请自行配置代理或更换网络；不同客户端对代理的支持不同，部分源只能通过系统代理或 VPN 生效。
 4. Python 源需要客户端自带 Python 运行时；JS 源需要客户端支持 QuickJS/JS 运行时。
 
+## new tvbox Android TV / 手机 APK（`android/`）
+
+主交付物为原生 Android APK（`newtvbox-tv.apk`，包名 `com.tvbox.newtvbox`，`minSdk 21 / targetSdk 33`），同时声明 `LAUNCHER` 与 `LEANBACK_LAUNCHER`，触屏与遥控器均非必需，TV 与手机通用。无第三方依赖，可离线编译：`ANDROID_SDK_ROOT=<sdk> bash android/build.sh <输出.apk>`。
+
+- **电影/电视筛选**：类型（genre）多选且**取交集**，叠加 `全部 / 6+ / 7+ / 8+ / 9+` 评分下限，实时显示交集与命中数。
+- **数据源定制**：左栏默认仅展示 8 个常用精选源，自动屏蔽无意义/非点播源，其余折叠到「更多数据源」「已屏蔽/失效」；左栏行与「设置 → 左栏数据源显示定制」双向同步（常用 / 显示 / 屏蔽三态 + 自动过滤总开关），按配置地址独立持久化；遥控器方向键导航并保留焦点。
+- **搜索片名严格模式**（默认开启）：归一化后完全一致或严格子集才显示，可一键切模糊对照。
+- **接口配置地址**：设置中可填入 TVBox 配置 JSON 地址（内置饭太硬 `config-fty.json`），也可导入本地配置文件；可选填入标准苹果 CMS VOD JSON 接口（`?ac=detail&wd=` / `?ac=list`）或导入片库 JSON 以获得真实片单。
+
+> 说明：饭太硬 `csp_*` 等私有源的抓取与播放依赖对应客户端 spider 运行时，本 APK 负责配置解析、精选数据源定制、交集筛选与严格搜索。核心逻辑 `android/src/com/tvbox/newtvbox/FilterEngine.java` 与 `web/filter-engine.js` 一致。
+
 ## new tvbox 网页端 · 定制筛选版（`web/`）
 
 可直接打开 `web/index.html`，或启动本地服务：`python3 -m http.server 8765` 后访问 `http://localhost:8765/web/index.html`。顶部「接口配置地址」可填入饭太硬 `fty.json` 等 TVBox 配置地址（内置 `../fty.json` 快捷按钮），自动读取 `sites` 生成左栏数据源。
