@@ -95,6 +95,13 @@ public class DetailActivity extends BaseActivity {
     private static final String STATE_FULL_WINDOWS = "detail_full_windows";
     private static final String DETAIL_FALLBACK_SEARCH_TAG = "detail_fallback_search";
     public static final String EXTRA_DETAIL_FALLBACK_CANDIDATES = "detailFallbackCandidates";
+    /** v3.1.0：由 WorkDetailActivity 预检通过后直达全屏播放。 */
+    public static final String EXTRA_AUTO_PLAY = "autoPlay";
+    public static final String EXTRA_AUTO_PLAY_FLAG = "autoPlayFlag";
+    public static final String EXTRA_AUTO_PLAY_INDEX = "autoPlayIndex";
+    private boolean autoPlayPending = false;
+    private String autoPlayFlag = "";
+    private int autoPlayIndex = 0;
     private static final int DETAIL_FALLBACK_MAX_SEARCH = 20;
     private static final long DETAIL_FALLBACK_SEARCH_TIMEOUT_MS = 8000L;
     private static final long DETAIL_FALLBACK_DETAIL_TIMEOUT_MS = 6000L;
@@ -634,6 +641,39 @@ public class DetailActivity extends BaseActivity {
         mCheckSources = SearchHelper.getSourcesForSearch();
     }
 
+    /**
+     * v3.1.0：应用 WorkDetailActivity 传入的 autoPlay 线路/集数覆盖。
+     *
+     * <p>审查 S6 / I13：</p>
+     * <ul>
+     *   <li>详情为空/无剧集时<b>不消费</b> pending，等后续有效 detailResult 再尝试；</li>
+     *   <li>指定了 autoPlayFlag 但该线路已不存在时返回 false（不静默播默认线路/第 1 集），并消费 pending；</li>
+     *   <li>成功后只消费一次。</li>
+     * </ul>
+     *
+     * @return true 表示本次详情加载需要自动全屏起播
+     */
+    private boolean applyAutoPlayOverride() {
+        if (!autoPlayPending) return false;
+        if (vodInfo == null || vodInfo.seriesMap == null || vodInfo.seriesMap.isEmpty()) {
+            // 保留 pending，等有效详情回调再判断
+            return false;
+        }
+        autoPlayPending = false;
+        if (!TextUtils.isEmpty(autoPlayFlag)) {
+            if (!vodInfo.seriesMap.containsKey(autoPlayFlag)) {
+                autoPlayFlag = "";
+                autoPlayIndex = 0;
+                return false;
+            }
+            vodInfo.playFlag = autoPlayFlag;
+            vodInfo.playIndex = Math.max(autoPlayIndex, 0);
+        }
+        autoPlayFlag = "";
+        autoPlayIndex = 0;
+        return true;
+    }
+
     private List<Runnable> pauseRunnable = null;
 
     private void jumpToPlay() {
@@ -947,6 +987,8 @@ public class DetailActivity extends BaseActivity {
 
                         restoreDetailFallbackEpisode();
                         resetDetailFallback();
+                        // v3.1.0：命中 autoPlay 时覆盖线路/集数（在选 flag 与 clamp 之前生效）
+                        boolean autoPlayNow = applyAutoPlayOverride();
                         List<VodInfo.VodSeries> playingSeriesList = vodInfo.seriesMap.get(vodInfo.playFlag);
                         vodInfo.playIndex = Math.max(0, Math.min(vodInfo.playIndex, playingSeriesList.size() - 1));
 
@@ -965,7 +1007,13 @@ public class DetailActivity extends BaseActivity {
                         mGridViewFlag.scrollToPosition(flagScrollTo);
 
                         refreshList();
-                        if (showPreview) {
+                        if (autoPlayNow) {
+                            // v3.1.0（审查 S6/I4）：先 jumpToPlay() 创建/绑定 PlayFragment，再进全屏；
+                            // 不再把 previewPlayerBlock 置 VISIBLE（全屏后它会遮挡播放器并抢焦点）
+                            jumpToPlay();
+                            enterFullPreview();
+                            toggleSubtitleTextSize();
+                        } else if (showPreview) {
                             jumpToPlay();
                             llPlayerFragmentContainer.setVisibility(View.VISIBLE);
                             llPlayerFragmentContainerBlock.setVisibility(View.VISIBLE);
@@ -1020,6 +1068,10 @@ public class DetailActivity extends BaseActivity {
             if (fallbackCandidates instanceof ArrayList) {
                 cacheDetailFallbackCandidates(vod_name, (ArrayList<Movie.Video>) fallbackCandidates);
             }
+            // v3.1.0：预检通过后自动起播（可选指定线路/集数）
+            autoPlayPending = bundle.getBoolean(EXTRA_AUTO_PLAY, false);
+            autoPlayFlag = bundle.getString(EXTRA_AUTO_PLAY_FLAG, "");
+            autoPlayIndex = bundle.getInt(EXTRA_AUTO_PLAY_INDEX, 0);
             loadDetail(bundle.getString("id", null), bundle.getString("sourceKey", ""));
         }
     }

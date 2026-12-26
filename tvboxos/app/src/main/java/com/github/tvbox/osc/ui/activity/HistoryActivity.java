@@ -128,22 +128,10 @@ public class HistoryActivity extends BaseActivity {
                         historyAdapter.remove(position);
                         RoomDataManger.deleteVodRecord(vodInfo.sourceKey, vodInfo);
                     } else {
-                        Bundle bundle = new Bundle();
-                        bundle.putString("id", vodInfo.id);
-                        bundle.putString("sourceKey", vodInfo.sourceKey);
+                        // v3.1.0（审查 S1）：无论源是否存活都进入新详情页；源失效时仍带原接口
+                        // title/type/area/lang/actor/director/des，由右栏按标题匹配可见源
                         SourceBean sourceBean = ApiConfig.get().getSource(vodInfo.sourceKey);
-                        if(sourceBean!=null){
-                            bundle.putString("title", vodInfo.name);
-                            bundle.putString("picture", vodInfo.pic);
-                            jumpActivity(DetailActivity.class, bundle);
-                        }else {
-                            bundle.putString("title", vodInfo.name);
-                            if(Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)){
-                                jumpActivity(FastSearchActivity.class, bundle);
-                            }else {
-                                jumpActivity(SearchActivity.class, bundle);
-                            }
-                        }
+                        com.github.tvbox.osc.pin.entry.WorkEntry.openFromHistory(mContext, vodInfo, sourceBean != null);
                     }
                 }
             }

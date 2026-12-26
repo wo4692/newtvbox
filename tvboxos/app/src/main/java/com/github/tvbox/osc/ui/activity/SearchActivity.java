@@ -113,6 +113,7 @@ public class SearchActivity extends BaseActivity {
     private ImageView tvHistoryClear;
     private SearchKeyboard keyboard;
     private SearchAdapter searchAdapter;
+    private com.github.tvbox.osc.pin.ui.adapter.PinSearchAdapter pinSearchAdapter;
     private PinyinAdapter wordAdapter;
     private PinyinAdapter hotWordAdapter;
     private String searchTitle = "";
@@ -218,6 +219,18 @@ public class SearchActivity extends BaseActivity {
                 if (video != null) {
                     openSearchVideo(video);
                 }
+            }
+        });
+        // v3.1.0：片库搜索结果（exact + title 去重）走独立适配器，点击进新详情页
+        pinSearchAdapter = new com.github.tvbox.osc.pin.ui.adapter.PinSearchAdapter();
+        pinSearchAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+            @Override
+            public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                FastClickCheckUtil.check(view);
+                if (position < 0 || position >= pinSearchAdapter.getData().size()) return;
+                com.github.tvbox.osc.pin.model.PinWork work = pinSearchAdapter.getData().get(position);
+                com.github.tvbox.osc.pin.entry.WorkEntry.openFromPin(mContext, work,
+                        com.github.tvbox.osc.pin.entry.WorkEntry.FROM_SEARCH);
             }
         });
         wordsSwitch.setOnClickListener(new View.OnClickListener() {
@@ -548,7 +561,71 @@ public class SearchActivity extends BaseActivity {
         bundle.putString("title", video.name);
         bundle.putString("picture", video.pic);
         putDetailFallbackCandidates(bundle, video);
-        jumpActivity(DetailActivity.class, bundle);
+        // v3.1.0（回滚态 legacySiteSearch=true 的旧逐站点搜索结果）：统一进新详情页
+        com.github.tvbox.osc.pin.entry.WorkEntry.openFromVideo(mContext, video,
+                com.github.tvbox.osc.pin.entry.WorkEntry.FROM_SEARCH);
+    }
+
+    // ---------------- v3.1.0 片库搜索 ----------------
+
+    private int pinSearchSeq = 0;
+
+    /** 切到片库搜索前，停掉可能仍在跑的旧逐站点搜索任务。 */
+    private void resetLegacySearchState() {
+        try {
+            if (searchExecutorService != null) {
+                searchExecutorService.shutdownNow();
+                searchExecutorService = null;
+                JsLoader.stopAll();
+            }
+            if (searchTimeoutExecutor != null) {
+                searchTimeoutExecutor.shutdownNow();
+                searchTimeoutExecutor = null;
+            }
+        } catch (Throwable ignored) {
+        }
+        allRunCount.set(0);
+        pendingSearchKeys.clear();
+        waitingSearchTasks.clear();
+        startedSearchKeys.clear();
+        releasedSearchKeys.clear();
+        currentSearchToken = String.valueOf(searchTokenSeq.incrementAndGet());
+        searchPaused = false;
+    }
+
+    private void searchByPin(String title) {
+        final int seq = ++pinSearchSeq;
+        resetLegacySearchState();
+        mGridView.setAdapter(pinSearchAdapter);
+        pinSearchAdapter.setNewData(new ArrayList<com.github.tvbox.osc.pin.model.PinWork>());
+        mGridView.setVisibility(View.INVISIBLE);
+        // 审查 I6：片库模式下隐藏旧「指定搜索源」按钮（对片库结果无影响，避免误导）
+        if (tvSearchCheckboxBtn != null) tvSearchCheckboxBtn.setVisibility(View.GONE);
+        showLoading();
+        com.github.tvbox.osc.pin.api.PinRepository.search(title, 20, 0,
+                new com.github.tvbox.osc.pin.api.PinRepository.SearchCallback() {
+                    @Override
+                    public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result,
+                                         com.github.tvbox.osc.pin.api.PinException error) {
+                        if (isFinishing() || seq != pinSearchSeq) return;
+                        // 审查 N2：失败（有 error）与「无结果」区分开，失败给出友好文案提示
+                        if (error != null || result == null) {
+                            String msg = com.github.tvbox.osc.pin.PinText.friendlyError(
+                                    error == null ? "" : error.getMessage(),
+                                    "网络或服务异常，请重试");
+                            showEmpty();
+                            Toast.makeText(mContext, "搜索失败：" + msg, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (result.works == null || result.works.isEmpty()) {
+                            showEmpty();
+                            return;
+                        }
+                        showSuccess();
+                        mGridView.setVisibility(View.VISIBLE);
+                        pinSearchAdapter.setNewData(new ArrayList<>(result.works));
+                    }
+                });
     }
 
     @Override
@@ -758,6 +835,13 @@ public class SearchActivity extends BaseActivity {
 
         this.searchTitle = title;
         mGridView.setVisibility(View.INVISIBLE);
+        if (!com.github.tvbox.osc.pin.PinConfig.legacySiteSearch()) {
+            // v3.1.0：默认走片库搜索（旧逐站点搜索停用，PIN_LEGACY_SEARCH=true 可一键回滚）
+            searchByPin(title);
+            return;
+        }
+        // 回滚态：恢复旧的「指定搜索源」按钮
+        if (tvSearchCheckboxBtn != null) tvSearchCheckboxBtn.setVisibility(View.VISIBLE);
         searchAdapter.setNewData(new ArrayList<>());
         searchResult();
     }

@@ -7,15 +7,28 @@ if (hasReleaseSigning) {
     signingPropsFile.withInputStream { signingProps.load(it) }
 }
 
+// v3.1.0: TMDB 凭据（本地 gitignored 文件，不随仓库分发）；缺失时为空串，运行时自动跳过 TMDB 兜底
+def tmdbPropsFile = rootProject.file('tmdb.properties')
+def tmdbProps = new Properties()
+if (tmdbPropsFile.exists()) {
+    tmdbPropsFile.withInputStream { tmdbProps.load(it) }
+}
+def tmdbToken = (tmdbProps['tmdbToken'] ?: '').toString().replace('"', '').trim()
+def tmdbApiKey = (tmdbProps['tmdbApiKey'] ?: '').toString().replace('"', '').trim()
+def pinBaseUrl = 'https://api.truegrid.cc.cd'
+
 android {
     compileSdkVersion 33
 
     defaultConfig {
         applicationId 'com.github.tvbox.osc.jun'
         targetSdkVersion 28
-        versionCode 303
-        versionName '3.0.3'
+        versionCode 310
+        versionName '3.1.0'
         multiDexEnabled true
+        buildConfigField "String", "TMDB_TOKEN", "\"${tmdbToken}\""
+        buildConfigField "String", "TMDB_API_KEY", "\"${tmdbApiKey}\""
+        buildConfigField "String", "PIN_BASE_URL", "\"${pinBaseUrl}\""
         //设置room的Schema的位置
         javaCompileOptions {
             annotationProcessorOptions {

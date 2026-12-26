@@ -16,4 +16,13 @@
         android:textColor="@color/dialog_text_primary"
         android:textSize="@dimen/ts_24" />
 
+    <!-- v3.1.0：TMDB 免责声明 -->
+    <TextView
+        android:layout_width="@dimen/vs_600"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_20"
+        android:text="元数据说明：部分影片元数据来自 TMDB。\nThis product uses the TMDB API but is not endorsed or certified by TMDB."
+        android:textColor="@color/dialog_text_hint"
+        android:textSize="@dimen/ts_20" />
+
 </LinearLayout>

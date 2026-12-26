@@ -66,5 +66,22 @@ public class HawkConfig {
     public static final String DANMU_SIZE_SCALE = "danmu_size_scale";
     public static final String DANMU_RANDOM_COLOR = "danmu_random_color";
     public static final String DANMU_API = "danmu_api";
+
+    // ===== v3.1.0 片库 / 元数据（Settings 可覆盖）=====
+    /** 片库 API Base（默认 https://api.truegrid.cc.cd） */
+    public static final String PIN_API_BASE = "pin_api_base";
+    /** 回滚开关：true 时恢复旧「逐站点搜索」 */
+    public static final String PIN_LEGACY_SEARCH = "pin_legacy_search";
+    /** 题材字典缓存：channel -> {ts, items:[{id,name}]}（7 天 TTL） */
+    public static final String PIN_GENRE_CACHE_V1 = "pin_genre_cache_v1";
+    /** 上次所选频道：movie / series / variety / anime */
+    public static final String PIN_FILTER_CHANNEL = "pin_filter_channel";
+    /** TMDB API Base（默认 https://api.tmdb.org/3） */
+    public static final String TMDB_API_BASE = "tmdb_api_base";
+    /** TMDB Bearer Token 覆盖值（空则使用 BuildConfig.TMDB_TOKEN） */
+    public static final String TMDB_TOKEN = "tmdb_token";
+    /** TMDB 兜底总开关（false 时跳过第 ④ 步） */
+    public static final String TMDB_ENABLED = "tmdb_enabled";
+
     public static boolean hotVodDelete;
 }

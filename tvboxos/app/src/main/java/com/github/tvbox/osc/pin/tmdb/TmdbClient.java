@@ -1,0 +1,364 @@
+package com.github.tvbox.osc.pin.tmdb;
+
+import android.text.TextUtils;
+
+import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.api.PinException;
+import com.github.tvbox.osc.util.MD5;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+
+/**
+ * TMDB v3 客户端。
+ * <ul>
+ *   <li>默认基址 {@code https://api.tmdb.org/3}（实测 {@code api.themoviedb.org} 在部分网络不可达），设置页可改</li>
+ *   <li>Bearer 鉴权（{@code Authorization: Bearer <token>}），无 token 时回落 {@code api_key} 参数</li>
+ *   <li>图片 {@code https://image.tmdb.org/t/p/w780}</li>
+ *   <li>{@code language=zh-CN}，中文简介为空自动再取一次 {@code en-US}</li>
+ *   <li>电影用 movie，剧集/综艺/动画用 tv</li>
+ *   <li>响应缓存 30 天（{@link TmdbCache}），超时 8s，最多 2 次尝试</li>
+ * </ul>
+ * 注：TMDB 仅做元数据兜底，<b>不因 TMDB 低分做任何过滤</b>。
+ */
+public final class TmdbClient {
+
+    private static final int MAX_ATTEMPT = 2;
+    private static final int TIMEOUT_S = 8;
+    private static volatile OkHttpClient sClient;
+
+    private TmdbClient() {
+    }
+
+    private static OkHttpClient client() {
+        OkHttpClient c = sClient;
+        if (c == null) {
+            synchronized (TmdbClient.class) {
+                c = sClient;
+                if (c == null) {
+                    c = new OkHttpClient.Builder()
+                            .connectTimeout(TIMEOUT_S, TimeUnit.SECONDS)
+                            .readTimeout(TIMEOUT_S, TimeUnit.SECONDS)
+                            .writeTimeout(TIMEOUT_S, TimeUnit.SECONDS)
+                            .retryOnConnectionFailure(false)
+                            .build();
+                    sClient = c;
+                }
+            }
+        }
+        return c;
+    }
+
+    public static boolean available() {
+        if (!PinConfig.tmdbEnabled()) return false;
+        return !TextUtils.isEmpty(PinConfig.tmdbToken()) || !TextUtils.isEmpty(PinConfig.tmdbApiKey());
+    }
+
+    /**
+     * 按片名（+年份）检索并取详情。
+     *
+     * @param tv true 表示用 /search/tv + /tv/{id}，false 用 movie
+     */
+    public static TmdbMeta searchAndFetch(String title, int year, boolean tv) throws PinException {
+        if (!available()) throw new PinException("TMDB 未启用", false, 0);
+        if (TextUtils.isEmpty(title)) throw new PinException("片名为空", false, 0);
+        String path = tv ? "/search/tv" : "/search/movie";
+        HttpUrl.Builder url = base(path);
+        url.addQueryParameter("query", title);
+        url.addQueryParameter("language", "zh-CN");
+        url.addQueryParameter("include_adult", "false");
+        if (year > 0) url.addQueryParameter(tv ? "first_air_date_year" : "year", String.valueOf(year));
+        JSONObject searchJson = getJson(url.build().toString(), "search:" + tv + ":" + title + ":" + year);
+        JSONObject picked = pickBest(searchJson.optJSONArray("results"), title, year, tv);
+        if (picked == null) throw new PinException("TMDB 未找到匹配结果", false, 0);
+        long id = picked.optLong("id", 0L);
+        if (id <= 0) throw new PinException("TMDB 结果缺少 id", false, 0);
+        TmdbMeta meta = fetchById(id, tv);
+        // 搜索结果的年份/评分兜底（详情缺失时）
+        if (meta.year <= 0) meta.year = extractYear(picked, tv);
+        if (meta.voteAvg <= 0) meta.voteAvg = picked.optDouble("vote_average", 0d);
+        return meta;
+    }
+
+    public static TmdbMeta fetchById(long id, boolean tv) throws PinException {
+        if (!available()) throw new PinException("TMDB 未启用", false, 0);
+        if (id <= 0) throw new PinException("TMDB id 非法", false, 0);
+        String path = (tv ? "/tv/" : "/movie/") + id;
+        HttpUrl.Builder url = base(path);
+        url.addQueryParameter("language", "zh-CN");
+        url.addQueryParameter("append_to_response", "credits,translations");
+        JSONObject detail = getJson(url.build().toString(), (tv ? "tv:" : "movie:") + id + ":zh-CN");
+        TmdbMeta meta = parseDetail(detail, tv, id);
+
+        boolean overviewEmpty = TextUtils.isEmpty(meta.overview);
+        if (overviewEmpty) {
+            // 中文简介为空 → 自动再取一次 en-US 英文简介
+            try {
+                HttpUrl.Builder en = base(path);
+                en.addQueryParameter("language", "en-US");
+                JSONObject enJson = getJson(en.build().toString(), (tv ? "tv:" : "movie:") + id + ":en-US");
+                String enOverview = enJson.optString("overview", "");
+                if (!TextUtils.isEmpty(enOverview)) meta.overviewEn = enOverview;
+                String enTitle = enJson.optString(tv ? "name" : "title", "");
+                if (TextUtils.isEmpty(meta.titleEn)) meta.titleEn = enTitle;
+            } catch (PinException ignored) {
+            }
+        }
+        return meta;
+    }
+
+    // ---------------- 解析 ----------------
+
+    private static TmdbMeta parseDetail(JSONObject o, boolean tv, long fallbackId) {
+        TmdbMeta m = new TmdbMeta();
+        if (o == null) {
+            m.tmdbId = fallbackId;
+            m.mediaType = tv ? "tv" : "movie";
+            return m;
+        }
+        m.tmdbId = o.optLong("id", fallbackId);
+        m.mediaType = tv ? "tv" : "movie";
+        m.titleZh = PinText.safe(o.optString(tv ? "name" : "title", ""));
+        m.originalTitle = PinText.safe(o.optString(tv ? "original_name" : "original_title", ""));
+        m.overview = PinText.safe(o.optString("overview", ""));
+        m.posterPath = PinText.safe(o.optString("poster_path", ""));
+        m.backdropPath = PinText.safe(o.optString("backdrop_path", ""));
+        m.year = parseYear(o.optString(tv ? "first_air_date" : "release_date", ""));
+        m.voteAvg = o.optDouble("vote_average", 0d);
+        m.voteCount = o.optInt("vote_count", 0);
+        if (tv) {
+            JSONArray runtimes = o.optJSONArray("episode_run_time");
+            if (runtimes != null && runtimes.length() > 0) m.runtime = runtimes.optInt(0, 0);
+            if (m.runtime <= 0) m.runtime = o.optInt("runtime", 0);
+        } else {
+            m.runtime = o.optInt("runtime", 0);
+        }
+        JSONArray genres = o.optJSONArray("genres");
+        if (genres != null) {
+            for (int i = 0; i < genres.length(); i++) {
+                JSONObject g = genres.optJSONObject(i);
+                if (g == null) continue;
+                String name = PinText.safe(g.optString("name", ""));
+                if (!name.isEmpty()) m.genres.add(name);
+            }
+        }
+        // 英文名（translations.en）
+        JSONObject translations = o.optJSONObject("translations");
+        if (translations != null) {
+            JSONArray list = translations.optJSONArray("translations");
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject t = list.optJSONObject(i);
+                    if (t == null) continue;
+                    String iso = t.optString("iso_639_1", "");
+                    if (!"en".equals(iso)) continue;
+                    JSONObject data = t.optJSONObject("data");
+                    if (data == null) continue;
+                    String enTitle = PinText.safe(data.optString(tv ? "name" : "title", ""));
+                    if (TextUtils.isEmpty(enTitle)) enTitle = PinText.safe(data.optString("title", ""));
+                    if (!TextUtils.isEmpty(enTitle)) {
+                        m.titleEn = enTitle;
+                        break;
+                    }
+                }
+            }
+        }
+        List<String> directors = new ArrayList<>();
+        JSONObject credits = o.optJSONObject("credits");
+        if (credits != null) {
+            JSONArray crew = credits.optJSONArray("crew");
+            if (crew != null) {
+                for (int i = 0; i < crew.length() && directors.size() < 5; i++) {
+                    JSONObject c = crew.optJSONObject(i);
+                    if (c == null) continue;
+                    String job = c.optString("job", "");
+                    if (!"Director".equalsIgnoreCase(job)) continue;
+                    String name = PinText.safe(c.optString("name", ""));
+                    if (!name.isEmpty() && !directors.contains(name)) directors.add(name);
+                }
+            }
+        }
+        if (directors.isEmpty() && tv) {
+            // 审查 Q6：剧集的 created_by 兜底不依赖 credits 是否存在
+            JSONArray createdBy = o.optJSONArray("created_by");
+            if (createdBy != null) {
+                for (int i = 0; i < createdBy.length() && directors.size() < 5; i++) {
+                    JSONObject c = createdBy.optJSONObject(i);
+                    if (c == null) continue;
+                    String name = PinText.safe(c.optString("name", ""));
+                    if (!name.isEmpty() && !directors.contains(name)) directors.add(name);
+                }
+            }
+        }
+        m.directors = directors;
+        if (credits != null) {
+            JSONArray cast = credits.optJSONArray("cast");
+            List<String> castNames = new ArrayList<>();
+            if (cast != null) {
+                for (int i = 0; i < cast.length() && castNames.size() < 8; i++) {
+                    JSONObject c = cast.optJSONObject(i);
+                    if (c == null) continue;
+                    String name = PinText.safe(c.optString("name", ""));
+                    if (!name.isEmpty() && !castNames.contains(name)) castNames.add(name);
+                }
+            }
+            m.cast = castNames;
+        }
+        return m;
+    }
+
+    /**
+     * 从 TMDB 搜索结果里选同一部片（审查 S4/Q3 标题硬门槛）。
+     * <p>目标片名归一后为空 → 直接 null；标题（中文名/原文名）完全不匹配 → 跳过；
+     * 无任何标题命中时返回 null（不再"随便拿第一条"）。同分时优先年份差更小者。</p>
+     */
+    private static JSONObject pickBest(JSONArray results, String title, int year, boolean tv) {
+        if (results == null || results.length() == 0) return null;
+        String target = PinText.norm(title);
+        if (target.isEmpty()) return null;
+        JSONObject best = null;
+        int bestScore = Integer.MIN_VALUE;
+        int bestYearDiff = Integer.MAX_VALUE;
+        for (int i = 0; i < results.length(); i++) {
+            JSONObject o = results.optJSONObject(i);
+            if (o == null) continue;
+            String zh = PinText.norm(PinText.safe(o.optString(tv ? "name" : "title", "")));
+            String orig = PinText.norm(PinText.safe(o.optString(tv ? "original_name" : "original_title", "")));
+            boolean exact = target.equals(zh) || (!orig.isEmpty() && target.equals(orig));
+            boolean partial = !exact && (
+                    (!zh.isEmpty() && (zh.contains(target) || target.contains(zh)))
+                            || (!orig.isEmpty() && (orig.contains(target) || target.contains(orig))));
+            if (!exact && !partial) continue; // 标题不匹配：不参与候选
+            int score = exact ? 6 : 2;
+            int y = extractYear(o, tv);
+            int yearDiff = Integer.MAX_VALUE;
+            if (year > 0 && y > 0) {
+                yearDiff = Math.abs(y - year);
+                if (yearDiff == 0) score += 4;
+                else if (yearDiff <= 1) score += 1;
+            }
+            boolean better;
+            if (score > bestScore) better = true;
+            else if (score == bestScore) better = yearDiff < bestYearDiff;
+            else better = false;
+            if (better) {
+                bestScore = score;
+                bestYearDiff = yearDiff;
+                best = o;
+            }
+        }
+        return best;
+    }
+
+    private static int extractYear(JSONObject o, boolean tv) {
+        return parseYear(o.optString(tv ? "first_air_date" : "release_date", ""));
+    }
+
+    private static int parseYear(String date) {
+        if (TextUtils.isEmpty(date) || date.length() < 4) return 0;
+        try {
+            return Integer.parseInt(date.substring(0, 4));
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    // ---------------- 网络 ----------------
+
+    private static HttpUrl.Builder base(String path) throws PinException {
+        String base = PinConfig.tmdbBase() + path;
+        HttpUrl parsed = HttpUrl.parse(base);
+        if (parsed == null) throw new PinException("TMDB 地址不合法", false, 0);
+        return parsed.newBuilder();
+    }
+
+    /**
+     * 审查 I8：缓存 key 纳入 base URL + 凭据摘要，切换 TMDB 地址/密钥后自然不再命中旧缓存。
+     */
+    private static String cacheScope() {
+        String base = PinConfig.tmdbBase();
+        String token = PinConfig.tmdbToken();
+        String cred = TextUtils.isEmpty(token)
+                ? "k:" + PinConfig.tmdbApiKey()
+                : "t:" + MD5.string2MD5(token);
+        return MD5.string2MD5(base + "|" + cred);
+    }
+
+    private static JSONObject getJson(String url, String rawCacheKey) throws PinException {
+        String cacheKey = cacheScope() + ":" + rawCacheKey;
+        String cached = TmdbCache.get(cacheKey);
+        if (!TextUtils.isEmpty(cached)) {
+            try {
+                return new JSONObject(cached);
+            } catch (Throwable ignored) {
+            }
+        }
+        HttpUrl parsed = HttpUrl.parse(url);
+        if (parsed == null) throw new PinException("TMDB 地址不合法", false, 0);
+        HttpUrl.Builder builder = parsed.newBuilder();
+        String token = PinConfig.tmdbToken();
+        if (TextUtils.isEmpty(token)) {
+            String apiKey = PinConfig.tmdbApiKey();
+            if (!TextUtils.isEmpty(apiKey)) builder.addQueryParameter("api_key", apiKey);
+        }
+        String finalUrl = builder.build().toString();
+
+        PinException last = null;
+        for (int attempt = 0; attempt < MAX_ATTEMPT; attempt++) {
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(800L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new PinException("请求已取消", false, 0);
+                }
+            }
+            Request.Builder rb = new Request.Builder()
+                    .url(finalUrl)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", PinConfig.UA);
+            if (!TextUtils.isEmpty(token)) rb.header("Authorization", "Bearer " + token);
+            Response response = null;
+            try {
+                response = client().newCall(rb.build()).execute();
+                int code = response.code();
+                String text = response.body() == null ? "" : response.body().string();
+                if (code >= 400) {
+                    last = new PinException("TMDB HTTP " + code, code == 429 || code >= 500, code);
+                    if (!last.retryable) throw last;
+                    continue;
+                }
+                JSONObject json = new JSONObject(text);
+                TmdbCache.put(cacheKey, json.toString());
+                return json;
+            } catch (IOException ioe) {
+                last = new PinException("TMDB 网络异常：" + ioe.getMessage(), ioe, true);
+            } catch (PinException pe) {
+                last = pe;
+                if (!pe.retryable) throw pe;
+            } catch (Throwable th) {
+                last = new PinException("TMDB 解析失败：" + th.getMessage(), false, 0);
+                throw last;
+            } finally {
+                if (response != null) {
+                    try {
+                        response.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        throw last != null ? last : new PinException("TMDB 请求失败", true, 0);
+    }
+}

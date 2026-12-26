@@ -1,0 +1,528 @@
+package com.github.tvbox.osc.pin.ui;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.text.TextUtils;
+import android.view.View;
+import android.widget.ImageView;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.lifecycle.ViewModelProvider;
+
+import com.chad.library.adapter.base.BaseQuickAdapter;
+import com.github.tvbox.osc.R;
+import com.github.tvbox.osc.base.BaseActivity;
+import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.entry.WorkEntry;
+import com.github.tvbox.osc.pin.match.ChannelEntry;
+import com.github.tvbox.osc.pin.match.PinChannelMatcher;
+import com.github.tvbox.osc.pin.match.PinPlayPreflight;
+import com.github.tvbox.osc.pin.meta.MetaResolver;
+import com.github.tvbox.osc.pin.meta.WorkMeta;
+import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
+import com.github.tvbox.osc.ui.activity.DetailActivity;
+import com.github.tvbox.osc.ui.dialog.DescDialog;
+import com.github.tvbox.osc.util.ImgUtil;
+import com.github.tvbox.osc.viewmodel.SourceViewModel;
+import com.owen.tvrecyclerview.widget.TvRecyclerView;
+import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import me.jessyan.autosize.utils.AutoSizeUtils;
+
+/**
+ * v3.1.0 统一影片详情页（Stremio 风格）：左栏元数据 + 右栏显示中频道的播放源列表。
+ *
+ * <p>所有影片点击入口（首页片单/首页推荐/搜索/快搜/片库筛选/收藏/历史）都进入本页；
+ * 旧 {@code DetailActivity} 仅作为「预检通过后的自动起播/选集承载页」。</p>
+ *
+ * <p>元数据自动判定（无手动按钮）：片库详情 → 片库搜索命中 → TMDB → 原接口数据，异步不阻塞右栏。
+ * 右栏点击片源 = 预检（getDetail → getPlay），通过 → 全屏播放；失败 → Toast + 从当前列表移除。</p>
+ */
+public class WorkDetailActivity extends BaseActivity {
+
+    private SourceViewModel sourceViewModel;
+
+    private ImageView ivBackdrop;
+    private TextView tvTitle;
+    private TextView tvAltTitle;
+    private TextView tvMetaLine;
+    private TextView tvOverview;
+    private TextView tvDirectors;
+    private TextView tvCast;
+    private TextView tvOriginNote;
+    private TextView tvChannelHeader;
+    private TextView tvChannelEmpty;
+    private ProgressBar pbChannelLoading;
+    private TvRecyclerView rvChannels;
+
+    private PinChannelAdapter channelAdapter;
+
+    private WorkMeta meta = new WorkMeta();
+
+    private String seedSourceKey = "";
+    private String seedVodId = "";
+    private String seedVodName = "";
+
+    private String matchedTitle = "";
+    private boolean channelLoading;
+    private boolean preflighting;
+    private boolean destroyed;
+    /** 审查 S3：当前右栏匹配会话与代际号（取消旧会话 + 屏蔽旧回调）。 */
+    private PinChannelMatcher.Session currentMatch;
+    private int matchGeneration;
+    /** 审查 S2：当前预检会话（onDestroy 取消）。 */
+    private PinPlayPreflight.Session preflightSession;
+    /** 审查 G4：记住已加载的封面 URL，避免同一图重复 load。 */
+    private String lastImageUrl = "";
+
+    @Override
+    protected int getLayoutResID() {
+        return R.layout.activity_work_detail;
+    }
+
+    @Override
+    protected void init() {
+        sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
+        bindViews();
+        readExtras();
+        renderMeta(meta);
+        startMetaResolve();
+        startChannelMatch();
+    }
+
+    private void bindViews() {
+        ivBackdrop = findViewById(R.id.ivBackdrop);
+        tvTitle = findViewById(R.id.tvTitle);
+        tvAltTitle = findViewById(R.id.tvAltTitle);
+        tvMetaLine = findViewById(R.id.tvMetaLine);
+        tvOverview = findViewById(R.id.tvOverview);
+        tvDirectors = findViewById(R.id.tvDirectors);
+        tvCast = findViewById(R.id.tvCast);
+        tvOriginNote = findViewById(R.id.tvOriginNote);
+        tvChannelHeader = findViewById(R.id.tvChannelHeader);
+        tvChannelEmpty = findViewById(R.id.tvChannelEmpty);
+        pbChannelLoading = findViewById(R.id.pbChannelLoading);
+        rvChannels = findViewById(R.id.rvChannels);
+
+        rvChannels.setHasFixedSize(false);
+        rvChannels.setLayoutManager(new V7LinearLayoutManager(mContext, 1, false));
+        channelAdapter = new PinChannelAdapter();
+        rvChannels.setAdapter(channelAdapter);
+        channelAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+            @Override
+            public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                if (position < 0 || position >= channelAdapter.getData().size()) return;
+                ChannelEntry entry = channelAdapter.getData().get(position);
+                onChannelClicked(entry);
+            }
+        });
+
+        tvOverview.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (TextUtils.isEmpty(meta.overview)) return;
+                DescDialog dialog = new DescDialog(mContext);
+                dialog.setDescribe(meta.overview);
+                dialog.show();
+            }
+        });
+    }
+
+    private void readExtras() {
+        Intent intent = getIntent();
+        Bundle b = intent == null ? null : intent.getExtras();
+        meta = new WorkMeta();
+        if (b == null) return;
+        meta.pinId = b.getLong(WorkEntry.WD_PIN_ID, 0L);
+        meta.title = safe(b.getString(WorkEntry.WD_TITLE, ""));
+        meta.year = b.getInt(WorkEntry.WD_YEAR, 0);
+        meta.poster = safe(b.getString(WorkEntry.WD_POSTER, ""));
+        meta.workType = safe(b.getString(WorkEntry.WD_WORK_TYPE, ""));
+        seedSourceKey = safe(b.getString(WorkEntry.WD_SEED_SOURCE_KEY, ""));
+        seedVodId = safe(b.getString(WorkEntry.WD_SEED_VOD_ID, ""));
+        seedVodName = meta.title;
+        // seed 原接口字段（TMDB 不可用/失败时用它填同一布局）
+        String seedTitle = meta.title;
+        String seedDes = safe(b.getString(WorkEntry.WD_SEED_DES, ""));
+        String seedType = safe(b.getString(WorkEntry.WD_SEED_TYPE, ""));
+        String seedArea = safe(b.getString(WorkEntry.WD_SEED_AREA, ""));
+        String seedLang = safe(b.getString(WorkEntry.WD_SEED_LANG, ""));
+        String seedActor = safe(b.getString(WorkEntry.WD_SEED_ACTOR, ""));
+        String seedDirector = safe(b.getString(WorkEntry.WD_SEED_DIRECTOR, ""));
+        String seedPic = safe(b.getString(WorkEntry.WD_SEED_PIC, ""));
+        int seedYear = b.getInt(WorkEntry.WD_SEED_YEAR, 0);
+
+        if (meta.year <= 0 && seedYear > 0) meta.year = seedYear;
+        if (TextUtils.isEmpty(meta.poster) && !seedPic.isEmpty()) meta.poster = seedPic;
+        meta.overview = seedDes;
+        if (TextUtils.isEmpty(meta.workType) && !seedType.isEmpty()) meta.workType = mapSeedType(seedType);
+        if (!TextUtils.isEmpty(seedDirector)) meta.directors = splitNames(seedDirector);
+        if (!TextUtils.isEmpty(seedActor)) meta.cast = splitNames(seedActor);
+        // 审查 I5/Q10：地区 / 语言放独立字段，不再塞进题材区（genres 只放真正的题材）
+        meta.area = seedArea;
+        meta.language = seedLang;
+        meta.origin = WorkMeta.ORIGIN_LOCAL;
+        if (TextUtils.isEmpty(meta.title)) meta.title = seedTitle;
+        if (TextUtils.isEmpty(meta.title) && !TextUtils.isEmpty(seedVodName)) meta.title = seedVodName;
+    }
+
+    /**
+     * 原接口 type → 片库频道枚举（审查 S5：明确规则，未知返回空串，不再默认电影）。
+     * <ul>
+     *   <li>动画 / 动漫 / 番剧 → anime</li>
+     *   <li>综艺 / 真人秀 / 脱口秀 / 晚会 / 纪录 → variety</li>
+     *   <li>电视剧 / 连续剧 / 剧集 / 国产剧 / 美剧 / 韩剧 / 日剧 / 港剧 / 台剧（及 "剧" 结尾）→ series</li>
+     *   <li>电影 / 电影片 / 以「片」结尾（喜剧片 / 剧情片 / 动作片 / 科幻片 / 恐怖片 / 爱情片 / 战争片 / 动画片…）→ movie</li>
+     * </ul>
+     */
+    static String mapSeedType(String seedType) {
+        String t = seedType == null ? "" : seedType.trim().toLowerCase(java.util.Locale.ROOT);
+        if (t.isEmpty()) return "";
+        if (t.contains("动画") || t.contains("动漫") || t.contains("番剧")) return PinConfig.CH_ANIME;
+        if (t.contains("综艺") || t.contains("真人秀") || t.contains("脱口秀")
+                || t.contains("晚会") || t.contains("纪录")) {
+            return PinConfig.CH_VARIETY;
+        }
+        if (t.contains("电视剧") || t.contains("连续剧") || t.contains("剧集")
+                || t.contains("国产剧") || t.contains("美剧") || t.contains("韩剧")
+                || t.contains("日剧") || t.contains("港剧") || t.contains("台剧")
+                || t.endsWith("剧")) {
+            return PinConfig.CH_SERIES;
+        }
+        if (t.contains("电影") || t.endsWith("片")) return PinConfig.CH_MOVIE;
+        return "";
+    }
+
+    private static List<String> splitNames(String raw) {
+        List<String> out = new ArrayList<>();
+        if (TextUtils.isEmpty(raw)) return out;
+        String[] parts = raw.split("[,，/、]");
+        for (String p : parts) {
+            if (p == null) continue;
+            String name = p.trim();
+            if (!name.isEmpty() && !out.contains(name)) out.add(name);
+        }
+        return out;
+    }
+
+    // ---------------- 左栏元数据 ----------------
+
+    private void renderMeta(WorkMeta m) {
+        if (m == null) return;
+        tvTitle.setText(m.title);
+        if (TextUtils.isEmpty(m.titleOrig) || PinText.norm(m.titleOrig).equals(PinText.norm(m.title))) {
+            tvAltTitle.setVisibility(View.GONE);
+        } else {
+            tvAltTitle.setVisibility(View.VISIBLE);
+            tvAltTitle.setText(m.titleOrig);
+        }
+        String metaLine = m.metaLine();
+        tvMetaLine.setText(metaLine);
+        tvMetaLine.setVisibility(TextUtils.isEmpty(metaLine) ? View.GONE : View.VISIBLE);
+
+        String overview = TextUtils.isEmpty(m.overview) ? "暂无简介" : m.overview;
+        tvOverview.setText(overview);
+
+        String directors = WorkMeta.join(m.directors, 5, " / ");
+        if (TextUtils.isEmpty(directors)) {
+            tvDirectors.setVisibility(View.GONE);
+        } else {
+            tvDirectors.setVisibility(View.VISIBLE);
+            tvDirectors.setText("导演：" + directors);
+        }
+        String cast = WorkMeta.join(m.cast, 8, " / ");
+        if (TextUtils.isEmpty(cast)) {
+            tvCast.setVisibility(View.GONE);
+        } else {
+            tvCast.setVisibility(View.VISIBLE);
+            tvCast.setText("主演：" + cast);
+        }
+        tvOriginNote.setText(m.originNote());
+
+        String image = !TextUtils.isEmpty(m.backdrop) ? m.backdrop : (!TextUtils.isEmpty(m.posterHd) ? m.posterHd : m.poster);
+        if (!TextUtils.isEmpty(image)) {
+            if (!image.equals(lastImageUrl)) {
+                lastImageUrl = image;
+                int w = AutoSizeUtils.mm2px(mContext, 520);
+                int h = AutoSizeUtils.mm2px(mContext, 280);
+                ImgUtil.load(image, ivBackdrop, AutoSizeUtils.mm2px(mContext, 10), w, h, m.title);
+            }
+        } else {
+            lastImageUrl = "";
+            ivBackdrop.setImageDrawable(ImgUtil.createTextDrawable(TextUtils.isEmpty(m.title) ? "TVBox" : m.title));
+        }
+    }
+
+    private void startMetaResolve() {
+        final long pinId = meta.pinId;
+        final String title = meta.title;
+        final int year = meta.year;
+        final String workType = meta.workType;
+        final WorkMeta seed = meta.copy();
+        seed.pinId = pinId;
+        seed.title = title;
+        seed.year = year;
+        seed.workType = workType;
+        MetaResolver.resolve(seed, new MetaResolver.Callback() {
+            @Override
+            public void onMeta(WorkMeta resolved) {
+                if (destroyed || isFinishing() || resolved == null) return;
+                meta = resolved;
+                renderMeta(meta);
+                // 审查 I1：元数据给出更准确的片名时（含初始标题为空的情况），
+                // 只要右栏还只有 seed 条目就用新片名再匹配一次
+                String newTitle = TextUtils.isEmpty(meta.title) ? meta.titleOrig : meta.title;
+                if (!TextUtils.isEmpty(newTitle)
+                        && !PinText.norm(newTitle).equals(PinText.norm(matchedTitle))
+                        && !hasNonSeedChannel()) {
+                    startChannelMatch();
+                }
+            }
+        });
+    }
+
+    // ---------------- 右栏片源列表 ----------------
+
+    private void startChannelMatch() {
+        if (destroyed) return;
+        // 审查 S3：先取消旧会话，并用代际号隔离旧回调
+        if (currentMatch != null) {
+            currentMatch.cancel();
+            currentMatch = null;
+        }
+        final int gen = ++matchGeneration;
+        String title = TextUtils.isEmpty(meta.title) ? meta.titleOrig : meta.title;
+        matchedTitle = title;
+        channelLoading = true;
+        seedVodName = TextUtils.isEmpty(meta.title) ? seedVodName : meta.title;
+        if (channelAdapter.getData().isEmpty()) showChannelLoading(true);
+        currentMatch = PinChannelMatcher.match(this, sourceViewModel, meta, seedSourceKey, seedVodId, seedVodName,
+                new PinChannelMatcher.Callback() {
+                    @Override
+                    public void onChannel(ChannelEntry entry) {
+                        if (gen != matchGeneration || destroyed || isFinishing() || entry == null) return;
+                        addChannelEntry(entry);
+                    }
+
+                    @Override
+                    public void onDone() {
+                        if (gen != matchGeneration || destroyed || isFinishing()) return;
+                        currentMatch = null;
+                        channelLoading = false;
+                        showChannelLoading(false);
+                        updateChannelEmpty();
+                        focusFirstChannel();
+                    }
+                });
+        if (currentMatch == null) {
+            // 无候选源/无片名：match() 已同步回调 onDone
+            channelLoading = false;
+        }
+    }
+
+    private boolean hasNonSeedChannel() {
+        for (ChannelEntry e : channelAdapter.getData()) {
+            if (e != null && !e.seed) return true;
+        }
+        return false;
+    }
+
+    private void addChannelEntry(ChannelEntry entry) {
+        List<ChannelEntry> data = channelAdapter.getData();
+        for (int i = 0; i < data.size(); i++) {
+            ChannelEntry old = data.get(i);
+            if (old == null) continue;
+            if (old.seed == entry.seed && TextUtils.equals(old.sourceKey, entry.sourceKey)) {
+                data.set(i, entry);
+                channelAdapter.notifyItemChanged(i);
+                updateChannelEmpty();
+                return;
+            }
+        }
+        if (entry.seed) {
+            data.add(0, entry);
+            channelAdapter.notifyItemInserted(0);
+        } else {
+            data.add(entry);
+            channelAdapter.notifyItemInserted(data.size() - 1);
+        }
+        updateChannelEmpty();
+        focusFirstChannel();
+    }
+
+    private void removeChannelEntry(ChannelEntry entry) {
+        List<ChannelEntry> data = channelAdapter.getData();
+        int index = data.indexOf(entry);
+        if (index < 0) {
+            for (int i = 0; i < data.size(); i++) {
+                ChannelEntry e = data.get(i);
+                if (e != null && TextUtils.equals(e.sourceKey, entry.sourceKey)
+                        && TextUtils.equals(e.vodId, entry.vodId)) {
+                    index = i;
+                    break;
+                }
+            }
+        }
+        if (index < 0) return;
+        data.remove(index);
+        channelAdapter.notifyItemRemoved(index);
+        updateChannelEmpty();
+        focusFirstChannel();
+    }
+
+    private void showChannelLoading(boolean show) {
+        pbChannelLoading.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            tvChannelHeader.setText("播放源 · 正在检索显示的频道…");
+        }
+    }
+
+    private void updateChannelEmpty() {
+        int count = channelAdapter.getData().size();
+        tvChannelHeader.setText("播放源 · " + count + " 个频道");
+        if (count > 0) {
+            tvChannelEmpty.setVisibility(View.GONE);
+            return;
+        }
+        if (channelLoading) {
+            tvChannelEmpty.setVisibility(View.GONE);
+            return;
+        }
+        tvChannelEmpty.setVisibility(View.VISIBLE);
+        String tip;
+        if (com.github.tvbox.osc.util.SourceManager.getVisibleSources().isEmpty()) {
+            tip = "尚无已启用的频道\n请先在「设置 - 频道管理」中启用数据源";
+        } else if (TextUtils.isEmpty(matchedTitle)) {
+            tip = "缺少影片名称，无法匹配播放源";
+        } else {
+            tip = "该影片在已启用频道中暂无播放源";
+        }
+        tvChannelEmpty.setText(tip);
+    }
+
+    /**
+     * 右栏聚焦（审查 I10）：只在「当前焦点还没落在右栏列表项」且列表非空时聚焦首项；
+     * 空态时不抢焦点，仅在页面没有焦点时把焦点交给左栏可聚焦的简介。
+     */
+    private void focusFirstChannel() {
+        if (destroyed || isFinishing()) return;
+        if (channelAdapter.getData().isEmpty()) {
+            if (currentFocusValid()) return;
+            if (tvOverview != null && tvOverview.isFocusable() && tvOverview.getVisibility() == View.VISIBLE) {
+                tvOverview.requestFocus();
+            }
+            return;
+        }
+        if (focusInChannelList()) return;
+        rvChannels.post(new Runnable() {
+            @Override
+            public void run() {
+                if (destroyed || isFinishing()) return;
+                if (focusInChannelList()) return;
+                rvChannels.setSelectedPosition(0);
+                View child = rvChannels.getChildAt(0);
+                if (child != null) child.requestFocus();
+                else rvChannels.requestFocus();
+            }
+        });
+    }
+
+    /** 当前首选项是否就在右栏列表（自身或其子项）。 */
+    private boolean focusInChannelList() {
+        View root = getWindow() == null ? null : getWindow().getDecorView();
+        View focus = root == null ? null : root.findFocus();
+        if (focus == null) return false;
+        View cur = focus;
+        while (cur != null) {
+            if (cur == rvChannels) return true;
+            if (!(cur.getParent() instanceof View)) break;
+            cur = (View) cur.getParent();
+        }
+        return false;
+    }
+
+    /** 页面当前是否已有有效焦点（避免打断用户操作）。 */
+    private boolean currentFocusValid() {
+        View root = getWindow() == null ? null : getWindow().getDecorView();
+        View focus = root == null ? null : root.findFocus();
+        return focus != null && focus.getVisibility() == View.VISIBLE;
+    }
+
+    // ---------------- 点源即播 ----------------
+
+    private void onChannelClicked(final ChannelEntry entry) {
+        if (entry == null || preflighting) return;
+        preflighting = true;
+        Toast.makeText(mContext, "正在检测「" + entry.displayName() + "」…", Toast.LENGTH_SHORT).show();
+        preflightSession = PinPlayPreflight.check(this, sourceViewModel, entry, new PinPlayPreflight.Callback() {
+            @Override
+            public void onReady(String sourceKey, String vodId, String playFlag, int playIndex) {
+                preflighting = false;
+                preflightSession = null;
+                if (destroyed || isFinishing()) return;
+                playWith(entry, sourceKey, vodId, playFlag, playIndex);
+            }
+
+            @Override
+            public void onFail(String reason) {
+                preflighting = false;
+                preflightSession = null;
+                if (destroyed || isFinishing()) return;
+                Toast.makeText(mContext, "无法播放，已从片源列表移除", Toast.LENGTH_SHORT).show();
+                removeChannelEntry(entry);
+            }
+        });
+    }
+
+    private void playWith(ChannelEntry entry, String sourceKey, String vodId, String playFlag, int playIndex) {
+        Intent intent = new Intent(mContext, DetailActivity.class);
+        intent.putExtra("id", vodId);
+        intent.putExtra("sourceKey", sourceKey);
+        intent.putExtra("title", TextUtils.isEmpty(meta.title) ? entry.vodName : meta.title);
+        intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
+        intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY, true);
+        intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY_FLAG, playFlag == null ? "" : playFlag);
+        intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY_INDEX, playIndex);
+        startActivity(intent);
+    }
+
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
+        // 审查 S2/S3：取消正在进行的频道匹配与播放预检，注销观察者并清理超时
+        if (currentMatch != null) {
+            currentMatch.cancel();
+            currentMatch = null;
+        }
+        if (preflightSession != null) {
+            preflightSession.cancel();
+            preflightSession = null;
+        }
+        matchGeneration++;
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 审查 I10：从 DetailActivity 返回时若焦点已在右栏列表就不改动
+        if (!channelAdapter.getData().isEmpty() && !focusInChannelList()) {
+            focusFirstChannel();
+        }
+    }
+
+    private static String safe(String s) {
+        return s == null ? "" : s;
+    }
+
+    /** 供调试/测试使用：当前右栏条目数。 */
+    public int channelCount() {
+        return channelAdapter == null ? 0 : channelAdapter.getData().size();
+    }
+}

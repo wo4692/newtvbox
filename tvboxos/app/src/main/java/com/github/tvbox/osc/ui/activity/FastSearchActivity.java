@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.animation.BounceInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.lifecycle.ViewModelProvider;
 
@@ -76,6 +77,7 @@ public class FastSearchActivity extends BaseActivity {
     private static final float POSTER_FOCUS_SCALE = 1.05f;
     private static final String SEARCH_ALL_NAME = "\u5168\u90e8";
     private LinearLayout llLayout;
+    private LinearLayout llWord;
     private TextView mSearchTitle;
     private TvRecyclerView mGridView;
     private TvRecyclerView mGridViewFilter;
@@ -127,6 +129,7 @@ public class FastSearchActivity extends BaseActivity {
         mGridView = findViewById(R.id.mGridView);
         mGridViewWord = findViewById(R.id.mGridViewWord);
         mGridViewFilter = findViewById(R.id.mGridViewFilter);
+        llWord = findViewById(R.id.llWord);
 
         mGridViewWord.setHasFixedSize(true);
         mGridViewWord.setLayoutManager(new V7LinearLayoutManager(this.mContext, 1, false));
@@ -298,7 +301,9 @@ public class FastSearchActivity extends BaseActivity {
         bundle.putString("title", video.name);
         bundle.putString("picture", video.pic);
         putDetailFallbackCandidates(bundle, video);
-        jumpActivity(DetailActivity.class, bundle);
+        // v3.1.0（回滚态 legacySiteSearch=true 的旧逐站点搜索）：统一进新详情页
+        com.github.tvbox.osc.pin.entry.WorkEntry.openFromVideo(mContext, video,
+                com.github.tvbox.osc.pin.entry.WorkEntry.FROM_FAST_SEARCH);
     }
 
     @Override
@@ -558,7 +563,91 @@ public class FastSearchActivity extends BaseActivity {
         //写入历史记录
         HistoryHelper.setSearchHistory(title);
 
+        if (!com.github.tvbox.osc.pin.PinConfig.legacySiteSearch()) {
+            // v3.1.0：默认走片库搜索（保留分词，隐藏站点筛选 chip 行）
+            searchByPin(title);
+            return;
+        }
+        pinMode = false;
+        if (mGridViewWord != null) mGridViewWord.setVisibility(View.VISIBLE);
+        if (mGridViewWordFenci != null) mGridViewWordFenci.setVisibility(View.VISIBLE);
+        if (llWord != null) llWord.setVisibility(View.VISIBLE);
         searchResult();
+    }
+
+    // ---------------- v3.1.0 片库搜索 ----------------
+
+    private com.github.tvbox.osc.pin.ui.adapter.PinSearchAdapter pinSearchAdapter;
+    private int pinSearchSeq = 0;
+    private boolean pinMode = false;
+
+    private void ensurePinAdapter() {
+        if (pinSearchAdapter != null) return;
+        pinSearchAdapter = new com.github.tvbox.osc.pin.ui.adapter.PinSearchAdapter();
+        pinSearchAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+            @Override
+            public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                FastClickCheckUtil.check(view);
+                if (position < 0 || position >= pinSearchAdapter.getData().size()) return;
+                com.github.tvbox.osc.pin.model.PinWork work = pinSearchAdapter.getData().get(position);
+                com.github.tvbox.osc.pin.entry.WorkEntry.openFromPin(mContext, work,
+                        com.github.tvbox.osc.pin.entry.WorkEntry.FROM_FAST_SEARCH);
+            }
+        });
+    }
+
+    private void searchByPin(String title) {
+        final int seq = ++pinSearchSeq;
+        pinMode = true;
+        ensurePinAdapter();
+        // 隐藏站点筛选 chip 行、左侧词列与顶部旧分词条（审查 I6：片库模式不留固定宽空白）
+        mGridViewWord.setVisibility(View.GONE);
+        mGridViewFilter.setVisibility(View.GONE);
+        if (mGridViewWordFenci != null) mGridViewWordFenci.setVisibility(View.GONE);
+        if (llWord != null) llWord.setVisibility(View.GONE);
+        mGridView.setAdapter(pinSearchAdapter);
+        pinSearchAdapter.setNewData(new ArrayList<com.github.tvbox.osc.pin.model.PinWork>());
+        mGridView.setVisibility(View.INVISIBLE);
+        try {
+            if (searchExecutorService != null) {
+                searchExecutorService.shutdownNow();
+                searchExecutorService = null;
+                JsLoader.stopAll();
+            }
+            if (searchTimeoutExecutor != null) {
+                searchTimeoutExecutor.shutdownNow();
+                searchTimeoutExecutor = null;
+            }
+        } catch (Throwable ignored) {
+        }
+        showLoading();
+        com.github.tvbox.osc.pin.api.PinRepository.search(title, 20, 0,
+                new com.github.tvbox.osc.pin.api.PinRepository.SearchCallback() {
+                    @Override
+                    public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result,
+                                         com.github.tvbox.osc.pin.api.PinException error) {
+                        if (isFinishing() || seq != pinSearchSeq) return;
+                        // 审查 N2：失败（有 error）与「无结果」区分开，失败给出友好文案提示
+                        if (error != null || result == null) {
+                            String msg = com.github.tvbox.osc.pin.PinText.friendlyError(
+                                    error == null ? "" : error.getMessage(),
+                                    "网络或服务异常，请重试");
+                            showEmpty();
+                            setSearchStatusText("\u641c\u7d22\u5931\u8d25", msg);
+                            Toast.makeText(mContext, "搜索失败：" + msg, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (result.works == null || result.works.isEmpty()) {
+                            showEmpty();
+                            setSearchStatusText("\u7247\u5e93", "\u7ed3\u679c 0");
+                            return;
+                        }
+                        showSuccess();
+                        mGridView.setVisibility(View.VISIBLE);
+                        pinSearchAdapter.setNewData(new ArrayList<>(result.works));
+                        setSearchStatusText("\u7247\u5e93", "\u7ed3\u679c " + result.works.size());
+                    }
+                });
     }
 
     private ExecutorService searchExecutorService = null;
@@ -985,6 +1074,7 @@ public class FastSearchActivity extends BaseActivity {
     }
 
     private void updateSearchStatus() {
+        if (pinMode) return; // v3.1.0：片库搜索模式由自身回调维护状态文案
         if (Looper.myLooper() != Looper.getMainLooper()) {
             updateSearchStatusOnUiThread();
             return;

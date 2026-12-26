@@ -214,12 +214,9 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
                 } else if (vod.id != null && vod.id.startsWith("msearch:")) {
                     jumpSearch(vod);
                 } else {
-                    Bundle bundle = new Bundle();
-                    bundle.putString("id", vod.id);
-                    bundle.putString("sourceKey", vod.sourceKey);
-                    bundle.putString("title", vod.name);
-                    bundle.putString("picture", vod.pic);
-                    jumpActivity(DetailActivity.class, bundle);
+                    // v3.1.0：首页推荐/热播卡片统一进入新详情页 WorkDetailActivity
+                    com.github.tvbox.osc.pin.entry.WorkEntry.openFromVideo(mContext, vod,
+                            com.github.tvbox.osc.pin.entry.WorkEntry.FROM_HOME_REC);
                 }
             }
         });

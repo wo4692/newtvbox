@@ -248,3 +248,9 @@
 #-dontwarn com.undcover.freedom.pyramid.**
 #-keep public class com.chaquo.python.** { *; }
 #-dontwarn com.chaquo.python.**
+
+# v3.1.0 片库 / 详情 / TMDB（org.json 手写解析，keep 为保险）
+-keep class com.github.tvbox.osc.pin.** { *; }
+-keep interface com.github.tvbox.osc.pin.** { *; }
+-keep class com.github.tvbox.osc.BuildConfig { *; }
+-dontwarn com.github.tvbox.osc.pin.**

@@ -176,6 +176,7 @@ public class HomeActivity extends BaseActivity {
         this.contentLayout = findViewById(R.id.contentLayout);
         this.mGridView = findViewById(R.id.mGridView);
         this.mViewPager = findViewById(R.id.mViewPager);
+        initPinEntries();
         this.sortAdapter = new SortAdapter();
         this.mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 0, false));
         this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 10.0f));
@@ -242,8 +243,9 @@ public class HomeActivity extends BaseActivity {
             public void onItemClick(TvRecyclerView parent, View itemView, int position) {
                 if (itemView != null && currentSelected == position) {
                     BaseLazyFragment baseLazyFragment = fragments.get(currentSelected);
-                    if ((baseLazyFragment instanceof GridFragment) && sortAdapter.getItem(position) != null) {// 弹出筛选（含固定评分筛选）
-                        ((GridFragment) baseLazyFragment).showFilter();
+                    if ((baseLazyFragment instanceof GridFragment) && sortAdapter.getItem(position) != null) {
+                        // v3.1.0：旧站点分类筛选弹窗停用，改为跳转片库筛选页
+                        jumpActivity(com.github.tvbox.osc.pin.ui.PinFilterActivity.class);
                     } else if (baseLazyFragment instanceof UserFragment) {
                         showSiteSwitch();
                     }
@@ -254,7 +256,9 @@ public class HomeActivity extends BaseActivity {
         this.mGridView.setOnInBorderKeyEventListener(new TvRecyclerView.OnInBorderKeyEventListener() {
             public boolean onInBorderKeyEvent(int direction, View view) {
                 if (direction == View.FOCUS_UP) {
-                    BaseLazyFragment baseLazyFragment = fragments.get(sortFocused);
+                    // v3.1.0：首页 UP 优先回到「片库筛选 / 搜索」入口条；在入口条上再按 UP 触发刷新
+                    if (focusPinEntry()) return true;
+                    BaseLazyFragment baseLazyFragment = focusedFragment();
                     if (baseLazyFragment instanceof UserFragment) {
                         refreshHomeSort();
                         return true;
@@ -267,7 +271,7 @@ public class HomeActivity extends BaseActivity {
                 if (direction != View.FOCUS_DOWN) {
                     return false;
                 }
-                BaseLazyFragment baseLazyFragment = fragments.get(sortFocused);
+                BaseLazyFragment baseLazyFragment = focusedFragment();
                 if (!(baseLazyFragment instanceof GridFragment)) {
                     return false;
                 }
@@ -313,6 +317,125 @@ public class HomeActivity extends BaseActivity {
         });
         setLoadSir(this.contentLayout);
         //mHandler.postDelayed(mFindFocus, 500);
+    }
+
+    /** v3.1.0：首页常驻「片库筛选 / 搜索」入口（独立于 TVBox 播放源接口，空壳原则不变）。 */
+    private void initPinEntries() {
+        View filter = findViewById(R.id.tvPinFilter);
+        View search = findViewById(R.id.tvPinSearch);
+        if (filter != null) {
+            filter.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    FastClickCheckUtil.check(v);
+                    jumpActivity(com.github.tvbox.osc.pin.ui.PinFilterActivity.class);
+                }
+            });
+            filter.setNextFocusDownId(R.id.mGridView);
+            filter.setOnKeyListener(new View.OnKeyListener() {
+                @Override
+                public boolean onKey(View v, int keyCode, KeyEvent event) {
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP && event.getAction() == KeyEvent.ACTION_UP) {
+                        refreshCurrentHomePage();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+        }
+        if (search != null) {
+            search.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    FastClickCheckUtil.check(v);
+                    if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
+                        jumpActivity(FastSearchActivity.class);
+                    } else {
+                        jumpActivity(SearchActivity.class);
+                    }
+                }
+            });
+            search.setNextFocusDownId(R.id.mGridView);
+            search.setOnKeyListener(new View.OnKeyListener() {
+                @Override
+                public boolean onKey(View v, int keyCode, KeyEvent event) {
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP && event.getAction() == KeyEvent.ACTION_UP) {
+                        refreshCurrentHomePage();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+        }
+        if (mGridView != null) {
+            mGridView.setNextFocusUpId(R.id.tvPinFilter);
+        }
+    }
+
+    /**
+     * 审查 S7：顶部栏/入口条已收起时（动画期间也算）返回 false，UP 键交回原「按上刷新」逻辑；
+     * 只有入口条真正可见且子项可聚焦时才切焦点。
+     */
+    private boolean focusPinEntry() {
+        if (topBarHidden || topHide != 0) return false;
+        View root = findViewById(R.id.llPinEntries);
+        if (root == null || root.getVisibility() != View.VISIBLE) return false;
+        View filter = findViewById(R.id.tvPinFilter);
+        if (filter == null || filter.getVisibility() != View.VISIBLE || !filter.isFocusable()) return false;
+        return filter.requestFocus();
+    }
+
+    /**
+     * 顶部栏收起/展开时同步隐藏/恢复「片库筛选 / 搜索」入口条（审查 S7）。
+     * 收起：子项立刻不可聚焦 + 淡出结束后 GONE（不留空白占位）；展开：先 VISIBLE 再淡入。
+     */
+    private void fadePinEntries(boolean show) {
+        View root = findViewById(R.id.llPinEntries);
+        View filter = findViewById(R.id.tvPinFilter);
+        View search = findViewById(R.id.tvPinSearch);
+        if (filter != null) filter.setFocusable(show);
+        if (search != null) search.setFocusable(show);
+        if (mGridView != null) {
+            mGridView.setNextFocusUpId(show ? R.id.tvPinFilter : View.NO_ID);
+        }
+        if (root == null) return;
+        root.animate().cancel();
+        if (show) {
+            root.setVisibility(View.VISIBLE);
+            root.animate().alpha(1.0f).setDuration(200).start();
+        } else {
+            root.animate().alpha(0.0f).setDuration(200).withEndAction(new Runnable() {
+                @Override
+                public void run() {
+                    View r = findViewById(R.id.llPinEntries);
+                    // 审查 N1：隐藏时 topBarHidden=true 才 GONE（原条件写反导致入口条永占 55px）；
+                    // 快速 show/hide 来回切换时 cancel() 也会触发 endAction，需再确认「仍是隐藏态且已淡出」
+                    if (r == null) return;
+                    if (topBarHidden && r.getVisibility() == View.VISIBLE && r.getAlpha() <= 0.05f) {
+                        r.setVisibility(View.GONE);
+                    }
+                }
+            }).start();
+        }
+    }
+
+    /** 审查 N3：安全取当前频道对应的 Fragment（fragments 可能尚未填充或越界）。 */
+    private BaseLazyFragment focusedFragment() {
+        if (fragments == null || fragments.isEmpty()) return null;
+        if (sortFocused < 0 || sortFocused >= fragments.size()) return null;
+        return fragments.get(sortFocused);
+    }
+
+    private void refreshCurrentHomePage() {
+        // 审查 S7：fragments 尚未填充/越界时直接返回，避免 IndexOutOfBoundsException
+        if (fragments == null || fragments.isEmpty()) return;
+        if (sortFocused < 0 || sortFocused >= fragments.size()) return;
+        BaseLazyFragment baseLazyFragment = fragments.get(sortFocused);
+        if (baseLazyFragment instanceof UserFragment) {
+            refreshHomeSort();
+        } else if (baseLazyFragment instanceof GridFragment) {
+            ((GridFragment) baseLazyFragment).forceRefresh();
+        }
     }
 
 
@@ -717,9 +840,12 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void showFilterIcon(int count) {
-        boolean visible = count > 0;
-        currentView.findViewById(R.id.tvFilterColor).setVisibility(visible ? View.VISIBLE : View.GONE);
-        currentView.findViewById(R.id.tvFilter).setVisibility(visible ? View.GONE : View.VISIBLE);
+        // v3.1.0：旧分类筛选入口停用（筛选统一走片库 PinFilterActivity），图标恒隐藏
+        if (currentView == null) return;
+        View color = currentView.findViewById(R.id.tvFilterColor);
+        if (color != null) color.setVisibility(View.GONE);
+        View filter = currentView.findViewById(R.id.tvFilter);
+        if (filter != null) filter.setVisibility(View.GONE);
     }
 
     private final Runnable mDataRunnable = new Runnable() {
@@ -765,6 +891,8 @@ public class HomeActivity extends BaseActivity {
     }
 
     byte topHide = 0;
+    /** 审查 S7：动画一开始就生效的「顶部栏已收起」标记（focusPinEntry / 入口条可见性依赖它）。 */
+    private boolean topBarHidden = false;
 
     private void changeTop(boolean hide) {
         ViewObj viewObj = new ViewObj(topLayout, (ViewGroup.MarginLayoutParams) topLayout.getLayoutParams());
@@ -791,6 +919,8 @@ public class HomeActivity extends BaseActivity {
             }
         });
         if (hide && topHide == 0) {
+            topBarHidden = true;
+            fadePinEntries(false);
             animatorSet.playTogether(ObjectAnimator.ofObject(viewObj, "marginTop", new IntEvaluator(),
                             AutoSizeUtils.mm2px(this.mContext, 10.0f),
                             AutoSizeUtils.mm2px(this.mContext, 0.0f)),
@@ -803,6 +933,8 @@ public class HomeActivity extends BaseActivity {
             return;
         }
         if (!hide && topHide == 1) {
+            topBarHidden = false;
+            fadePinEntries(true);
             animatorSet.playTogether(ObjectAnimator.ofObject(viewObj, "marginTop", new IntEvaluator(),
                             AutoSizeUtils.mm2px(this.mContext, 0.0f),
                             AutoSizeUtils.mm2px(this.mContext, 10.0f)),

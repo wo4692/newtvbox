@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="@dimen/vs_600"
+    android:layout_height="wrap_content"
+    android:layout_gravity="center"
+    android:background="@drawable/shape_dialog_bg_main"
+    android:orientation="vertical"
+    android:padding="@dimen/vs_30">
+
+    <TextView
+        android:id="@+id/tvPinDialogTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:focusable="false"
+        android:textColor="@android:color/white"
+        android:textSize="@dimen/ts_26"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvPinDialogHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_10"
+        android:focusable="false"
+        android:textColor="@color/color_BBFFFFFF"
+        android:textSize="@dimen/ts_18" />
+
+    <EditText
+        android:id="@+id/etPinDialog"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/vs_70"
+        android:layout_marginTop="@dimen/vs_15"
+        android:background="@drawable/input_dialog_api_input"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:imeOptions="actionDone"
+        android:inputType="textUri"
+        android:paddingLeft="@dimen/vs_15"
+        android:paddingRight="@dimen/vs_15"
+        android:singleLine="true"
+        android:textColor="@android:color/white"
+        android:textSize="@dimen/ts_22" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_20"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/tvPinDialogCancel"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/vs_60"
+            android:layout_weight="1"
+            android:background="@drawable/bg_pin_chip"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:gravity="center"
+            android:text="取消"
+            android:textColor="@android:color/white"
+            android:textSize="@dimen/ts_22" />
+
+        <TextView
+            android:id="@+id/tvPinDialogSave"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/vs_60"
+            android:layout_marginLeft="@dimen/vs_20"
+            android:layout_weight="1"
+            android:background="@drawable/bg_pin_chip"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:gravity="center"
+            android:text="保存"
+            android:textColor="@android:color/white"
+            android:textSize="@dimen/ts_22" />
+    </LinearLayout>
+</LinearLayout>

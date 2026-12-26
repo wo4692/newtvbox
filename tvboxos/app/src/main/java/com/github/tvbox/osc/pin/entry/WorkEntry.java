@@ -1,0 +1,162 @@
+package com.github.tvbox.osc.pin.entry;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.text.TextUtils;
+
+import com.github.tvbox.osc.bean.Movie;
+import com.github.tvbox.osc.bean.VodInfo;
+import com.github.tvbox.osc.cache.VodCollect;
+import com.github.tvbox.osc.pin.model.PinWork;
+import com.github.tvbox.osc.pin.ui.WorkDetailActivity;
+
+/**
+ * 进入 {@link WorkDetailActivity} 的唯一跳转出口（禁止各页面自行拼 extra）。
+ *
+ * <p>统一 extras：
+ * {@code wd_pin_id(long) wd_title wd_year(int) wd_poster wd_work_type wd_from}
+ * {@code wd_seed_source_key wd_seed_vod_id wd_seed_pic wd_seed_note wd_seed_type wd_seed_area
+ * wd_seed_lang wd_seed_actor wd_seed_director wd_seed_des wd_seed_year(int)}</p>
+ *
+ * <p>约束：{@code wd_seed_source_key + wd_seed_vod_id} 非空 → 右栏无条件置顶该「已绑定」条目
+ * （片库/TMDB 都未命中也能播）；seed 缺源（源被删）→ 只带 wd_title，右栏按标题匹配可见源；
+ * 两者皆无 → 右栏空态。</p>
+ */
+public final class WorkEntry {
+
+    public static final String WD_PIN_ID = "wd_pin_id";
+    public static final String WD_TITLE = "wd_title";
+    public static final String WD_YEAR = "wd_year";
+    public static final String WD_POSTER = "wd_poster";
+    public static final String WD_WORK_TYPE = "wd_work_type";
+    public static final String WD_FROM = "wd_from";
+
+    public static final String WD_SEED_SOURCE_KEY = "wd_seed_source_key";
+    public static final String WD_SEED_VOD_ID = "wd_seed_vod_id";
+    public static final String WD_SEED_PIC = "wd_seed_pic";
+    public static final String WD_SEED_NOTE = "wd_seed_note";
+    public static final String WD_SEED_TYPE = "wd_seed_type";
+    public static final String WD_SEED_AREA = "wd_seed_area";
+    public static final String WD_SEED_LANG = "wd_seed_lang";
+    public static final String WD_SEED_ACTOR = "wd_seed_actor";
+    public static final String WD_SEED_DIRECTOR = "wd_seed_director";
+    public static final String WD_SEED_DES = "wd_seed_des";
+    public static final String WD_SEED_YEAR = "wd_seed_year";
+
+    public static final String FROM_HOME_LIST = "home_list";
+    public static final String FROM_HOME_REC = "home_rec";
+    public static final String FROM_SEARCH = "search";
+    public static final String FROM_FAST_SEARCH = "fast_search";
+    public static final String FROM_FILTER = "pin_filter";
+    public static final String FROM_COLLECT = "collect";
+    public static final String FROM_HISTORY = "history";
+    public static final String FROM_PIN = "pin";
+
+    private WorkEntry() {
+    }
+
+    /** 首页片单卡片：Video 字段最全（year/type/des/actor/director/note）。 */
+    public static void openFromVideo(Context c, Movie.Video v, String from) {
+        if (c == null || v == null) return;
+        Bundle b = new Bundle();
+        b.putLong(WD_PIN_ID, 0L);
+        b.putString(WD_TITLE, safe(v.name));
+        b.putInt(WD_YEAR, v.year);
+        b.putString(WD_POSTER, safe(v.pic));
+        b.putString(WD_WORK_TYPE, "");
+        b.putString(WD_FROM, from == null ? "" : from);
+        putSeed(b, v);
+        start(c, b);
+    }
+
+    /**
+     * 收藏：{@code VodCollect} 只有 name/pic/sourceKey/vodId 四个业务字段，
+     * 因此 seed 元数据（title/pic）无论源是否存活都要带；seed 源只在存活时带。
+     */
+    public static void openFromCollect(Context c, VodCollect v, boolean sourceAlive) {
+        if (c == null || v == null) return;
+        Bundle b = new Bundle();
+        b.putLong(WD_PIN_ID, 0L);
+        b.putString(WD_TITLE, safe(v.name));
+        b.putInt(WD_YEAR, 0);
+        b.putString(WD_POSTER, safe(v.pic));
+        b.putString(WD_WORK_TYPE, "");
+        b.putString(WD_FROM, FROM_COLLECT);
+        b.putString(WD_SEED_PIC, safe(v.pic));
+        if (sourceAlive && !TextUtils.isEmpty(v.sourceKey) && !TextUtils.isEmpty(v.vodId)) {
+            b.putString(WD_SEED_SOURCE_KEY, v.sourceKey);
+            b.putString(WD_SEED_VOD_ID, v.vodId);
+        }
+        start(c, b);
+    }
+
+    /** 历史：VodInfo 字段最全。 */
+    public static void openFromHistory(Context c, VodInfo v, boolean sourceAlive) {
+        if (c == null || v == null) return;
+        Bundle b = new Bundle();
+        b.putLong(WD_PIN_ID, 0L);
+        b.putString(WD_TITLE, safe(v.name));
+        b.putInt(WD_YEAR, v.year);
+        b.putString(WD_POSTER, safe(v.pic));
+        b.putString(WD_WORK_TYPE, "");
+        b.putString(WD_FROM, FROM_HISTORY);
+        b.putString(WD_SEED_PIC, safe(v.pic));
+        b.putString(WD_SEED_NOTE, safe(v.note));
+        b.putString(WD_SEED_TYPE, safe(v.type));
+        b.putString(WD_SEED_AREA, safe(v.area));
+        b.putString(WD_SEED_LANG, safe(v.lang));
+        b.putString(WD_SEED_ACTOR, safe(v.actor));
+        b.putString(WD_SEED_DIRECTOR, safe(v.director));
+        b.putString(WD_SEED_DES, safe(v.des));
+        b.putInt(WD_SEED_YEAR, v.year);
+        if (sourceAlive && !TextUtils.isEmpty(v.sourceKey) && !TextUtils.isEmpty(v.id)) {
+            b.putString(WD_SEED_SOURCE_KEY, v.sourceKey);
+            b.putString(WD_SEED_VOD_ID, v.id);
+        }
+        start(c, b);
+    }
+
+    /** 片库搜索结果 / 片库筛选结果 / 片库详情跳转：只有片库 id 与基础字段。 */
+    public static void openFromPin(Context c, PinWork w, String from) {
+        if (c == null || w == null) return;
+        Bundle b = new Bundle();
+        b.putLong(WD_PIN_ID, w.id);
+        b.putString(WD_TITLE, safe(w.title));
+        b.putInt(WD_YEAR, w.year);
+        b.putString(WD_POSTER, safe(w.poster));
+        b.putString(WD_WORK_TYPE, safe(w.workType));
+        b.putString(WD_FROM, from == null ? FROM_PIN : from);
+        start(c, b);
+    }
+
+    private static void putSeed(Bundle b, Movie.Video v) {
+        if (b == null || v == null) return;
+        b.putString(WD_SEED_PIC, safe(v.pic));
+        b.putString(WD_SEED_NOTE, safe(v.note));
+        b.putString(WD_SEED_TYPE, safe(v.type));
+        b.putString(WD_SEED_AREA, safe(v.area));
+        b.putString(WD_SEED_LANG, safe(v.lang));
+        b.putString(WD_SEED_ACTOR, safe(v.actor));
+        b.putString(WD_SEED_DIRECTOR, safe(v.director));
+        b.putString(WD_SEED_DES, safe(v.des));
+        b.putInt(WD_SEED_YEAR, v.year);
+        if (!TextUtils.isEmpty(v.sourceKey) && !TextUtils.isEmpty(v.id)) {
+            b.putString(WD_SEED_SOURCE_KEY, v.sourceKey);
+            b.putString(WD_SEED_VOD_ID, v.id);
+        }
+    }
+
+    private static void start(Context c, Bundle b) {
+        Intent intent = new Intent(c, WorkDetailActivity.class);
+        intent.putExtras(b);
+        if (!(c instanceof android.app.Activity)) {
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        c.startActivity(intent);
+    }
+
+    private static String safe(String s) {
+        return s == null ? "" : s;
+    }
+}

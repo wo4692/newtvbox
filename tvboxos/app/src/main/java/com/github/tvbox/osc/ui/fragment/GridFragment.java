@@ -279,7 +279,9 @@ public class GridFragment extends BaseLazyFragment {
                             }
                         } else {
                             bundle.putString("picture", video.pic);
-                            jumpActivity(DetailActivity.class, bundle);
+                            // v3.1.0：影片点击统一进入新详情页 WorkDetailActivity（详情页再预检起播）
+                            com.github.tvbox.osc.pin.entry.WorkEntry.openFromVideo(
+                                    mContext, video, com.github.tvbox.osc.pin.entry.WorkEntry.FROM_HOME_LIST);
                         }
                     }
 
@@ -575,34 +577,8 @@ public class GridFragment extends BaseLazyFragment {
                 gridFilterDialog.filterRoot.addView(line);
             }
         }
-        // 评分下限（客户端固定能力，累计而非区间）：不限 / 6+ / 7+ / 8+ / 9+（>6、>7、>8、>9）
-        {
-            View line = inflater.inflate(R.layout.item_grid_filter, gridFilterDialog.filterRoot, false);
-            TextView filterNameTv = line.findViewById(R.id.filterName);
-            filterNameTv.setText("评分(下限)");
-            TvRecyclerView gridView = line.findViewById(R.id.mFilterKv);
-            gridView.setHasFixedSize(true);
-            gridView.setLayoutManager(new V7LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false));
-            final GridFilterKVAdapter adapter = new GridFilterKVAdapter();
-            gridView.setAdapter(adapter);
-            final int[] ratingValues = FilterEngine.RATING_OPTIONS;
-            final ArrayList<String> labels = new ArrayList<>();
-            for (int r : ratingValues) labels.add(FilterEngine.ratingLabel(r));
-            adapter.setSelectedValue(FilterEngine.ratingLabel(sortData.minRating));
-            adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
-                @Override
-                public void onItemClick(BaseQuickAdapter a, View view, int position) {
-                    if (position < 0 || position >= ratingValues.length) return;
-                    int rating = ratingValues[position];
-                    if (rating == sortData.minRating) rating = 0;
-                    sortData.minRating = rating;
-                    adapter.setSelectedValue(FilterEngine.ratingLabel(rating));
-                    forceRefresh();
-                }
-            });
-            adapter.setNewData(labels);
-            gridFilterDialog.filterRoot.addView(line);
-        }
+        // v3.1.0：旧「评分(下限)」筛选行已停用（筛选统一走片库 /v1/filter/query），并强制不使用旧评分下限
+        sortData.minRating = 0;
     }
 
     public void forceRefresh() {

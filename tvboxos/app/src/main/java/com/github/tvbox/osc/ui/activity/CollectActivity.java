@@ -116,20 +116,10 @@ public class CollectActivity extends BaseActivity {
                         collectAdapter.remove(position);
                         RoomDataManger.deleteVodCollect(vodInfo.getId());
                     } else {
-                        if (ApiConfig.get().getSource(vodInfo.sourceKey) != null) {
-                            Bundle bundle = new Bundle();
-                            bundle.putString("id", vodInfo.vodId);
-                            bundle.putString("sourceKey", vodInfo.sourceKey);
-                            bundle.putString("title", vodInfo.name);
-                            bundle.putString("picture", vodInfo.pic);
-                            bundle.putBoolean("collect", true);
-                            jumpActivity(DetailActivity.class, bundle);
-                        } else {
-                            Intent newIntent = new Intent(mContext, SearchActivity.class);
-                            newIntent.putExtra("title", vodInfo.name);
-                            newIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                            startActivity(newIntent);
-                        }
+                        // v3.1.0（审查 S1）：无论源是否存活都进入新详情页；源失效时带 title/pic，
+                        // 由右栏按标题匹配可见源（不再跳旧搜索页）
+                        boolean sourceAlive = ApiConfig.get().getSource(vodInfo.sourceKey) != null;
+                        com.github.tvbox.osc.pin.entry.WorkEntry.openFromCollect(mContext, vodInfo, sourceAlive);
                     }
                 }
             }

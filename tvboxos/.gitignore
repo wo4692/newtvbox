@@ -104,3 +104,6 @@ output-metadata.json
 # Local release signing (never commit private key / passwords)
 keystore/
 keystore.properties
+
+# TMDB credential (never commit)
+tmdb.properties
