@@ -102,9 +102,14 @@ public final class FilterEngine {
         return 0f;
     }
 
+    /**
+     * 评分下限（累计筛选）：
+     * 6+ 表示所有评分 > 6 的影片（含 6.1~10），不是 6~7 区间；
+     * 7+ / 8+ / 9+ 同理，均为「大于该分值」。
+     */
     public static boolean matchRating(float score, int minRating) {
         if (minRating <= 0) return true;
-        return score > 0f && score >= minRating;
+        return score > 0f && score > minRating;
     }
 
     public static boolean isGenreFilter(String key, String name) {

@@ -575,11 +575,11 @@ public class GridFragment extends BaseLazyFragment {
                 gridFilterDialog.filterRoot.addView(line);
             }
         }
-        // 评分筛选（客户端固定能力）：不限 / 6+ / 7+ / 8+ / 9+
+        // 评分下限（客户端固定能力，累计而非区间）：不限 / 6+ / 7+ / 8+ / 9+（>6、>7、>8、>9）
         {
             View line = inflater.inflate(R.layout.item_grid_filter, gridFilterDialog.filterRoot, false);
             TextView filterNameTv = line.findViewById(R.id.filterName);
-            filterNameTv.setText("评分");
+            filterNameTv.setText("评分(下限)");
             TvRecyclerView gridView = line.findViewById(R.id.mFilterKv);
             gridView.setHasFixedSize(true);
             gridView.setLayoutManager(new V7LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false));

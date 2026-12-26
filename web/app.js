@@ -370,7 +370,7 @@
               '" data-genre="' + esc(g) + '">' + esc(g) + '</button>';
           }).join('') +
         '</div></div>' +
-        '<div class="filter-row"><div class="filter-label">评分区间</div><div class="chips" id="rating-chips">' +
+        '<div class="filter-row"><div class="filter-label">评分下限</div><div class="chips" id="rating-chips">' +
           ratingOptions.map(function (r) {
             return '<button class="chip rating' + (state.minRating === r ? ' selected' : '') +
               '" data-rating="' + r + '">' + (r === 0 ? '全部' : r + '+') + '</button>';
@@ -379,7 +379,7 @@
         '<div class="filter-meta">' +
           '<div class="filter-hint">多选类型取<strong>交集</strong>（同时满足全部已选类型）' +
             (genres.length ? '：' + esc(genres.join(' ∩ ')) : '，例如「科幻 + 悬疑」') +
-            ' · 评分 6+/7+/8+/9+ 为下限筛选</div>' +
+            ' · 评分 6+/7+/8+/9+ 为累计下限（>6 / >7 / >8 / >9），不是区间</div>' +
           '<div style="display:flex;align-items:center;gap:12px">' +
             '<div class="result-count">共 <em>' + result.items.length + '</em> 部（全部 ' + result.total + '）</div>' +
             '<button class="btn-ghost btn-sm" id="reset-filters">重置筛选</button>' +

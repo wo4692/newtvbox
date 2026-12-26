@@ -23,10 +23,14 @@ test('类型多选取交集：同时满足全部已选类型', () => {
   assert.equal(empty.items.length, 0);
 });
 
-test('评分区间 6+/7+/8+/9+ 下限筛选', () => {
+test('评分下限 6+/7+/8+/9+ 为累计阈值（大于该分值，不是区间）', () => {
   assert.deepEqual(
     F.filterItems(items, { minRating: 6 }).items.map(i => i.id),
     ['1', '2', '4', '5', '7']
+  );
+  assert.deepEqual(
+    F.filterItems(items, { minRating: 7 }).items.map(i => i.id),
+    ['1', '4', '5']
   );
   assert.deepEqual(
     F.filterItems(items, { minRating: 8 }).items.map(i => i.id),
@@ -34,8 +38,12 @@ test('评分区间 6+/7+/8+/9+ 下限筛选', () => {
   );
   assert.deepEqual(
     F.filterItems(items, { minRating: 9 }).items.map(i => i.id),
-    ['1', '4', '5']
+    ['4', '5']
   );
+  assert.equal(F.matchRating(6, 6), false);
+  assert.equal(F.matchRating(6.1, 6), true);
+  assert.equal(F.matchRating(9, 9), false);
+  assert.equal(F.matchRating(9.1, 9), true);
   assert.equal(F.filterItems(items, { minRating: 9.5 }).items.length, 0);
 });
 

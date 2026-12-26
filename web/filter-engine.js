@@ -55,12 +55,12 @@
     return selectedGenres.every(function (g) { return set.has(g); });
   }
 
-  /** 评分区间筛选：6+ / 7+ / 8+ / 9+，无评分或 0 分在设定下限后不显示。 */
+  /** 评分下限（累计）：6+ / 7+ / 8+ / 9+ 表示评分大于该值（6+ 含 6.1~10，不是 6~7 区间）；无评分或 0 分在设定下限后不显示。 */
   function matchRating(rating, minRating) {
     var floor = Number(minRating) || 0;
     if (floor <= 0) return true;
     var score = Number(rating);
-    return Number.isFinite(score) && score >= floor;
+    return Number.isFinite(score) && score > floor;
   }
 
   function isSourceVisible(sourceKey, hiddenSources) {
