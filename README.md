@@ -63,19 +63,32 @@ GitHub 加速前缀可选：`https://github.moeyy.xyz`、`https://mirror.ghproxy
 3. 部分源依赖网络环境，无法访问时请自行配置代理或更换网络；不同客户端对代理的支持不同，部分源只能通过系统代理或 VPN 生效。
 4. Python 源需要客户端自带 Python 运行时；JS 源需要客户端支持 QuickJS/JS 运行时。
 
-## new tvbox APK（完整 TVBox 客户端 · 空壳版）
+## new tvbox APK（TVBoxOSC 主线定制版 · 空壳）
 
-主交付物为 **OK影视 / FongMi/TV 5.9.8 Leanback 完整客户端**（包名 `com.fongmi.android.tv`，`versionCode 598`，`minSdk 24 / targetSdk 37`，同时声明 `LAUNCHER` + `LEANBACK_LAUNCHER`，TV 与手机通用），提供 `arm64-v8a` 与 `armeabi-v7a` 两版，均保留 FongMi 原签名（`CN=FongMi`）。
+主交付物为基于 **TVBoxOSC 主线源码**（与 `j4Uq/TVBoxOSC` Release `20261111-1518` 对应，源码基线 `q215613905/TVBoxOS@89ec1b7`）编译的 **TV 横屏遥控器版**客户端，源码位于 `tvboxos/`。
 
-> **空壳的含义**：仅**不内置任何接口配置地址**（已扫描全部 dex 与 resources.arsc 确认无订阅地址、无第三方配置或片库）；其余界面风格、菜单、播放器（ExoPlayer/mpv/弹幕/字幕/倍速）、直播、收藏、播放记录、DLNA、网盘授权、spider 运行时与局域网二维码配置功能**全部保留**。
+- 包名 `com.github.tvbox.osc.jun`，`versionName 3.0.0`，`targetSdk 28`；提供 `arm64-v8a` 与 `armeabi-v7a` 两版。
+- **TV/遥控器优先**：声明 `LAUNCHER` + `LEANBACK_LAUNCHER`，横屏界面，`touchscreen` 与 `leanback` 均为非必需，支持遥控器方向键/确定键操作，同时兼容鼠标/触摸。
+- **空壳**：不内置任何接口配置地址，启动后由用户在客户端中手动输入配置地址（第一版按饭太硬 `https://raw.githubusercontent.com/qist/tvbox/master/fty.json` 适配，成功后可继续使用多仓 `https://9877.kstore.space/AnotherDS/api.json` 或任意 TVBox 接口）。
+- **自有签名**：`CN=newtvbox, OU=wo4692`（SHA-256 `39ba864f...b6fbf2`）。签名文件与口令仅保存在本地（`tvboxos/keystore/`、`tvboxos/keystore.properties`，已 `.gitignore` 忽略），不随仓库公开。
 
-**通过手机浏览器扫码（局域网）添加配置**：
-1. 手机与 TV 连接同一局域网；
-2. 在 TV 上打开「搜索」或「设置」页的**手机连接**入口，屏幕显示二维码；
-3. 手机浏览器扫码打开 `http://<TV_IP>:9978/?tab=...`（APK 内置 `assets/index.html` 配置页）；
-4. 在网页中填入你自己的 TVBox 配置 JSON 地址并提交即可。
+客户端定制功能：
 
-> 三项定制筛选改动（类型多选交集、6+~9+ 评分、数据源定制与严格搜索）的原型与单测保存在 `web/` 和 `android/` 供参考。FongMi/TV 公开源码依赖作者未公开的私有 media3 扩展 AAR（`lib-mpvplayer-release.aar` 等，被 `.gitignore` 排除），因此无法从公开源码完整重编官方客户端；如需在官方 APK 上叠加这些改动，需以 APK 二次修改（smali）方式进行。
+1. **类型（genre）多选取交集**：分类页筛选弹窗中，类型条件可勾选多个，客户端分别请求后按影片 id 取交集。
+2. **评分筛选**：筛选弹窗末尾固定提供「评分」行，可选 `不限 / 6+ / 7+ / 8+ / 9+`，优先使用列表自带评分，缺失时逐条补拉详情评分并缓存。
+3. **片名严格搜索**：搜索、快搜与详情页快搜均只保留「完全一致」或「片名是关键词的严格子集」的结果（忽略大小写、标点空格与集数/画质后缀）。
+4. **左栏数据源治理**：
+   - 显示 / 隐藏可定制并持久化；移出的源进入 **「不常用频道」** 清单，可随时恢复显示；
+   - 「不常用频道」中的源不参与搜索与快搜，节省时间；
+   - 显示中的源支持自定义排序并持久化；
+   - 精选支持自动推荐（按名称/可搜索性启发式）与手动指定；
+   - 网盘 / 需绑定账号类源自动标记「⚠需绑定账号」，支持手动标记已绑定。
+   - 入口：左栏站点切换弹窗底部的「⚙ 频道管理」，或「设置 → 频道管理」；全程遥控器可操作。
+5. **持久化维度**：以上定制按配置地址（`API_URL`）隔离保存，切换配置互不影响。
+
+> 本地构建（需 JDK 17、Android SDK 33）：在 `tvboxos/keystore.properties` 配置签名后执行 `./gradlew assembleJava64Release assembleJava32Release`，产物在 `tvboxos/app/build/outputs/apk/java64/release/` 与 `java32/release/`。
+
+> 上一版 `v2.0.0` 为 FongMi/OK影视 5.9.8 官方 APK 空壳包（仅移除内置接口，未包含本分支客户端定制）。FongMi/TV 公开源码依赖作者未公开的私有 media3 扩展 AAR，无法从公开源码重编；本版改为基于可完整编译的 TVBoxOSC 主线源码实现全部定制。
 
 ## new tvbox 网页端 · 定制筛选版（`web/`）
 
