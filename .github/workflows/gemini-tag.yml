@@ -1,0 +1,93 @@
+name: Gemini Semantic Tag & Filter
+on:
+  workflow_dispatch:
+    inputs:
+      max_requests:
+        description: "本次最多消耗 Gemini 请求数（免费层建议 ≤60）"
+        required: false
+        default: "60"
+        type: string
+  schedule:
+    # 每天两次（UTC），错开 GitHub Actions 整点高峰
+    - cron: "17 2 * * *"
+    - cron: "43 14 * * *"
+
+concurrency:
+  group: gemini-tag
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tag-and-filter:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Check secrets and catalog
+        id: precheck
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::warning::未配置 GEMINI_API_KEY，跳过语义打标（在 Settings > Secrets 添加后生效）"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ! -f data/catalog.json ]; then
+            echo "::warning::未找到 data/catalog.json，跳过语义打标"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Ingest catalog
+        if: steps.precheck.outputs.skip != 'true'
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          mkdir -p data
+          if [ -n "$TMDB_API_KEY" ]; then
+            python tools/gemini_tagger.py ingest --input data/catalog.json --tmdb --db data/tags.sqlite
+          else
+            python tools/gemini_tagger.py ingest --input data/catalog.json --db data/tags.sqlite
+          fi
+
+      - name: Batch tag via Gemini free tier
+        if: steps.precheck.outputs.skip != 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python tools/gemini_tagger.py tag \
+            --db data/tags.sqlite \
+            --batch-size 15 \
+            --safe-rpm 8 \
+            --min-interval 3 \
+            --max-requests "${{ github.event.inputs.max_requests || '60' }}"
+
+      - name: Export tags and run filter
+        if: steps.precheck.outputs.skip != 'true'
+        run: |
+          python tools/gemini_tagger.py export --db data/tags.sqlite --output data/tags.json
+          python tools/tag_filter.py data/tags.json \
+            --output data/kept.json \
+            --blocked data/blocked.json
+
+      - name: Upload artifacts
+        if: steps.precheck.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-tag-output
+          path: |
+            data/tags.json
+            data/kept.json
+            data/blocked.json
+            data/tags.sqlite
+          if-no-files-found: warn

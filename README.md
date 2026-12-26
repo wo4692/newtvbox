@@ -63,6 +63,44 @@ GitHub 加速前缀可选：`https://github.moeyy.xyz`、`https://mirror.ghproxy
 3. 部分源依赖网络环境，无法访问时请自行配置代理或更换网络；不同客户端对代理的支持不同，部分源只能通过系统代理或 VPN 生效。
 4. Python 源需要客户端自带 Python 运行时；JS 源需要客户端支持 QuickJS/JS 运行时。
 
+## 改进筛选机制（Gemini 语义打标）
+
+本分支把原来写死在 `tools/xiao.py` 里的站点筛选，升级为「声明式规则 + Gemini 语义打标」两级筛选，把文本分类计算交给 Gemini 免费层，本地只做校验与落库。
+
+### 1. 站点级筛选（`tools/filter_rules.json` → `site`）
+
+- 支持 `remove_keys`、`remove_name_keywords`、`remove_api_keywords`、`allow_types` 过滤，保留原有 `jar` 剥离、`drpy` 路径改写与按 `name` 去重行为。
+- 每条被删站点输出原因报告，`tools/xiao.py` 已改为读取该规则，无需改代码即可增删规则。
+- 单独运行：`python tools/site_filter.py xiaosa/api.json --base dianshi.json --output merged.json --report report.json`
+
+### 2. 标签级筛选（Gemini 免费层 → `tag`）
+
+流程：**TMDB 元数据兜底 → 10~20 条打包一次请求 → 受控词表打标 → 校验重试 → 版本化落库 → 规则筛选**。
+
+- 受控词表 `tools/tag_vocab.json`（`v1`）：`format / genre / mood / audience / quality / risk`，模型只能从枚举中多选，禁止自造词。
+- 输入只传标题、年份、类型、关键词与精简简介（中文简介过短时自动回退英文简介/tagline），单条仅几百 Token，每批 15 条共用一次系统提示词。
+- 限速采用 `max(min_interval, 60 / safe_rpm)` + ±15% 抖动，并发 1；429 指数退避，识别到日配额耗尽（RPD）即保存断点退出。
+- 结果按 `(tmdb_id, media_type, tag_schema_version)` 存入 SQLite，仅处理新增或失败重试条目；调整词表时升版本只重跑受影响版本。
+
+准备数据 `data/catalog.json`（JSON 数组或 JSONL，字段 `tmdb_id / media_type / title / genres / keywords / overview / vote_average`），再执行：
+
+```bash
+export GEMINI_API_KEY="..."      # 只从环境变量读取，勿提交到仓库
+export TMDB_API_KEY="..."        # 可选，用于补全中文元数据与英文回退
+python tools/gemini_tagger.py ingest --input data/catalog.json --tmdb
+python tools/gemini_tagger.py tag --batch-size 15 --safe-rpm 8 --max-requests 60
+python tools/gemini_tagger.py export --output data/tags.json
+python tools/tag_filter.py data/tags.json --output data/kept.json --blocked data/blocked.json
+```
+
+- 离线验证（不消耗配额）：`python tools/gemini_tagger.py tag --mock`
+- 单元测试：`python3 -m unittest discover -s tools -p 'test_*.py' -v`
+- GitHub Actions：`.github/workflows/gemini-tag.yml` 每日两次增量运行，需在仓库 Settings → Secrets 配置 `GEMINI_API_KEY`（可选 `TMDB_API_KEY`）。
+
+### 3. 默认筛选规则（`tag`）
+
+默认排除 `risk` 中的「成人内容疑似 / 广告引流疑似 / 标题党疑似」与 `audience` 中的「成人向」；可在 `tools/filter_rules.json` 的 `tag` 段调整 `exclude_any / include_any / require_all / min_vote_average`。需要把拦截标题同步到 TVBox 配置时，可显式加 `--emit-regex tag_rules.json` 生成 `rules` 片段，默认不改动主配置文件。
+
 ## Star
 
 [![Star History Chart](https://star-history.dera.page/svg?repos=qist/tvbox&type=Date)](https://star-history.dera.page/#qist/tvbox&Date)

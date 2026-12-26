@@ -9,3 +9,6 @@ jsm_merged.json
 tvbox_cleaned.json
 tools/fan.txt
 py/__pycache__/
+tools/__pycache__/
+tools/tags.sqlite
+.env

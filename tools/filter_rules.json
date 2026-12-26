@@ -1,0 +1,30 @@
+{
+  "version": "v1",
+  "description": "声明式筛选规则：站点级（site）用于配置合并，标签级（tag）用于 Gemini 语义打标后的内容筛选。",
+  "site": {
+    "remove_keys": [
+      "版本信息", "腾讯视频", "优酷视频", "芒果视频", "爱奇艺", "三六零",
+      "豆瓣", "push_agent", "配置中心", "本地", "预告", "懂片"
+    ],
+    "remove_name_keywords": [],
+    "remove_api_keywords": [],
+    "allow_types": [],
+    "insert_after": "电影天堂",
+    "strip_jar": true,
+    "rewrite_api": {
+      "./js/drpy2.min.js": "./lib/drpy2.min.js"
+    },
+    "dedupe_by": "name"
+  },
+  "tag": {
+    "exclude_any": {
+      "risk": ["成人内容疑似", "广告引流疑似", "标题党疑似"],
+      "audience": ["成人向"]
+    },
+    "include_any": {},
+    "require_all": {},
+    "min_vote_average": 0,
+    "emit_tvbox_regex": false,
+    "max_regex": 100
+  }
+}

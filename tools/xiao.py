@@ -7,8 +7,10 @@ import os
 primary_jar_path = "jar/spider.jar"
 fallback_jar_path = "../xiaosa/spider.jar"
 
-# 需要删除的站点 key（在此填写即可删除）
-remove_keys = {"版本信息","腾讯视频","优酷视频","芒果视频","爱奇艺","三六零","豆瓣","push_agent","配置中心","本地","预告","懂片"}   # 可以加多个，例如 {"巴士动漫", "电影牛"}
+# 筛选规则已外置到 tools/filter_rules.json（site 段），支持 key/名称关键词/api/type 过滤与审计报告
+from site_filter import filter_sites as _filter_sites, insert_sites_at_key, load_rules
+
+FILTER_RULES = load_rules()
 
 # 保存 JSON 文件（折叠字典数组为单行，空数组和基础数组一行）
 class CompactJSONEncoder(json.JSONEncoder):
@@ -48,34 +50,13 @@ def get_md5(filepath):
     return md5.hexdigest()
 
 def replace_drpy_path(site):
-    """将 ./js/drpy2.min.js 替换为 ./lib/drpy2.min.js"""
+    """兼容旧调用：将 ./js/drpy2.min.js 替换为 ./lib/drpy2.min.js"""
     if not isinstance(site, dict):
         return
     for field in ("api", "ext"):
         val = site.get(field)
         if isinstance(val, str) and val == "./js/drpy2.min.js":
             site[field] = "./lib/drpy2.min.js"
-
-
-
-
-def insert_sites_at_key(base_sites, insert_sites, key_marker):
-    for i, item in enumerate(base_sites):
-        if item.get("key") == key_marker:
-            return base_sites[:i] + insert_sites + base_sites[i:]
-    print(f"⚠️ 未找到 key 为 {key_marker} 的插入点，追加到末尾")
-    return base_sites + insert_sites
-
-
-def remove_sites(sites, keys_to_remove):
-    """从站点列表中删除指定 key 的站点"""
-    return [s for s in sites if s.get("key") not in keys_to_remove]
-
-
-def dedupe_by_name(base_sites, insert_sites):
-    """按 name 去重：若重名，优先保留 base_sites 中的条目"""
-    base_names = {s.get("name") for s in base_sites if isinstance(s, dict)}
-    return [s for s in insert_sites if s.get("name") not in base_names]
 
 
 if __name__ == "__main__":
@@ -90,39 +71,24 @@ if __name__ == "__main__":
     # 1. 下载远程 JSON
     data = fetch_json(remote_url)
 
-    # 2. 读取 sites（不再筛选）
-    sites = data.get("sites", [])
-    filtered_sites = [s for s in sites if isinstance(s, dict)]
-
-    # 3. 不再单独追加 XYQHiker（已包含在 sites 中）
-
-    # 3.1 不删除站点，仅移除每个站点的 jar 字段
-    before_count = len(filtered_sites)
-    removed_sites = []
-    for site in filtered_sites:
-        replace_drpy_path(site)
-        if isinstance(site, dict) and "jar" in site:
-            site.pop("jar", None)
-    removed_count = before_count - len(filtered_sites)
-    print(f"✅ 更新 {len(filtered_sites)} 个站点")
-
-    # 4. 读取本地文件
+    # 2. 读取本地文件
     with open(local_file, "r", encoding="utf-8") as f:
         dianshi = json.load(f)
-
-    # 5. 插入到 key="电影天堂" 之后（按 name 去重，保留本地）
     dianshi_sites = dianshi.get("sites", [])
-    # 先按 key 删除来源站点
-    if remove_keys:
-        filtered_sites = [s for s in filtered_sites if s.get("key") not in remove_keys]
-    filtered_sites = dedupe_by_name(dianshi_sites, filtered_sites)
-    dianshi["sites"] = insert_sites_at_key(dianshi_sites, filtered_sites, "电影天堂")
 
-    # 6. 删除指定的站点
-    # before_count = len(dianshi["sites"])
-    # dianshi["sites"] = remove_sites(dianshi["sites"], remove_keys)
-    # after_count = len(dianshi["sites"])
-    # print(f"✅ 删除了 {before_count - after_count} 个指定站点: {', '.join(remove_keys)}")
+    # 3. 按 filter_rules.json 声明式筛选、改写、去重（保留本地同名站点）
+    filtered_sites, report = _filter_sites(data.get("sites", []), dianshi_sites, FILTER_RULES)
+    print(
+        f"✅ 站点筛选：输入 {report['input']} → 删除 {len(report['removed'])} "
+        f"→ 去重 {len(report['deduped'])} → 保留 {len(filtered_sites)}"
+    )
+    for item in report["removed"]:
+        print(f"   - 删除 [{item['key']}] {item['name']}: {item['reason']}")
+
+    # 4. 插入到 key="电影天堂" 之后
+    dianshi["sites"] = insert_sites_at_key(
+        dianshi_sites, filtered_sites, FILTER_RULES.get("insert_after", "电影天堂")
+    )
 
     # 7. 设置 spider 为 jar+md5（统一在输出文件中）
     jar_path = primary_jar_path if os.path.exists(primary_jar_path) else fallback_jar_path

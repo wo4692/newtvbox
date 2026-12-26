@@ -1,0 +1,32 @@
+[
+  {
+    "tmdb_id": "603",
+    "media_type": "movie",
+    "title": "盗梦空间",
+    "year": "2010",
+    "genres": ["科幻", "动作", "悬疑"],
+    "keywords": ["梦境", "潜意识", "反转"],
+    "overview": "成为一名盗取他人潜意识中秘密的窃贼，直到他接受了一项几乎不可能完成的植入任务。",
+    "vote_average": 8.4
+  },
+  {
+    "tmdb_id": "1399",
+    "media_type": "tv",
+    "title": "权力的游戏",
+    "year": "2011",
+    "genres": ["奇幻", "剧情", "战争"],
+    "keywords": ["权谋", "家族", "史诗"],
+    "overview": "九大家族为争夺铁王座展开权谋与战争，北方异鬼的威胁悄然逼近。",
+    "vote_average": 8.4
+  },
+  {
+    "tmdb_id": "999001",
+    "media_type": "movie",
+    "title": "示例：成人内容测试条目",
+    "year": "2025",
+    "genres": ["爱情"],
+    "keywords": ["成人", "限制级"],
+    "overview": "用于验证语义筛选规则是否拦截成人向内容。",
+    "vote_average": 5.0
+  }
+]
