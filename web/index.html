@@ -58,8 +58,33 @@
           </label>
         </div>
         <div class="setting-block">
+          <label class="switch-row">
+            <div>
+              <div class="switch-title">自动识别需绑定账号的网盘源</div>
+              <div class="switch-desc">网盘/云盘/磁力/种子类源需绑定账号或授权才能使用，自动标记为「需绑定/可能失效」并默认屏蔽；可点「已绑定」解除。</div>
+            </div>
+            <input type="checkbox" id="auto-account-toggle" />
+          </label>
+        </div>
+        <div class="setting-block">
           <div class="setting-head">
-            <h3>左栏数据源 · 常用 / 显示 / 屏蔽</h3>
+            <h3>自定义精选（用户指定优先于自动推荐）</h3>
+            <div class="setting-actions">
+              <button id="featured-limit-btn" class="btn-ghost btn-sm">精选数量：8</button>
+              <button id="reset-auto-sources" class="btn-ghost btn-sm">恢复自动</button>
+            </div>
+          </div>
+          <div class="source-search">
+            <input id="custom-featured-input" type="text" placeholder="输入源名称或 key，逗号/空格分隔，例如：玩偶,光影,多多" />
+          </div>
+          <div class="setting-actions" style="margin-top:8px">
+            <button id="save-custom-featured" class="btn-primary btn-sm">保存精选名单</button>
+            <span class="hint">★ 用户指定 / ☆ 自动推荐；手动屏蔽始终最高优先</span>
+          </div>
+        </div>
+        <div class="setting-block">
+          <div class="setting-head">
+            <h3>左栏数据源 · 常用 / 显示 / 屏蔽 / 已绑定</h3>
             <div class="setting-actions">
               <button id="sources-all" class="btn-ghost btn-sm">全部显示</button>
               <button id="sources-none" class="btn-ghost btn-sm">全部隐藏</button>

@@ -138,7 +138,9 @@ button { cursor: pointer; }
 }
 .src-btn:hover { background: rgba(255,255,255,.08); color: var(--accent); }
 .src-btn.star.on { color: var(--accent); }
-.src-btn.eye { font-size: 11px; }
+.src-btn.eye, .src-btn.bind { font-size: 10px; }
+.src-btn.bind.on { color: var(--ok); }
+.source-item .src-reason { color: var(--muted); font-size: 10px; }
 
 .search-panel { min-width: 0; }
 .search-bar {

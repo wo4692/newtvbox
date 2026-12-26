@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const F = require('../filter-engine.js');
 
 const items = [
@@ -94,4 +95,42 @@ test('数据源自动归类：屏蔽无意义/非点播源，精选常用源', (
   assert.equal(featured.size, 3);
   assert.deepEqual(Array.from(featured), ['光影', '厂长', '糯米']);
   assert.ok(fty.sources.length > 0);
+});
+
+test('数据源诊断：区分需绑定账号与非点播源，已绑定后解除失效判定', function () {
+  var sources = [
+    { key: 'MDrive', name: '🗂我的云盘┃配置', api: 'csp_MyDriveGuard' },
+    { key: 'ZPan', name: '🎈盘搜┃四盘', api: 'csp_S_zpsGuard' },
+    { key: '风云', name: '☁️风云┃多线', api: 'csp_FyGuard' },
+    { key: 'alllive', name: '🎮一直播┃直播', api: 'csp_AllliveGuard' }
+  ];
+  assert.equal(F.diagnoseSource(sources[0]).reason, '需绑定网盘/账号');
+  assert.equal(F.diagnoseSource(sources[3]).reason, '非点播/无意义');
+  assert.equal(F.diagnoseSource(sources[2]).reason, '可用');
+
+  var auto = F.classifySources(sources, { featuredLimit: 8 });
+  assert.ok(auto.pendingAccount.has('MDrive'));
+  assert.ok(auto.pendingAccount.has('ZPan'));
+  assert.ok(auto.hidden.has('alllive'));
+  assert.ok(!auto.hidden.has('风云'));
+
+  var bound = F.classifySources(sources, { featuredLimit: 8, bound: new Set(['MDrive', 'ZPan']) });
+  assert.equal(bound.pendingAccount.size, 0);
+  assert.ok(!bound.hidden.has('MDrive'));
+  assert.ok(!bound.hidden.has('ZPan'));
+
+  var pinned = F.classifySources(sources, {
+    featuredLimit: 8, customKeywords: new Set(['盘搜'])
+  });
+  assert.ok(pinned.pinned.has('ZPan') && pinned.featured.has('ZPan'));
+  assert.ok(!pinned.hidden.has('ZPan'));
+
+  var manual = F.classifySources(sources, {
+    featuredLimit: 8, customKeywords: new Set(['盘搜']), manualHidden: new Set(['ZPan'])
+  });
+  assert.ok(manual.hidden.has('ZPan') && !manual.featured.has('ZPan'));
+
+  const ftySources = JSON.parse(fs.readFileSync(require('node:path').join(__dirname, '../../fty.json'), 'utf8')).sites;
+  assert.equal(F.classifySources(ftySources, { featuredLimit: 4 }).featured.size, 4);
+  assert.equal(F.classifySources(ftySources, { featuredLimit: 12 }).featured.size, 12);
 });

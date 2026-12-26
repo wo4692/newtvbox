@@ -66,12 +66,39 @@ public final class Prefs {
         putSet(per(ctx, configId), "hidden", hidden);
     }
 
-    public static Set<String> getFeatured(Context ctx, String configId) {
-        return getSet(per(ctx, configId), "featured");
+    public static Set<String> getManualHidden(Context ctx, String configId) {
+        return getSet(per(ctx, configId), "manual_hidden");
     }
 
-    public static void setFeatured(Context ctx, String configId, Set<String> featured) {
-        putSet(per(ctx, configId), "featured", featured);
+    public static void setManualHidden(Context ctx, String configId, Set<String> keys) {
+        putSet(per(ctx, configId), "manual_hidden", keys);
+    }
+
+    /** 用户显式点选的精选源 key。 */
+    public static Set<String> getUserPinned(Context ctx, String configId) {
+        return getSet(per(ctx, configId), "user_pinned");
+    }
+
+    public static void setUserPinned(Context ctx, String configId, Set<String> keys) {
+        putSet(per(ctx, configId), "user_pinned", keys);
+    }
+
+    /** 用户自定义精选关键词（命中源名称或 key）。 */
+    public static Set<String> getCustomFeatured(Context ctx, String configId) {
+        return getSet(per(ctx, configId), "custom_featured");
+    }
+
+    public static void setCustomFeatured(Context ctx, String configId, Set<String> keywords) {
+        putSet(per(ctx, configId), "custom_featured", keywords);
+    }
+
+    /** 用户已绑定账号、不再视为失效风险的源。 */
+    public static Set<String> getBound(Context ctx, String configId) {
+        return getSet(per(ctx, configId), "bound");
+    }
+
+    public static void setBound(Context ctx, String configId, Set<String> keys) {
+        putSet(per(ctx, configId), "bound", keys);
     }
 
     public static boolean getAutoFilter(Context ctx, String configId) {
@@ -80,6 +107,22 @@ public final class Prefs {
 
     public static void setAutoFilter(Context ctx, String configId, boolean on) {
         per(ctx, configId).edit().putBoolean("auto_filter", on).apply();
+    }
+
+    public static boolean getAutoFilterAccount(Context ctx, String configId) {
+        return per(ctx, configId).getBoolean("auto_filter_account", true);
+    }
+
+    public static void setAutoFilterAccount(Context ctx, String configId, boolean on) {
+        per(ctx, configId).edit().putBoolean("auto_filter_account", on).apply();
+    }
+
+    public static int getFeaturedLimit(Context ctx, String configId) {
+        return per(ctx, configId).getInt("featured_limit", 8);
+    }
+
+    public static void setFeaturedLimit(Context ctx, String configId, int limit) {
+        per(ctx, configId).edit().putInt("featured_limit", limit).apply();
     }
 
     public static boolean getStrict(Context ctx) {

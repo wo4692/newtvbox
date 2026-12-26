@@ -111,10 +111,18 @@
    * 从默认左栏中剔除，只保留常用点播源，其余按需展开。
    */
   var LOW_VALUE_HINTS = [
-    '配置', '云盘', '推送', '广告', '请勿信', '直播', '看球', '音乐', '短视', '短剧',
+    '配置', '推送', '广告', '请勿信', '直播', '看球', '音乐', '短视', '短剧',
     '小说', '有声', '课堂', '教育', '启蒙', '小学', '初中', '高中', '少儿', '儿童',
-    '急救', '教学', '片单', '切源', '预告', '测试', '搜搜', '盘搜', '四盘', '盘她',
-    '盘他', '磁力', '演唱会', 'MV'
+    '急救', '教学', '片单', '切源', '预告', '测试', '搜搜', '演唱会', 'MV', '本地'
+  ];
+  var ACCOUNT_HINTS = [
+    '网盘', '云盘', '云播', '盘搜', '盘她', '盘他', '四盘', '磁力', '种子',
+    '授权', '登录', '绑定', '夸克', '百度', '阿里', '天翼', '迅雷', '115',
+    'PikPak', 'WebDAV', 'alist', '我的云盘'
+  ];
+  var ACCOUNT_API_HINTS = [
+    'pan', 'seed', 'drive', 'xunlei', 'quark', 'baidu', 'tianyi', 'guangya',
+    'webdav', 'alist', 'auth', 'login', 'mydrive'
   ];
   var FEATURED_HINTS = [
     '多多', '农民', '八零', '金牌', '师兄', '独播', '爱看', '半日', '看剧', '咕噜',
@@ -130,8 +138,38 @@
     });
   }
 
+  function isAccountRequiredSource(source) {
+    if (!source) return false;
+    var text = (String(source.name || '') + ' ' + String(source.key || '')).toLowerCase();
+    if (ACCOUNT_HINTS.some(function (hint) { return text.indexOf(hint.toLowerCase()) !== -1; })) return true;
+    var api = String(source.api || '').toLowerCase();
+    return ACCOUNT_API_HINTS.some(function (hint) { return api.indexOf(hint) !== -1; });
+  }
+
+  /** 诊断源可用性：区分「非点播/无意义」与「需绑定网盘/账号，可能失效」。 */
+  function diagnoseSource(source) {
+    var accountRequired = isAccountRequiredSource(source);
+    var lowValue = !accountRequired && isLowValueSource(source);
+    return {
+      accountRequired: accountRequired,
+      lowValue: lowValue,
+      reason: accountRequired ? '需绑定网盘/账号' : (lowValue ? '非点播/无意义' : '可用')
+    };
+  }
+
+  function matchesCustomKeyword(source, keywords) {
+    if (!source || !keywords || !keywords.size) return false;
+    var text = (String(source.name || '') + ' ' + String(source.key || '')).toLowerCase();
+    var hit = false;
+    keywords.forEach(function (kw) {
+      var k = String(kw || '').trim().toLowerCase();
+      if (k && text.indexOf(k) !== -1) hit = true;
+    });
+    return hit;
+  }
+
   function isFeaturedCandidate(source) {
-    if (isLowValueSource(source)) return false;
+    if (isLowValueSource(source) || isAccountRequiredSource(source)) return false;
     var text = String((source && source.name) || '') + ' ' + String((source && source.key) || '');
     return FEATURED_HINTS.some(function (hint) { return text.indexOf(hint) !== -1; });
   }
@@ -143,31 +181,63 @@
   ];
 
   /**
-   * 为新配置计算默认归类：{ hidden: Set, featured: Set }。
-   * featuredLimit 控制左栏默认只展示几个常用源，其余折叠到「更多数据源」。
+   * 自动 + 用户指定混合归类：
+   * 返回 { hidden, featured, pendingAccount, pinned, reasons }。
+   * 用户手动屏蔽最高优先；用户指定精选（userPinned / customKeywords）覆盖自动规则；
+   * 随后自动识别需绑定账号与非点播源，最后用自动推荐补足精选名额。
    */
   function classifySources(sources, options) {
     var opts = options || {};
     var limit = opts.featuredLimit || 8;
     var autoFilter = opts.autoFilter !== false;
+    var autoFilterAccount = opts.autoFilterAccount !== false;
+    var manualHidden = opts.manualHidden || new Set();
+    var userPinned = opts.userPinned || new Set();
+    var customKeywords = opts.customKeywords || new Set();
+    var bound = opts.bound || new Set();
     var hidden = new Set();
     var featured = new Set();
+    var pendingAccount = new Set();
+    var pinned = new Set();
+    var reasons = {};
     var list = sources || [];
 
     list.forEach(function (s) {
-      if (autoFilter && isLowValueSource(s)) hidden.add(s.key);
+      if (manualHidden.has(s.key)) {
+        hidden.add(s.key);
+        reasons[s.key] = '手动屏蔽';
+        return;
+      }
+      if (userPinned.has(s.key) || matchesCustomKeyword(s, customKeywords)) {
+        featured.add(s.key);
+        pinned.add(s.key);
+        return;
+      }
+      var d = diagnoseSource(s);
+      if (d.accountRequired && autoFilterAccount && !bound.has(s.key)) {
+        hidden.add(s.key);
+        pendingAccount.add(s.key);
+        reasons[s.key] = d.reason;
+        return;
+      }
+      if (d.lowValue && autoFilter) {
+        hidden.add(s.key);
+        reasons[s.key] = d.reason;
+      }
     });
-    // 第一优先：显式白名单
+    // 自动推荐精选：用户指定优先全量保留，自动推荐仅在剩余名额内补齐
     list.forEach(function (s) {
       if (featured.size >= limit) return;
-      if (!hidden.has(s.key) && FEATURED_KEYS.indexOf(s.key) !== -1) featured.add(s.key);
+      if (!hidden.has(s.key) && !featured.has(s.key) && FEATURED_KEYS.indexOf(s.key) !== -1) featured.add(s.key);
     });
-    // 第二优先：名称启发式补齐
     list.forEach(function (s) {
       if (featured.size >= limit) return;
-      if (!hidden.has(s.key) && isFeaturedCandidate(s)) featured.add(s.key);
+      if (!hidden.has(s.key) && !featured.has(s.key) && isFeaturedCandidate(s)) featured.add(s.key);
     });
-    return { hidden: hidden, featured: featured };
+    return {
+      hidden: hidden, featured: featured, pendingAccount: pendingAccount,
+      pinned: pinned, reasons: reasons
+    };
   }
 
   return {
@@ -181,6 +251,9 @@
     filterItems: filterItems,
     toggleSource: toggleSource,
     isLowValueSource: isLowValueSource,
+    isAccountRequiredSource: isAccountRequiredSource,
+    diagnoseSource: diagnoseSource,
+    matchesCustomKeyword: matchesCustomKeyword,
     isFeaturedCandidate: isFeaturedCandidate,
     classifySources: classifySources,
     RATING_OPTIONS: [0, 6, 7, 8, 9]

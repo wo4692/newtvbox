@@ -26,11 +26,13 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
-/** new tvbox TV/手机双端主界面：精选数据源、交集筛选、评分下限与严格搜索。 */
+/** new tvbox TV/手机双端主界面：自动+自定义精选、绑定失效诊断、交集筛选与严格搜索。 */
 public class MainActivity extends Activity {
     private static final int REQ_IMPORT_CONFIG = 101;
     private static final int REQ_IMPORT_CATALOG = 102;
@@ -40,11 +42,20 @@ public class MainActivity extends Activity {
     private List<MediaItem> catalog = new ArrayList<MediaItem>();
     private final Set<String> hidden = new HashSet<String>();
     private final Set<String> featured = new HashSet<String>();
+    private final Set<String> autoFeatured = new HashSet<String>();
+    private final Set<String> pendingAccount = new HashSet<String>();
     private final Set<String> manualHidden = new HashSet<String>();
+    private final Set<String> userPinned = new HashSet<String>();
+    private final Set<String> customFeatured = new HashSet<String>();
+    private final Set<String> bound = new HashSet<String>();
     private final Set<String> selectedGenres = new HashSet<String>();
+    private final Map<String, String> reasons = new HashMap<String, String>();
     private boolean autoFilter = true;
+    private boolean autoFilterAccount = true;
+    private int featuredLimit = 8;
     private boolean strict = true;
     private boolean showMore = false;
+    private boolean showAccount = false;
     private boolean showBlocked = false;
     private boolean sidebarVisible = true;
     private double minRating = 0;
@@ -62,6 +73,7 @@ public class MainActivity extends Activity {
     private LinearLayout genreChipRow;
     private LinearLayout ratingChipRow;
     private Button btnMore;
+    private Button btnAccount;
     private Button btnBlocked;
     private Button btnStrict;
     private EditText searchInput;
@@ -104,9 +116,9 @@ public class MainActivity extends Activity {
         b.setTextSize(size);
         b.setTextColor(color(R.color.text));
         b.setBackgroundResource(R.drawable.sel_item);
-        b.setMinWidth(dp(56));
-        b.setMinHeight(dp(36));
-        b.setPadding(dp(10), dp(5), dp(10), dp(5));
+        b.setMinWidth(dp(48));
+        b.setMinHeight(dp(34));
+        b.setPadding(dp(8), dp(4), dp(8), dp(4));
         b.setAllCaps(false);
         return b;
     }
@@ -125,9 +137,7 @@ public class MainActivity extends Activity {
         header.setPadding(dp(14), dp(10), dp(14), dp(10));
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView brand = text("new tvbox", 20, color(R.color.accent), true);
-        header.addView(brand);
-
+        header.addView(text("new tvbox", 20, color(R.color.accent), true));
         statusText = text("加载配置中…", 12, color(R.color.muted), false);
         statusText.setSingleLine(true);
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -180,7 +190,7 @@ public class MainActivity extends Activity {
         sidebar.setOrientation(LinearLayout.VERTICAL);
         sidebar.setBackgroundColor(color(R.color.panel));
         sidebar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        int sideW = dp(getResources().getConfiguration().screenWidthDp >= 800 ? 248 : 178);
+        int sideW = dp(getResources().getConfiguration().screenWidthDp >= 800 ? 256 : 178);
         LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(sideW, -1);
         sideLp.setMargins(0, 0, dp(10), 0);
         body.addView(sidebar, sideLp);
@@ -196,13 +206,21 @@ public class MainActivity extends Activity {
         sideActions.setPadding(0, dp(6), 0, 0);
         sidebar.addView(sideActions, new LinearLayout.LayoutParams(-1, -2));
 
-        btnMore = button("展开更多 (0)", 12);
+        btnMore = button("展开更多 (0)", 11);
         btnMore.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { showMore = !showMore; renderSidebar(); }
         });
         sideActions.addView(btnMore, new LinearLayout.LayoutParams(-1, -2));
 
-        btnBlocked = button("展开已屏蔽 (0)", 12);
+        btnAccount = button("展开需绑定/可能失效 (0)", 11);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+        alp.setMargins(0, dp(4), 0, 0);
+        btnAccount.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showAccount = !showAccount; renderSidebar(); }
+        });
+        sideActions.addView(btnAccount, alp);
+
+        btnBlocked = button("展开已屏蔽 (0)", 11);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
         blp.setMargins(0, dp(4), 0, 0);
         btnBlocked.setOnClickListener(new View.OnClickListener() {
@@ -218,17 +236,7 @@ public class MainActivity extends Activity {
 
         Button onlyFeatured = button("仅精选", 11);
         onlyFeatured.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                manualHidden.clear();
-                hidden.clear();
-                autoFilter = true;
-                FilterEngine.ClassifyResult r = FilterEngine.classifySources(sources, 8, true);
-                hidden.addAll(r.hidden);
-                featured.clear();
-                featured.addAll(r.featured);
-                savePrefs();
-                renderAll();
-            }
+            public void onClick(View v) { resetToAuto(); }
         });
         quick.addView(onlyFeatured, new LinearLayout.LayoutParams(0, -2, 1f));
 
@@ -237,10 +245,11 @@ public class MainActivity extends Activity {
         salp.setMargins(dp(4), 0, 0, 0);
         showAll.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                hidden.clear();
                 manualHidden.clear();
                 autoFilter = false;
+                autoFilterAccount = false;
                 savePrefs();
+                recoverClassify();
                 renderAll();
             }
         });
@@ -370,31 +379,93 @@ public class MainActivity extends Activity {
         row.addView(b, lp);
     }
 
-    // ---------------------------------------------------------------- 状态与加载
+    // ---------------------------------------------------------------- 状态与归类
 
     private void restoreState() {
         strict = Prefs.getStrict(this);
         mediaType = Prefs.getMediaType(this, configId);
         autoFilter = Prefs.getAutoFilter(this, configId);
+        autoFilterAccount = Prefs.getAutoFilterAccount(this, configId);
+        featuredLimit = Prefs.getFeaturedLimit(this, configId);
         minRating = Prefs.getMinRating(this, configId);
         selectedGenres.clear();
         selectedGenres.addAll(Prefs.getGenres(this, configId));
         hidden.clear();
         hidden.addAll(Prefs.getHidden(this, configId));
         manualHidden.clear();
-        manualHidden.addAll(Prefs.getSet(getSharedPreferences("ntb_manual", MODE_PRIVATE), "keys"));
+        manualHidden.addAll(Prefs.getManualHidden(this, configId));
+        userPinned.clear();
+        userPinned.addAll(Prefs.getUserPinned(this, configId));
+        customFeatured.clear();
+        customFeatured.addAll(Prefs.getCustomFeatured(this, configId));
+        bound.clear();
+        bound.addAll(Prefs.getBound(this, configId));
+        recoverClassify();
+    }
+
+    /** 根据自动规则 + 用户指定重算精选/屏蔽/需绑定分组。 */
+    private void recoverClassify() {
+        if (sources.isEmpty()) return;
+        FilterEngine.ClassifyOptions o = new FilterEngine.ClassifyOptions();
+        o.featuredLimit = featuredLimit;
+        o.autoFilter = autoFilter;
+        o.autoFilterAccount = autoFilterAccount;
+        o.manualHidden = manualHidden;
+        o.userPinned = userPinned;
+        o.customKeywords = customFeatured;
+        o.bound = bound;
+        FilterEngine.ClassifyResult r = FilterEngine.classifySources(sources, o);
+        hidden.clear();
+        hidden.addAll(r.hidden);
         featured.clear();
-        featured.addAll(Prefs.getFeatured(this, configId));
+        featured.addAll(r.featured);
+        pendingAccount.clear();
+        pendingAccount.addAll(r.pendingAccount);
+        reasons.clear();
+        reasons.putAll(r.reasons);
+        autoFeatured.clear();
+        for (String k : r.featured) {
+            if (!r.pinned.contains(k)) autoFeatured.add(k);
+        }
+        savePrefs();
+        updateStatus();
+    }
+
+    private void updateStatus() {
+        String name = configId.equals(ConfigLoader.DEFAULT_CONFIG_ID)
+                ? "内置饭太硬 fty.json" : configId;
+        statusText.setText("配置：" + name + " · " + sources.size() + " 源 · 精选 "
+                + featured.size() + " · 需绑定 " + pendingAccount.size());
     }
 
     private void savePrefs() {
         Prefs.setHidden(this, configId, hidden);
-        Prefs.setFeatured(this, configId, featured);
+        Prefs.setManualHidden(this, configId, manualHidden);
+        Prefs.setUserPinned(this, configId, userPinned);
+        Prefs.setCustomFeatured(this, configId, customFeatured);
+        Prefs.setBound(this, configId, bound);
         Prefs.setAutoFilter(this, configId, autoFilter);
+        Prefs.setAutoFilterAccount(this, configId, autoFilterAccount);
+        Prefs.setFeaturedLimit(this, configId, featuredLimit);
         Prefs.setGenres(this, configId, selectedGenres);
         Prefs.setMinRating(this, configId, minRating);
         Prefs.setMediaType(this, configId, mediaType);
-        Prefs.putSet(getSharedPreferences("ntb_manual", MODE_PRIVATE), "keys", manualHidden);
+    }
+
+    private void resetToAuto() {
+        hidden.clear();
+        featured.clear();
+        manualHidden.clear();
+        userPinned.clear();
+        customFeatured.clear();
+        bound.clear();
+        autoFilter = true;
+        autoFilterAccount = true;
+        featuredLimit = 8;
+        savePrefs();
+        recoverClassify();
+        renderAll();
+        Toast.makeText(this, "已恢复自动精选与自动屏蔽", Toast.LENGTH_SHORT).show();
     }
 
     private void loadDemoCatalog() {
@@ -419,20 +490,19 @@ public class MainActivity extends Activity {
                                 hidden.clear();
                                 featured.clear();
                                 manualHidden.clear();
+                                userPinned.clear();
+                                customFeatured.clear();
+                                bound.clear();
                                 selectedGenres.clear();
-                                minRating = 0;
                                 autoFilter = true;
-                                FilterEngine.ClassifyResult r =
-                                        FilterEngine.classifySources(sources, 8, true);
-                                hidden.addAll(r.hidden);
-                                featured.addAll(r.featured);
+                                autoFilterAccount = true;
+                                featuredLimit = 8;
+                                minRating = 0;
                                 Prefs.setConfigUrl(MainActivity.this, location);
                                 savePrefs();
                             }
+                            recoverClassify();
                             Catalog.mapItemsToSources(catalog, sources);
-                            String name = location.equals(ConfigLoader.DEFAULT_CONFIG_ID)
-                                    ? "内置饭太硬 fty.json" : location;
-                            status("配置：" + name + " · " + sources.size() + " 个源");
                             renderAll();
                         }
                     });
@@ -506,12 +576,6 @@ public class MainActivity extends Activity {
         btnStrict.setSelected(strict);
     }
 
-    private String sourceState(Source s) {
-        if (hidden.contains(s.key)) return "blocked";
-        if (featured.contains(s.key)) return "featured";
-        return "more";
-    }
-
     private String focusTag() {
         View f = getCurrentFocus();
         return (f != null && f.getTag() instanceof String) ? (String) f.getTag() : null;
@@ -529,29 +593,42 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String sourceState(Source s) {
+        if (hidden.contains(s.key)) return "blocked";
+        if (featured.contains(s.key)) return "featured";
+        return "more";
+    }
+
     private void renderSidebar() {
         String keepFocus = focusTag();
         sourceRows.removeAllViews();
         List<Source> feat = new ArrayList<Source>();
         List<Source> more = new ArrayList<Source>();
         List<Source> blocked = new ArrayList<Source>();
+        List<Source> account = new ArrayList<Source>();
         for (Source s : sources) {
             String st = sourceState(s);
             if ("featured".equals(st)) feat.add(s);
+            else if (pendingAccount.contains(s.key)) account.add(s);
             else if ("blocked".equals(st)) blocked.add(s);
             else more.add(s);
         }
-        sourceRows.addView(groupLabel("常用精选 (" + feat.size() + ")"));
-        for (Source s : feat) sourceRows.addView(sourceRow(s));
+        sourceRows.addView(groupLabel("常用精选 (" + feat.size() + ")★用户/☆自动"));
+        for (Source s : feat) sourceRows.addView(sourceRow(s, false));
         if (showMore) {
             sourceRows.addView(groupLabel("更多数据源 (" + more.size() + ")"));
-            for (Source s : more) sourceRows.addView(sourceRow(s));
+            for (Source s : more) sourceRows.addView(sourceRow(s, false));
+        }
+        if (showAccount) {
+            sourceRows.addView(groupLabel("需绑定/可能失效 (" + account.size() + ")"));
+            for (Source s : account) sourceRows.addView(sourceRow(s, true));
         }
         if (showBlocked) {
             sourceRows.addView(groupLabel("已屏蔽/失效 (" + blocked.size() + ")"));
-            for (Source s : blocked) sourceRows.addView(sourceRow(s));
+            for (Source s : blocked) sourceRows.addView(sourceRow(s, false));
         }
         btnMore.setText((showMore ? "收起" : "展开") + "更多 (" + more.size() + ")");
+        btnAccount.setText((showAccount ? "收起" : "展开") + "需绑定/失效 (" + account.size() + ")");
         btnBlocked.setText((showBlocked ? "收起" : "展开") + "已屏蔽 (" + blocked.size() + ")");
         restoreFocus(sourceRows, keepFocus);
     }
@@ -562,8 +639,8 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    /** 左栏单行：点击整行切换显示/屏蔽；★ 切换精选。 */
-    private LinearLayout sourceRow(final Source s) {
+    /** 左栏单行：点整行切换显隐；★ 指定/取消精选；「绑」标记已绑定账号。 */
+    private LinearLayout sourceRow(final Source s, boolean bindButton) {
         final LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -571,36 +648,63 @@ public class MainActivity extends Activity {
         row.setFocusable(true);
         row.setClickable(true);
         row.setTag("row:" + s.key);
-        row.setPadding(dp(6), dp(4), dp(4), dp(4));
+        row.setPadding(dp(5), dp(3), dp(3), dp(3));
 
-        TextView name = text(s.label(), 12,
+        String suffix = "";
+        if (pendingAccount.contains(s.key)) suffix = " · " + reasons.get(s.key);
+        else if (hidden.contains(s.key) && reasons.containsKey(s.key)) suffix = " · " + reasons.get(s.key);
+        TextView name = text(s.label() + suffix, 11,
                 hidden.contains(s.key) ? color(R.color.muted) : color(R.color.text), false);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        final Button star = button(featured.contains(s.key) ? "★" : "☆", 12);
+        boolean isPinned = userPinned.contains(s.key) || FilterEngine.matchesCustomKeyword(s, customFeatured);
+        final Button star = button(isPinned ? "★" : (featured.contains(s.key) ? "☆" : "·"), 12);
         star.setTag("star:" + s.key);
-        star.setMinWidth(dp(26));
-        star.setPadding(dp(2), dp(2), dp(2), dp(2));
+        star.setMinWidth(dp(22));
+        star.setPadding(dp(1), dp(1), dp(1), dp(1));
         star.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                if (featured.contains(s.key)) featured.remove(s.key);
-                else {
-                    featured.add(s.key);
-                    hidden.remove(s.key);
+                if (userPinned.contains(s.key) || FilterEngine.matchesCustomKeyword(s, customFeatured)) {
+                    userPinned.remove(s.key);
+                    for (String kw : new ArrayList<String>(customFeatured)) {
+                        if (s.name.contains(kw) || s.key.contains(kw)) customFeatured.remove(kw);
+                    }
+                } else {
+                    userPinned.add(s.key);
                     manualHidden.remove(s.key);
+                    bound.add(s.key);
                 }
-                savePrefs();
+                recoverClassify();
                 renderAll();
             }
         });
         row.addView(star);
 
-        Button eye = button(hidden.contains(s.key) ? "隐" : "显", 11);
+        if (bindButton) {
+            Button bind = button(bound.contains(s.key) ? "已绑" : "绑定", 10);
+            bind.setTag("bind:" + s.key);
+            bind.setMinWidth(dp(34));
+            bind.setPadding(dp(2), dp(1), dp(2), dp(1));
+            bind.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    if (bound.contains(s.key)) bound.remove(s.key);
+                    else {
+                        bound.add(s.key);
+                        manualHidden.remove(s.key);
+                    }
+                    recoverClassify();
+                    renderAll();
+                }
+            });
+            row.addView(bind);
+        }
+
+        Button eye = button(hidden.contains(s.key) ? "隐" : "显", 10);
         eye.setTag("eye:" + s.key);
-        eye.setMinWidth(dp(26));
-        eye.setPadding(dp(2), dp(2), dp(2), dp(2));
+        eye.setMinWidth(dp(22));
+        eye.setPadding(dp(1), dp(1), dp(1), dp(1));
         row.addView(eye);
 
         row.setOnClickListener(new View.OnClickListener() {
@@ -613,12 +717,14 @@ public class MainActivity extends Activity {
         if (hidden.contains(s.key)) {
             hidden.remove(s.key);
             manualHidden.remove(s.key);
+            if (FilterEngine.isAccountRequiredSource(s)) bound.add(s.key);
         } else {
             hidden.add(s.key);
             featured.remove(s.key);
+            userPinned.remove(s.key);
             manualHidden.add(s.key);
         }
-        savePrefs();
+        recoverClassify();
         renderAll();
     }
 
@@ -633,11 +739,10 @@ public class MainActivity extends Activity {
         List<String> genres = Catalog.collectGenres(catalog, mediaType);
         for (String g : genres) {
             final String genre = g;
-            TextView chip = text(genre, 12,
-                    selectedGenres.contains(g) ? Color.parseColor("#1A202E") : color(R.color.text),
-                    selectedGenres.contains(g));
+            boolean on = selectedGenres.contains(g);
+            TextView chip = text(genre, 12, on ? Color.parseColor("#1A202E") : color(R.color.text), on);
             chip.setBackgroundResource(R.drawable.sel_chip);
-            chip.setSelected(selectedGenres.contains(g));
+            chip.setSelected(on);
             chip.setPadding(dp(12), dp(5), dp(12), dp(5));
             chip.setFocusable(true);
             chip.setClickable(true);
@@ -660,11 +765,10 @@ public class MainActivity extends Activity {
         for (int i = 0; i < FilterEngine.RATING_OPTIONS.length; i++) {
             final double floor = FilterEngine.RATING_OPTIONS[i];
             final String label = floor == 0 ? "全部" : ((int) floor) + "+";
-            TextView chip = text(label, 12,
-                    minRating == floor ? Color.parseColor("#1A202E") : color(R.color.text),
-                    minRating == floor);
+            boolean on = minRating == floor;
+            TextView chip = text(label, 12, on ? Color.parseColor("#1A202E") : color(R.color.text), on);
             chip.setBackgroundResource(R.drawable.sel_chip);
-            chip.setSelected(minRating == floor);
+            chip.setSelected(on);
             chip.setPadding(dp(14), dp(5), dp(14), dp(5));
             chip.setFocusable(true);
             chip.setClickable(true);
@@ -706,7 +810,7 @@ public class MainActivity extends Activity {
             if (minRating > 0) sb.append(" · ").append((int) minRating).append("+");
         }
         sb.append(" · 命中 ").append(items.size()).append(" / ").append(catalog.size())
-          .append(" · 已屏蔽源 ").append(hidden.size());
+          .append(" · 屏蔽源 ").append(hidden.size());
         summaryText.setText(sb.toString());
         grid.setAdapter(new CardAdapter(items));
     }
@@ -775,6 +879,7 @@ public class MainActivity extends Activity {
         settingsBox = box;
         scroll.addView(box);
 
+        // 1) 配置地址
         box.addView(text("接口配置地址", 15, color(R.color.accent), true));
         box.addView(text("填入 TVBox 配置 JSON 地址，例如饭太硬 fty.json", 11, color(R.color.muted), false));
         final EditText cfgInput = new EditText(this);
@@ -827,6 +932,66 @@ public class MainActivity extends Activity {
             }
         });
 
+        // 2) 自定义精选（用户指定优先于自动推荐）
+        box.addView(text("自定义精选（用户指定，优先于自动）", 15, color(R.color.accent), true));
+        box.addView(text("输入源名称或 key，逗号/空格/换行分隔，例如：玩偶,光影,多多", 11, color(R.color.muted), false));
+        final EditText customInput = new EditText(this);
+        customInput.setHint("留空则完全使用自动推荐");
+        customInput.setText(android.text.TextUtils.join(", ", customFeatured));
+        customInput.setTextColor(color(R.color.text));
+        customInput.setHintTextColor(color(R.color.muted));
+        customInput.setTextSize(13);
+        box.addView(customInput);
+
+        LinearLayout pinBtns = new LinearLayout(this);
+        pinBtns.setOrientation(LinearLayout.HORIZONTAL);
+        box.addView(pinBtns);
+
+        Button savePin = button("保存精选名单", 12);
+        pinBtns.addView(savePin, new LinearLayout.LayoutParams(0, -2, 1f));
+        savePin.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                customFeatured.clear();
+                String raw = customInput.getText().toString();
+                for (String kw : raw.split("[,，;；\\s\\n]+")) {
+                    String k = kw.trim();
+                    if (k.length() > 0) customFeatured.add(k);
+                }
+                recoverClassify();
+                renderAll();
+                buildSourceStates(box);
+                Toast.makeText(MainActivity.this, "已应用自定义精选：" + customFeatured.size() + " 个关键词",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        final Button limitBtn = button("精选数量：" + featuredLimit, 12);
+        LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(0, -2, 1f);
+        lbp.setMargins(dp(6), 0, 0, 0);
+        pinBtns.addView(limitBtn, lbp);
+        limitBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                featuredLimit = featuredLimit >= 12 ? 4 : featuredLimit + 2;
+                limitBtn.setText("精选数量：" + featuredLimit);
+                recoverClassify();
+                renderAll();
+            }
+        });
+
+        Button resetBtn = button("恢复自动", 12);
+        LinearLayout.LayoutParams rbp = new LinearLayout.LayoutParams(0, -2, 1f);
+        rbp.setMargins(dp(6), 0, 0, 0);
+        pinBtns.addView(resetBtn, rbp);
+        resetBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                resetToAuto();
+                customInput.setText("");
+                limitBtn.setText("精选数量：8");
+                buildSourceStates(box);
+            }
+        });
+
+        // 3) 片库接口地址
         box.addView(text("片库接口地址（可选，标准 CMS JSON API）", 14, color(R.color.accent), true));
         final EditText apiInput = new EditText(this);
         apiInput.setHint("https://example.com/api.php/provide/vod/");
@@ -861,26 +1026,34 @@ public class MainActivity extends Activity {
             }
         });
 
+        // 4) 自动判断开关
         final CheckBox autoCb = new CheckBox(this);
-        autoCb.setText("自动屏蔽无意义/非点播数据源");
+        autoCb.setText("自动屏蔽无意义/非点播源");
         autoCb.setTextColor(color(R.color.text));
         autoCb.setChecked(autoFilter);
         autoCb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
                 autoFilter = checked;
-                hidden.clear();
-                if (checked) {
-                    for (Source s : sources) {
-                        if (FilterEngine.isLowValueSource(s)) hidden.add(s.key);
-                    }
-                }
-                hidden.addAll(manualHidden);
-                savePrefs();
+                recoverClassify();
                 renderAll();
                 buildSourceStates(box);
             }
         });
         box.addView(autoCb);
+
+        final CheckBox accountCb = new CheckBox(this);
+        accountCb.setText("自动识别需绑定账号的网盘源（可能失效）");
+        accountCb.setTextColor(color(R.color.text));
+        accountCb.setChecked(autoFilterAccount);
+        accountCb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+                autoFilterAccount = checked;
+                recoverClassify();
+                renderAll();
+                buildSourceStates(box);
+            }
+        });
+        box.addView(accountCb);
 
         final CheckBox strictCb = new CheckBox(this);
         strictCb.setText("搜索片名严格模式（完全一致或严格子集）");
@@ -895,8 +1068,8 @@ public class MainActivity extends Activity {
         });
         box.addView(strictCb);
 
-        box.addView(text("左栏数据源显示定制（常用 / 显示 / 屏蔽）", 14, color(R.color.accent), true));
-        box.addView(text("与左栏开关双向同步，按配置地址分别保存", 11, color(R.color.muted), false));
+        box.addView(text("左栏数据源显示定制（常用 / 显示 / 屏蔽 / 已绑定）", 14, color(R.color.accent), true));
+        box.addView(text("与左栏开关双向同步；「已绑定」用于解除网盘源的失效判定", 11, color(R.color.muted), false));
         buildSourceStates(box);
 
         settingsDialog = new AlertDialog.Builder(this)
@@ -909,7 +1082,7 @@ public class MainActivity extends Activity {
         settingsDialog.show();
     }
 
-    /** 设置面板中的三态数据源清单。 */
+    /** 设置面板中的四态数据源清单。 */
     private void buildSourceStates(final LinearLayout box) {
         for (int i = box.getChildCount() - 1; i >= 0; i--) {
             View v = box.getChildAt(i);
@@ -923,9 +1096,15 @@ public class MainActivity extends Activity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, dp(3), 0, dp(3));
-            TextView label = text((featured.contains(s.key) ? "★ " :
-                    (hidden.contains(s.key) ? "✕ " : "· ")) + s.label(),
-                    12, hidden.contains(s.key) ? color(R.color.muted) : color(R.color.text), false);
+            FilterEngine.Diagnosis d = FilterEngine.diagnose(s);
+            String prefix = featured.contains(s.key)
+                    ? (userPinned.contains(s.key) || FilterEngine.matchesCustomKeyword(s, customFeatured) ? "★ " : "☆ ")
+                    : (hidden.contains(s.key) ? "✕ " : "· ");
+            String diag = d.accountRequired
+                    ? (bound.contains(s.key) ? "[已绑定]" : "[需绑定]")
+                    : (d.lowValue ? "[非点播]" : "");
+            TextView label = text(prefix + s.label() + " " + diag, 11,
+                    hidden.contains(s.key) ? color(R.color.muted) : color(R.color.text), false);
             label.setSingleLine(true);
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -933,33 +1112,41 @@ public class MainActivity extends Activity {
             row.addView(stateButton(s, "常用", "featured"));
             row.addView(stateButton(s, "显示", "more"));
             row.addView(stateButton(s, "屏蔽", "blocked"));
+            row.addView(stateButton(s, "已绑定", "bound"));
             list.addView(row, new LinearLayout.LayoutParams(-1, -2));
         }
         box.addView(list);
     }
 
     private Button stateButton(final Source s, String label, final String target) {
-        final Button b = button(label, 10);
-        b.setMinWidth(dp(44));
-        b.setSelected(target.equals(sourceState(s)));
+        final Button b = button(label, 9);
+        b.setMinWidth(dp(38));
+        b.setPadding(dp(3), dp(3), dp(3), dp(3));
+        b.setSelected(target.equals(sourceState(s))
+                || ("bound".equals(target) && bound.contains(s.key)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.setMargins(dp(3), 0, 0, 0);
+        lp.setMargins(dp(2), 0, 0, 0);
         b.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 if ("featured".equals(target)) {
-                    featured.add(s.key);
-                    hidden.remove(s.key);
+                    userPinned.add(s.key);
                     manualHidden.remove(s.key);
+                    bound.add(s.key);
                 } else if ("blocked".equals(target)) {
-                    hidden.add(s.key);
-                    featured.remove(s.key);
                     manualHidden.add(s.key);
+                    userPinned.remove(s.key);
+                } else if ("bound".equals(target)) {
+                    if (bound.contains(s.key)) bound.remove(s.key);
+                    else {
+                        bound.add(s.key);
+                        manualHidden.remove(s.key);
+                    }
                 } else {
-                    hidden.remove(s.key);
-                    featured.remove(s.key);
                     manualHidden.remove(s.key);
+                    userPinned.remove(s.key);
+                    if (FilterEngine.isAccountRequiredSource(s)) bound.add(s.key);
                 }
-                savePrefs();
+                recoverClassify();
                 renderAll();
                 if (settingsBox != null) buildSourceStates(settingsBox);
             }
@@ -982,18 +1169,16 @@ public class MainActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             public void run() {
                                 sources = list;
+                                configId = uri.toString();
                                 hidden.clear();
                                 featured.clear();
                                 manualHidden.clear();
-                                FilterEngine.ClassifyResult r =
-                                        FilterEngine.classifySources(sources, 8, autoFilter);
-                                hidden.addAll(r.hidden);
-                                featured.addAll(r.featured);
-                                configId = uri.toString();
+                                userPinned.clear();
+                                bound.clear();
                                 Prefs.setConfigUrl(MainActivity.this, configId);
+                                recoverClassify();
                                 Catalog.mapItemsToSources(catalog, sources);
                                 savePrefs();
-                                status("已导入配置：" + sources.size() + " 个源");
                                 renderAll();
                             }
                         });

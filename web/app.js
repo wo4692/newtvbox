@@ -7,7 +7,8 @@
     strict: 'ntb.strict',
     configUrl: 'ntb.configUrl',
     prefs: 'ntb.sourcePrefs',
-    autoFilter: 'ntb.autoFilter'
+    autoFilter: 'ntb.autoFilter',
+    autoFilterAccount: 'ntb.autoFilterAccount'
   };
 
   var TABS = [
@@ -44,13 +45,22 @@
     items: [],
     hiddenSources: new Set(),
     featuredSources: new Set(),
+    manualHidden: new Set(),
+    userPinned: new Set(),
+    customFeatured: new Set(),
+    bound: new Set(),
+    pendingAccount: new Set(),
+    reasons: {},
     prefs: readStorage(STORAGE.prefs, {}),
     autoFilter: readStorage(STORAGE.autoFilter, true),
+    autoFilterAccount: readStorage(STORAGE.autoFilterAccount, true),
+    featuredLimit: 8,
     strict: readStorage(STORAGE.strict, true),
     genres: [],
     minRating: 0,
     query: '',
     showMore: false,
+    showAccount: false,
     showBlocked: false,
     notice: ''
   };
@@ -66,15 +76,40 @@
     saveStorage(STORAGE.strict, state.strict);
     saveStorage(STORAGE.configUrl, state.configUrl);
     saveStorage(STORAGE.autoFilter, state.autoFilter);
+    saveStorage(STORAGE.autoFilterAccount, state.autoFilterAccount);
   }
 
   function persistPrefs() {
     var prev = state.prefs[state.configId] || {};
     state.prefs[state.configId] = Object.assign({}, prev, {
       hidden: Array.from(state.hiddenSources),
-      featured: Array.from(state.featuredSources)
+      featured: Array.from(state.featuredSources),
+      manualHidden: Array.from(state.manualHidden),
+      userPinned: Array.from(state.userPinned),
+      customFeatured: Array.from(state.customFeatured),
+      bound: Array.from(state.bound),
+      autoFilterAccount: state.autoFilterAccount,
+      featuredLimit: state.featuredLimit
     });
     saveStorage(STORAGE.prefs, state.prefs);
+  }
+
+  /** 自动规则 + 用户指定统一重算归类。 */
+  function reclassify() {
+    var r = F.classifySources(state.sources, {
+      autoFilter: state.autoFilter,
+      autoFilterAccount: state.autoFilterAccount,
+      featuredLimit: state.featuredLimit,
+      manualHidden: state.manualHidden,
+      userPinned: state.userPinned,
+      customKeywords: state.customFeatured,
+      bound: state.bound
+    });
+    state.hiddenSources = r.hidden;
+    state.featuredSources = r.featured;
+    state.pendingAccount = r.pendingAccount;
+    state.reasons = r.reasons;
+    persistPrefs();
   }
 
   function setNotice(text, kind) {
@@ -96,65 +131,86 @@
 
   function activatePrefs(configId, sources) {
     state.configId = configId;
-    var p = state.prefs[configId];
-    if (!p) {
-      var auto = F.classifySources(sources, { autoFilter: state.autoFilter, featuredLimit: 8 });
-      p = {
-        hidden: Array.from(auto.hidden),
-        featured: Array.from(auto.featured),
-        autoHidden: Array.from(auto.hidden)
-      };
-      state.prefs[configId] = p;
-      saveStorage(STORAGE.prefs, state.prefs);
-    }
-    state.hiddenSources = new Set(p.hidden || []);
-    state.featuredSources = new Set(p.featured || []);
+    var p = state.prefs[configId] || {};
+    state.manualHidden = new Set(p.manualHidden || []);
+    state.userPinned = new Set(p.userPinned || []);
+    state.customFeatured = new Set(p.customFeatured || []);
+    state.bound = new Set(p.bound || []);
+    state.autoFilterAccount = p.autoFilterAccount !== undefined ? p.autoFilterAccount : true;
+    state.featuredLimit = p.featuredLimit || 8;
+    reclassify();
     state.showMore = false;
+    state.showAccount = false;
     state.showBlocked = false;
   }
 
   function setSourceState(key, mode) {
-    // mode: 'featured' | 'normal' | 'hidden'
+    // mode: 'featured' | 'normal' | 'hidden' | 'bound'
     if (mode === 'featured') {
-      state.hiddenSources.delete(key);
-      state.featuredSources.add(key);
+      state.userPinned.add(key);
+      state.manualHidden.delete(key);
+      state.bound.add(key);
     } else if (mode === 'hidden') {
-      state.hiddenSources.add(key);
-      state.featuredSources.delete(key);
+      state.manualHidden.add(key);
+      state.userPinned.delete(key);
+    } else if (mode === 'bound') {
+      if (state.bound.has(key)) state.bound.delete(key);
+      else {
+        state.bound.add(key);
+        state.manualHidden.delete(key);
+      }
     } else {
-      state.hiddenSources.delete(key);
-      state.featuredSources.delete(key);
+      state.manualHidden.delete(key);
+      state.userPinned.delete(key);
+      var s = state.sources.filter(function (x) { return x.key === key; })[0];
+      if (s && F.isAccountRequiredSource(s)) state.bound.add(key);
     }
-    persistPrefs();
+    reclassify();
     refreshSourceToggles();
   }
 
   function toggleHide(key) {
-    state.hiddenSources = F.toggleSource(state.hiddenSources, key);
-    if (state.hiddenSources.has(key)) state.featuredSources.delete(key);
-    persistPrefs();
+    if (state.hiddenSources.has(key)) {
+      state.hiddenSources.delete(key);
+      state.manualHidden.delete(key);
+      var s = state.sources.filter(function (x) { return x.key === key; })[0];
+      if (s && F.isAccountRequiredSource(s)) state.bound.add(key);
+    } else {
+      state.hiddenSources.add(key);
+      state.featuredSources.delete(key);
+      state.userPinned.delete(key);
+      state.manualHidden.add(key);
+    }
+    reclassify();
     refreshSourceToggles();
   }
 
   function toggleFeatured(key) {
-    if (state.featuredSources.has(key)) {
-      state.featuredSources.delete(key);
+    if (state.userPinned.has(key) || F.matchesCustomKeyword(
+        state.sources.filter(function (s) { return s.key === key; })[0], state.customFeatured)) {
+      state.userPinned.delete(key);
+      state.customFeatured.forEach(function (kw) {
+        if (key.indexOf(kw) !== -1) state.customFeatured.delete(kw);
+      });
     } else {
-      state.featuredSources.add(key);
-      state.hiddenSources.delete(key);
+      state.userPinned.add(key);
+      state.manualHidden.delete(key);
+      state.bound.add(key);
     }
-    persistPrefs();
+    reclassify();
     refreshSourceToggles();
   }
 
   function groups() {
-    var featured = [], more = [], blocked = [];
+    var featured = [], more = [], account = [], blocked = [];
     state.sources.forEach(function (s) {
-      if (state.hiddenSources.has(s.key)) blocked.push(s);
-      else if (state.featuredSources.has(s.key)) featured.push(s);
+      if (state.hiddenSources.has(s.key)) {
+        if (state.pendingAccount.has(s.key)) account.push(s);
+        else blocked.push(s);
+      } else if (state.featuredSources.has(s.key)) featured.push(s);
       else more.push(s);
     });
-    return { featured: featured, more: more, blocked: blocked };
+    return { featured: featured, more: more, account: account, blocked: blocked };
   }
 
   /* ---------- 配置加载 ---------- */
@@ -355,14 +411,24 @@
   }
 
   function sourceRowHtml(s, mode) {
+    var pinned = state.userPinned.has(s.key) || F.matchesCustomKeyword(s, state.customFeatured);
     var starred = state.featuredSources.has(s.key);
+    var reason = state.reasons[s.key] || '';
+    var bindBtn = mode === 'account'
+      ? '<button class="src-btn bind' + (state.bound.has(s.key) ? ' on' : '') + '" data-act="bound" data-key="' +
+        esc(s.key) + '" title="标记已绑定账号">' + (state.bound.has(s.key) ? '已绑' : '绑定') + '</button>'
+      : '';
     var buttons =
-      '<button class="src-btn star' + (starred ? ' on' : '') + '" data-act="featured" data-key="' + esc(s.key) +
-      '" title="设为常用精选">' + (starred ? '★' : '☆') + '</button>' +
+      '<button class="src-btn star' + (pinned ? ' on' : '') + '" data-act="featured" data-key="' + esc(s.key) +
+      '" title="设为常用精选（' + (pinned ? '用户指定' : (starred ? '自动推荐' : '未精选')) + '）">' +
+      (pinned ? '★' : (starred ? '☆' : '·')) + '</button>' +
+      bindBtn +
       '<button class="src-btn eye" data-act="hide" data-key="' + esc(s.key) +
-      '" title="显示/屏蔽该源">' + (mode === 'blocked' ? '恢复' : (state.hiddenSources.has(s.key) ? '🙈' : '👁')) + '</button>';
-    return '<div class="source-item' + (mode === 'blocked' ? ' off' : '') + '">' +
-      '<span class="source-name" title="' + esc(s.name) + '">' + esc(s.name) + '</span>' + buttons +
+      '" title="显示/屏蔽该源">' + (mode === 'blocked' || mode === 'account' ? '恢复' :
+        (state.hiddenSources.has(s.key) ? '🙈' : '👁')) + '</button>';
+    return '<div class="source-item' + (mode === 'blocked' || mode === 'account' ? ' off' : '') + '">' +
+      '<span class="source-name" title="' + esc(s.name) + '">' + esc(s.name) +
+      (reason ? '<span class="src-reason"> · ' + esc(reason) + '</span>' : '') + '</span>' + buttons +
     '</div>';
   }
 
@@ -383,6 +449,13 @@
       html += g.more.length
         ? g.more.map(function (s) { return sourceRowHtml(s, 'more'); }).join('')
         : '<div class="sidebar-empty">没有更多源</div>';
+    }
+    html += '<button class="sidebar-toggle" id="toggle-account">' +
+      (state.showAccount ? '▾' : '▸') + ' 需绑定/可能失效 (' + g.account.length + ')</button>';
+    if (state.showAccount) {
+      html += g.account.length
+        ? g.account.map(function (s) { return sourceRowHtml(s, 'account'); }).join('')
+        : '<div class="sidebar-empty">没有需绑定的源</div>';
     }
     html += '<button class="sidebar-toggle" id="toggle-blocked">' +
       (state.showBlocked ? '▾' : '▸') + ' 已屏蔽/失效 (' + g.blocked.length + ')</button>';
@@ -427,26 +500,36 @@
 
     $('#source-sidebar').addEventListener('click', function (e) {
       if (e.target.closest('#sources-show-all')) {
-        state.hiddenSources = new Set();
-        persistPrefs();
+        state.manualHidden = new Set();
+        state.autoFilter = false;
+        state.autoFilterAccount = false;
+        persist();
+        reclassify();
         refreshSourceToggles();
         return;
       }
       if (e.target.closest('#sources-featured-only')) {
-        state.hiddenSources = new Set(state.prefs[state.configId].hidden || []);
-        state.sources.forEach(function (s) {
-          if (!state.featuredSources.has(s.key)) state.hiddenSources.add(s.key);
-        });
-        persistPrefs();
+        state.manualHidden = new Set();
+        state.userPinned = new Set();
+        state.customFeatured = new Set();
+        state.bound = new Set();
+        state.autoFilter = true;
+        state.autoFilterAccount = true;
+        state.featuredLimit = 8;
+        persist();
+        reclassify();
         refreshSourceToggles();
         return;
       }
       if (e.target.closest('#toggle-more')) { state.showMore = !state.showMore; refreshSourceToggles(); return; }
+      if (e.target.closest('#toggle-account')) { state.showAccount = !state.showAccount; refreshSourceToggles(); return; }
       if (e.target.closest('#toggle-blocked')) { state.showBlocked = !state.showBlocked; refreshSourceToggles(); return; }
       var btn = e.target.closest('[data-act]');
       if (!btn) return;
       var key = btn.getAttribute('data-key');
-      if (btn.getAttribute('data-act') === 'featured') toggleFeatured(key);
+      var act = btn.getAttribute('data-act');
+      if (act === 'featured') toggleFeatured(key);
+      else if (act === 'bound') setSourceState(key, 'bound');
       else toggleHide(key);
     });
 
@@ -503,8 +586,9 @@
     var kw = ($('#source-filter-input').value || '').trim().toLowerCase();
     var g = groups();
     var sections = [
-      { title: '常用精选（默认展示）', list: g.featured },
+      { title: '常用精选（★用户指定 / ☆自动推荐）', list: g.featured },
       { title: '其他可用（折叠在「更多数据源」）', list: g.more },
+      { title: '需绑定 / 可能失效（网盘、磁力等）', list: g.account },
       { title: '已屏蔽 / 失效（不显示）', list: g.blocked }
     ];
     $('#settings-sources').innerHTML = sections.map(function (sec) {
@@ -516,12 +600,20 @@
           ? list.map(function (s) {
               var mode = state.hiddenSources.has(s.key) ? 'hidden'
                 : (state.featuredSources.has(s.key) ? 'featured' : 'normal');
+              var diag = F.diagnoseSource(s);
+              var tag = diag.accountRequired
+                ? (state.bound.has(s.key) ? '[已绑定]' : '[需绑定]')
+                : (diag.lowValue ? '[非点播]' : '');
+              var prefix = mode === 'featured'
+                ? ((state.userPinned.has(s.key) || F.matchesCustomKeyword(s, state.customFeatured)) ? '★ ' : '☆ ')
+                : (mode === 'hidden' ? '✕ ' : '· ');
               return '<div class="settings-source-row" title="' + esc(s.name) + '">' +
-                '<span class="settings-source-name">' + esc(s.name) + '</span>' +
+                '<span class="settings-source-name">' + prefix + esc(s.name) + ' ' + tag + '</span>' +
                 '<div class="state-btns">' +
                   '<button data-mode="featured" data-key="' + esc(s.key) + '" class="' + (mode === 'featured' ? 'active' : '') + '">常用</button>' +
                   '<button data-mode="normal" data-key="' + esc(s.key) + '" class="' + (mode === 'normal' ? 'active' : '') + '">显示</button>' +
                   '<button data-mode="hidden" data-key="' + esc(s.key) + '" class="' + (mode === 'hidden' ? 'active' : '') + '">屏蔽</button>' +
+                  '<button data-mode="bound" data-key="' + esc(s.key) + '" class="' + (state.bound.has(s.key) ? 'active' : '') + '">已绑定</button>' +
                 '</div>' +
               '</div>';
             }).join('')
@@ -532,6 +624,9 @@
   function openSettings() {
     $('#strict-toggle').checked = state.strict;
     $('#auto-filter-toggle').checked = state.autoFilter;
+    $('#auto-account-toggle').checked = state.autoFilterAccount;
+    $('#custom-featured-input').value = Array.from(state.customFeatured).join(', ');
+    $('#featured-limit-btn').textContent = '精选数量：' + state.featuredLimit;
     $('#source-filter-input').value = '';
     renderSettingsSources();
     $('#settings-modal').classList.remove('hidden');
@@ -581,16 +676,46 @@
     $('#auto-filter-toggle').addEventListener('change', function (e) {
       state.autoFilter = e.target.checked;
       persist();
-      var auto = F.classifySources(state.sources, { autoFilter: state.autoFilter, featuredLimit: 8 });
-      var p = state.prefs[state.configId] || { hidden: [], featured: [] };
-      if (state.autoFilter) {
-        auto.hidden.forEach(function (k) { state.hiddenSources.add(k); });
-      } else {
-        (p.autoHidden || []).forEach(function (k) { state.hiddenSources.delete(k); });
-      }
-      p.autoHidden = Array.from(auto.hidden);
-      state.prefs[state.configId] = p;
-      persistPrefs();
+      reclassify();
+      renderSettingsSources();
+      refreshSourceToggles();
+    });
+    $('#auto-account-toggle').addEventListener('change', function (e) {
+      state.autoFilterAccount = e.target.checked;
+      persist();
+      reclassify();
+      renderSettingsSources();
+      refreshSourceToggles();
+    });
+    $('#save-custom-featured').addEventListener('click', function () {
+      state.customFeatured = new Set(
+        ($('#custom-featured-input').value || '').split(/[,，;；\s\n]+/).filter(Boolean)
+      );
+      reclassify();
+      renderSettingsSources();
+      refreshSourceToggles();
+    });
+    $('#featured-limit-btn').addEventListener('click', function () {
+      state.featuredLimit = state.featuredLimit >= 12 ? 4 : state.featuredLimit + 2;
+      $('#featured-limit-btn').textContent = '精选数量：' + state.featuredLimit;
+      reclassify();
+      renderSettingsSources();
+      refreshSourceToggles();
+    });
+    $('#reset-auto-sources').addEventListener('click', function () {
+      state.manualHidden = new Set();
+      state.userPinned = new Set();
+      state.customFeatured = new Set();
+      state.bound = new Set();
+      state.autoFilter = true;
+      state.autoFilterAccount = true;
+      state.featuredLimit = 8;
+      $('#auto-filter-toggle').checked = true;
+      $('#auto-account-toggle').checked = true;
+      $('#custom-featured-input').value = '';
+      $('#featured-limit-btn').textContent = '精选数量：8';
+      persist();
+      reclassify();
       renderSettingsSources();
       refreshSourceToggles();
     });
