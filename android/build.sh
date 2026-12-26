@@ -15,12 +15,13 @@ mkdir -p "$WORK/gen" "$WORK/classes" "$WORK/dex"
 # 1) 编译资源
 "$BT/aapt2" compile --dir "$ROOT/res" -o "$WORK/res.zip"
 
-# 2) 链接资源与 Manifest，生成 R.java
-"$BT/aapt2" link -o "$WORK/base.apk" -I "$JAR" \
-  --manifest "$ROOT/AndroidManifest.xml" \
-  -R "$WORK/res.zip" \
-  -A "$ROOT/assets" \
-  --java "$WORK/gen" --auto-add-overlay
+# 2) 链接资源与 Manifest，生成 R.java（空壳应用可无 assets 目录）
+LINK_ARGS=(-o "$WORK/base.apk" -I "$JAR"
+  --manifest "$ROOT/AndroidManifest.xml"
+  -R "$WORK/res.zip"
+  --java "$WORK/gen" --auto-add-overlay)
+if [ -d "$ROOT/assets" ]; then LINK_ARGS+=(-A "$ROOT/assets"); fi
+"$BT/aapt2" link "${LINK_ARGS[@]}"
 
 # 3) 编译 Java
 find "$ROOT/src" "$WORK/gen" -name '*.java' | sort > "$WORK/sources.txt"

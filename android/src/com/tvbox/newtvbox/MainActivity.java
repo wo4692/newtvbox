@@ -65,6 +65,7 @@ public class MainActivity extends Activity {
 
     private TextView statusText;
     private TextView summaryText;
+    private TextView emptyHint;
     private TextView sidebarToggle;
     private LinearLayout sidebar;
     private LinearLayout sourceRows;
@@ -87,8 +88,13 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         buildUi();
         restoreState();
-        loadDemoCatalog();
-        loadConfig(Prefs.getConfigUrl(this), false);
+        String saved = Prefs.getConfigUrl(this);
+        if (saved != null && saved.trim().length() > 0) {
+            loadConfig(saved, false);
+        } else {
+            updateStatus();
+            renderAll();
+        }
     }
 
     // ---------------------------------------------------------------- UI 构建
@@ -318,24 +324,6 @@ public class MainActivity extends Activity {
         });
         searchLine.addView(btnSearch);
 
-        LinearLayout quickWords = new LinearLayout(this);
-        quickWords.setOrientation(LinearLayout.HORIZONTAL);
-        quickWords.setPadding(0, dp(6), 0, 0);
-        String[] words = {"梦响年代", "梦响年代 全22集", "星际穿越", "盗梦空间"};
-        for (int i = 0; i < words.length; i++) {
-            final String w = words[i];
-            TextView chip = text(w, 12, color(R.color.accent), false);
-            chip.setBackgroundResource(R.drawable.sel_chip);
-            chip.setPadding(dp(10), dp(4), dp(10), dp(4));
-            chip.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { searchInput.setText(w); }
-            });
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
-            clp.setMargins(0, 0, dp(6), 0);
-            quickWords.addView(chip, clp);
-        }
-        searchBar.addView(quickWords, new LinearLayout.LayoutParams(-1, -2));
-
         searchInput.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             public void onTextChanged(CharSequence s, int a, int b, int c) {
@@ -348,6 +336,13 @@ public class MainActivity extends Activity {
         summaryText = text("", 13, color(R.color.accent), true);
         summaryText.setPadding(dp(12), dp(8), dp(12), dp(4));
         content.addView(summaryText, new LinearLayout.LayoutParams(-1, -2));
+
+        emptyHint = text("空壳模式：本应用不内置任何配置文件、数据源或片库。\n"
+                + "请点右上角「配置地址」，填入你自己的 TVBox 配置 JSON 地址，"
+                + "或导入本地配置文件；也可在设置中填写标准 CMS 片库接口。",
+                15, color(R.color.muted), false);
+        emptyHint.setPadding(dp(20), dp(28), dp(20), dp(20));
+        content.addView(emptyHint, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         grid = new GridView(this);
         grid.setHorizontalSpacing(dp(10));
@@ -432,9 +427,11 @@ public class MainActivity extends Activity {
     }
 
     private void updateStatus() {
-        String name = configId.equals(ConfigLoader.DEFAULT_CONFIG_ID)
-                ? "内置饭太硬 fty.json" : configId;
-        statusText.setText("配置：" + name + " · " + sources.size() + " 源 · 精选 "
+        if (configId == null || configId.trim().isEmpty()) {
+            statusText.setText("空壳模式 · 未配置接口地址 · 点「配置地址」自行添加");
+            return;
+        }
+        statusText.setText("配置：" + configId + " · " + sources.size() + " 源 · 精选 "
                 + featured.size() + " · 需绑定 " + pendingAccount.size());
     }
 
@@ -468,16 +465,23 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "已恢复自动精选与自动屏蔽", Toast.LENGTH_SHORT).show();
     }
 
-    private void loadDemoCatalog() {
-        try {
-            String json = Catalog.readStream(getAssets().open("demo-catalog.json"));
-            catalog = Catalog.parse(json);
-        } catch (Exception e) {
-            status("内置片库读取失败：" + e.getMessage());
-        }
-    }
-
     private void loadConfig(final String location, final boolean clearOldPrefs) {
+        if (location == null || location.trim().length() == 0) {
+            configId = ConfigLoader.DEFAULT_CONFIG_ID;
+            sources = new ArrayList<Source>();
+            catalog = new ArrayList<MediaItem>();
+            hidden.clear();
+            featured.clear();
+            manualHidden.clear();
+            userPinned.clear();
+            customFeatured.clear();
+            bound.clear();
+            selectedGenres.clear();
+            Prefs.setConfigUrl(this, ConfigLoader.DEFAULT_CONFIG_ID);
+            updateStatus();
+            renderAll();
+            return;
+        }
         status("正在加载配置…");
         new Thread(new Runnable() {
             public void run() {
@@ -789,6 +793,21 @@ public class MainActivity extends Activity {
     }
 
     private void renderResults() {
+        boolean noCatalog = catalog.isEmpty();
+        if (noCatalog) {
+            emptyHint.setText(sources.isEmpty()
+                    ? "空壳模式：本应用不内置任何配置文件、数据源或片库。\n"
+                      + "请点右上角「配置地址」，填入你自己的 TVBox 配置 JSON 地址，"
+                      + "或导入本地配置文件；也可在设置中填写标准 CMS 片库接口。"
+                    : "已加载 " + sources.size() + " 个数据源，尚未获取片单。\n"
+                      + "请在设置中填写你自己的片库接口地址（标准 CMS JSON API）或导入片库 JSON；"
+                      + "类型交集筛选、评分筛选、数据源定制与严格搜索已生效。");
+            emptyHint.setVisibility(View.VISIBLE);
+            grid.setVisibility(View.GONE);
+        } else {
+            emptyHint.setVisibility(View.GONE);
+            grid.setVisibility(View.VISIBLE);
+        }
         FilterEngine.FilterOptions opts = new FilterEngine.FilterOptions();
         opts.hiddenSources = hidden;
         opts.query = "search".equals(tab) ? query : "";
@@ -879,10 +898,13 @@ public class MainActivity extends Activity {
         settingsBox = box;
         scroll.addView(box);
 
-        // 1) 配置地址
+        // 1) 配置地址（空壳：不内置任何配置，完全由用户提供）
         box.addView(text("接口配置地址", 15, color(R.color.accent), true));
-        box.addView(text("填入 TVBox 配置 JSON 地址，例如饭太硬 fty.json", 11, color(R.color.muted), false));
+        box.addView(text("本应用为空壳，不内置任何配置或片源；请填入你自己的 TVBox 配置 JSON 地址，或导入本地配置文件。",
+                11, color(R.color.muted), false));
         final EditText cfgInput = new EditText(this);
+        cfgInput.setHint("https://你的配置地址/config.json");
+        cfgInput.setHintTextColor(color(R.color.muted));
         cfgInput.setText(Prefs.getConfigUrl(this));
         cfgInput.setTextColor(color(R.color.text));
         cfgInput.setTextSize(13);
@@ -898,25 +920,26 @@ public class MainActivity extends Activity {
         loadCfg.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 String url = cfgInput.getText().toString().trim();
-                if (url.isEmpty()) url = ConfigLoader.DEFAULT_CONFIG_ID;
                 configId = url;
                 restoreState();
                 loadConfig(url, true);
                 if (settingsDialog != null) settingsDialog.dismiss();
+                if (url.isEmpty()) Toast.makeText(MainActivity.this, "地址为空，已回到空壳模式", Toast.LENGTH_SHORT).show();
             }
         });
 
-        Button fty = button("饭太硬", 12);
+        Button clearCfg = button("清空配置", 12);
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(0, -2, 1f);
         fp.setMargins(dp(6), 0, 0, 0);
-        cfgBtns.addView(fty, fp);
-        fty.setOnClickListener(new View.OnClickListener() {
+        cfgBtns.addView(clearCfg, fp);
+        clearCfg.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                cfgInput.setText(ConfigLoader.DEFAULT_CONFIG_ID);
+                cfgInput.setText("");
                 configId = ConfigLoader.DEFAULT_CONFIG_ID;
                 restoreState();
                 loadConfig(ConfigLoader.DEFAULT_CONFIG_ID, true);
                 if (settingsDialog != null) settingsDialog.dismiss();
+                Toast.makeText(MainActivity.this, "已清空配置，回到空壳模式", Toast.LENGTH_SHORT).show();
             }
         });
 
@@ -934,7 +957,7 @@ public class MainActivity extends Activity {
 
         // 2) 自定义精选（用户指定优先于自动推荐）
         box.addView(text("自定义精选（用户指定，优先于自动）", 15, color(R.color.accent), true));
-        box.addView(text("输入源名称或 key，逗号/空格/换行分隔，例如：玩偶,光影,多多", 11, color(R.color.muted), false));
+        box.addView(text("输入你配置中的源名称或 key，逗号/空格/换行分隔，例如：常用源A,常用源B", 11, color(R.color.muted), false));
         final EditText customInput = new EditText(this);
         customInput.setHint("留空则完全使用自动推荐");
         customInput.setText(android.text.TextUtils.join(", ", customFeatured));
@@ -1174,11 +1197,13 @@ public class MainActivity extends Activity {
                                 featured.clear();
                                 manualHidden.clear();
                                 userPinned.clear();
+                                customFeatured.clear();
                                 bound.clear();
                                 Prefs.setConfigUrl(MainActivity.this, configId);
                                 recoverClassify();
                                 Catalog.mapItemsToSources(catalog, sources);
                                 savePrefs();
+                                updateStatus();
                                 renderAll();
                             }
                         });

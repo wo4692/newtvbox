@@ -13,17 +13,17 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 接口配置地址加载器：支持内置资产、http(s) 地址与本地导入 JSON。 */
+/** 接口配置地址加载器：空壳应用，仅加载用户自行提供的 http(s) 地址或本地导入 JSON。 */
 public final class ConfigLoader {
-    public static final String DEFAULT_CONFIG_ID = "asset:config-fty.json";
+    /** 空壳模式：不内置任何配置文件或片库。 */
+    public static final String DEFAULT_CONFIG_ID = "";
 
     private ConfigLoader() {}
 
     public static List<Source> load(Context ctx, String location) throws Exception {
         String json;
-        if (location == null || location.length() == 0 || location.equals(DEFAULT_CONFIG_ID)) {
-            InputStream in = ctx.getAssets().open("config-fty.json");
-            json = Catalog.readStream(in);
+        if (location == null || location.trim().length() == 0) {
+            throw new Exception("未配置接口地址，请在设置中添加你自己的配置地址或导入配置文件");
         } else if (location.startsWith("http://") || location.startsWith("https://")) {
             json = httpGet(location);
         } else if (location.startsWith("content://")) {

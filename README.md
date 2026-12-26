@@ -65,15 +65,17 @@ GitHub 加速前缀可选：`https://github.moeyy.xyz`、`https://mirror.ghproxy
 
 ## new tvbox Android TV / 手机 APK（`android/`）
 
-主交付物为原生 Android APK（`newtvbox-tv.apk`，包名 `com.tvbox.newtvbox`，`minSdk 21 / targetSdk 33`），同时声明 `LAUNCHER` 与 `LEANBACK_LAUNCHER`，触屏与遥控器均非必需，TV 与手机通用。无第三方依赖，可离线编译：`ANDROID_SDK_ROOT=<sdk> bash android/build.sh <输出.apk>`。
+主交付物为原生 Android APK（`newtvbox-tv.apk`，v1.0.1，包名 `com.tvbox.newtvbox`，`minSdk 21 / targetSdk 33`），同时声明 `LAUNCHER` 与 `LEANBACK_LAUNCHER`，触屏与遥控器均非必需，TV 与手机通用。无第三方依赖，可离线编译：`ANDROID_SDK_ROOT=<sdk> bash android/build.sh <输出.apk>`。
+
+> **空壳声明**：本 APK 不内置任何第三方配置文件、数据源名单、片库或片名示例，也不预置任何站点白名单；仅提供筛选、数据源定制与严格搜索能力，所有配置由用户自行添加，以避免侵权风险。
 
 - **电影/电视筛选**：类型（genre）多选且**取交集**，叠加 `全部 / 6+ / 7+ / 8+ / 9+` 评分下限，实时显示交集与命中数。
 - **数据源定制（自动 + 用户指定）**：左栏默认仅展示 8 个常用精选源（★ 用户指定 / ☆ 自动推荐），自动屏蔽无意义/非点播源，其余折叠到「更多数据源」「已屏蔽/失效」；用户可在设置中填写**自定义精选名单**（源名称或 key，逗号/空格分隔，优先于自动规则），并可调精选数量（4/6/8/10/12）或一键「恢复自动」；左栏行与「设置 → 左栏数据源显示定制」双向同步（常用 / 显示 / 屏蔽 / 已绑定四态 + 自动过滤总开关），按配置地址独立持久化；遥控器方向键导航并保留焦点。
-- **网盘/需绑定账号源自动诊断**：按名称与 `api` 自动识别网盘、云盘、盘搜、磁力、种子、需授权类源（饭太硬 `fty.json` 识别 7 个，`dianshi.json` 识别 27 个），单独归入「需绑定/可能失效」分组并给出原因，默认不参与精选；确认已绑账号后点「绑定/已绑定」即可解除失效判定并正常显示，也可关闭自动识别。手动屏蔽始终最高优先。
+- **网盘/需绑定账号源自动诊断**：按名称与 `api` 自动识别网盘、云盘、盘搜、磁力、种子、需授权类源（通用类别词，不含具体站点名单），单独归入「需绑定/可能失效」分组并给出原因，默认不参与精选；确认已绑账号后点「绑定/已绑定」即可解除失效判定并正常显示，也可关闭自动识别。手动屏蔽始终最高优先。
 - **搜索片名严格模式**（默认开启）：归一化后完全一致或严格子集才显示，可一键切模糊对照。
-- **接口配置地址**：设置中可填入 TVBox 配置 JSON 地址（内置饭太硬 `config-fty.json`），也可导入本地配置文件；可选填入标准苹果 CMS VOD JSON 接口（`?ac=detail&wd=` / `?ac=list`）或导入片库 JSON 以获得真实片单。
+- **用户自行添加配置接口（核心保留能力）**：设置中填入你自己的 TVBox 配置 JSON 地址（http/https）点「加载地址」，或「导入本地」选择配置文件；可选填入标准苹果 CMS VOD JSON 接口（`?ac=detail&wd=` / `?ac=list`）或「导入片库JSON」获取片单；「清空配置」可随时回到空壳状态。偏好按配置地址独立持久化。
 
-> 说明：饭太硬 `csp_*` 等私有源的抓取与播放依赖对应客户端 spider 运行时，本 APK 负责配置解析、精选数据源定制、交集筛选与严格搜索。核心逻辑 `android/src/com/tvbox/newtvbox/FilterEngine.java` 与 `web/filter-engine.js` 一致。
+> 说明：私有源的抓取与播放依赖对应客户端 spider 运行时，本 APK 负责用户配置解析、精选数据源定制、交集筛选与严格搜索。核心逻辑 `android/src/com/tvbox/newtvbox/FilterEngine.java` 与 `web/filter-engine.js` 一致（网页端内置演示配置仅用于本地功能演示，不打包进 APK）。
 
 ## new tvbox 网页端 · 定制筛选版（`web/`）
 

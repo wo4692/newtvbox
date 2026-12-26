@@ -39,16 +39,13 @@ public final class FilterEngine {
         "webdav", "alist", "auth", "login", "mydrive"
     };
 
+    /** 通用正向词：仅按名称类别启发，不内置任何具体站点或资源名单。 */
     private static final String[] FEATURED_HINTS = {
-        "多多", "农民", "八零", "金牌", "师兄", "独播", "爱看", "半日", "看剧", "咕噜",
-        "光影", "厂长", "立播", "瓜子", "花生", "糯米", "文采", "奶酪", "荐片", "热播",
-        "风云", "皮蛋", "剧迷", "聚剧", "粤迷", "韩迷", "玩偶", "不卡", "秒播", "多线"
+        "影视", "电影", "剧集", "点播", "精选", "热门", "高清", "在线"
     };
 
-    public static final List<String> FEATURED_KEYS = Collections.unmodifiableList(Arrays.asList(
-        "咕噜", "多多", "师兄", "半日99", "看剧", "独播影视", "金牌影视", "爱看机器人",
-        "光影", "厂长", "立播", "瓜子", "糯米", "奶酪", "荐片", "玩偶", "剧迷", "花生"
-    ));
+    /** 空壳应用不预置任何站点白名单；常用精选由用户自行指定。 */
+    public static final List<String> FEATURED_KEYS = Collections.emptyList();
 
     private static final String PUNCT = "[·•・:：\\-—_~～!！?？,，.。'\"“”‘’()（）\\[\\]【】|｜/\\\\]";
     private static final String SUFFIX =
@@ -237,6 +234,13 @@ public final class FilterEngine {
             if (result.featured.size() >= max) break;
             if (result.hidden.contains(s.key) || result.featured.contains(s.key)) continue;
             if (isFeaturedCandidate(s)) result.featured.add(s.key);
+        }
+        // 通用词未命中时，按用户配置顺序补足可用源，保证自动精选始终有内容
+        for (Source s : sources) {
+            if (result.featured.size() >= max) break;
+            if (result.hidden.contains(s.key) || result.featured.contains(s.key)
+                    || result.pendingAccount.contains(s.key)) continue;
+            result.featured.add(s.key);
         }
         return result;
     }
