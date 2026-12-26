@@ -106,6 +106,70 @@
     return next;
   }
 
+  /**
+   * 数据源归类：把「配置/云盘/直播/音乐/短视/教育/网盘搜索/广告」等非点播或无意义源
+   * 从默认左栏中剔除，只保留常用点播源，其余按需展开。
+   */
+  var LOW_VALUE_HINTS = [
+    '配置', '云盘', '推送', '广告', '请勿信', '直播', '看球', '音乐', '短视', '短剧',
+    '小说', '有声', '课堂', '教育', '启蒙', '小学', '初中', '高中', '少儿', '儿童',
+    '急救', '教学', '片单', '切源', '预告', '测试', '搜搜', '盘搜', '四盘', '盘她',
+    '盘他', '磁力', '演唱会', 'MV'
+  ];
+  var FEATURED_HINTS = [
+    '多多', '农民', '八零', '金牌', '师兄', '独播', '爱看', '半日', '看剧', '咕噜',
+    '光影', '厂长', '立播', '瓜子', '花生', '糯米', '文采', '奶酪', '荐片', '热播',
+    '风云', '皮蛋', '剧迷', '聚剧', '粤迷', '韩迷', '玩偶', '不卡', '秒播', '多线'
+  ];
+
+  function isLowValueSource(source) {
+    var text = String((source && source.name) || '') + ' ' + String((source && source.key) || '');
+    var lower = text.toLowerCase();
+    return LOW_VALUE_HINTS.some(function (hint) {
+      return lower.indexOf(hint.toLowerCase()) !== -1;
+    });
+  }
+
+  function isFeaturedCandidate(source) {
+    if (isLowValueSource(source)) return false;
+    var text = String((source && source.name) || '') + ' ' + String((source && source.key) || '');
+    return FEATURED_HINTS.some(function (hint) { return text.indexOf(hint) !== -1; });
+  }
+
+  /** 已知常用好用的源 key（优先于名称启发式，按配置顺序取前 N 个） */
+  var FEATURED_KEYS = [
+    '咕噜', '多多', '师兄', '半日99', '看剧', '独播影视', '金牌影视', '爱看机器人',
+    '光影', '厂长', '立播', '瓜子', '糯米', '奶酪', '荐片', '玩偶', '剧迷', '花生'
+  ];
+
+  /**
+   * 为新配置计算默认归类：{ hidden: Set, featured: Set }。
+   * featuredLimit 控制左栏默认只展示几个常用源，其余折叠到「更多数据源」。
+   */
+  function classifySources(sources, options) {
+    var opts = options || {};
+    var limit = opts.featuredLimit || 8;
+    var autoFilter = opts.autoFilter !== false;
+    var hidden = new Set();
+    var featured = new Set();
+    var list = sources || [];
+
+    list.forEach(function (s) {
+      if (autoFilter && isLowValueSource(s)) hidden.add(s.key);
+    });
+    // 第一优先：显式白名单
+    list.forEach(function (s) {
+      if (featured.size >= limit) return;
+      if (!hidden.has(s.key) && FEATURED_KEYS.indexOf(s.key) !== -1) featured.add(s.key);
+    });
+    // 第二优先：名称启发式补齐
+    list.forEach(function (s) {
+      if (featured.size >= limit) return;
+      if (!hidden.has(s.key) && isFeaturedCandidate(s)) featured.add(s.key);
+    });
+    return { hidden: hidden, featured: featured };
+  }
+
   return {
     normalizeTitle: normalizeTitle,
     strictTitleMatch: strictTitleMatch,
@@ -116,6 +180,9 @@
     isSourceVisible: isSourceVisible,
     filterItems: filterItems,
     toggleSource: toggleSource,
+    isLowValueSource: isLowValueSource,
+    isFeaturedCandidate: isFeaturedCandidate,
+    classifySources: classifySources,
     RATING_OPTIONS: [0, 6, 7, 8, 9]
   };
 });

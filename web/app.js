@@ -4,9 +4,10 @@
 
   var F = window.TVBoxFilter;
   var STORAGE = {
-    hidden: 'ntb.hiddenSources',
     strict: 'ntb.strict',
-    configUrl: 'ntb.configUrl'
+    configUrl: 'ntb.configUrl',
+    prefs: 'ntb.sourcePrefs',
+    autoFilter: 'ntb.autoFilter'
   };
 
   var TABS = [
@@ -38,13 +39,19 @@
   var state = {
     tab: 'filter-movie',
     configUrl: '',
+    configId: 'demo',
     sources: [],
     items: [],
-    hiddenSources: new Set(readStorage(STORAGE.hidden, [])),
+    hiddenSources: new Set(),
+    featuredSources: new Set(),
+    prefs: readStorage(STORAGE.prefs, {}),
+    autoFilter: readStorage(STORAGE.autoFilter, true),
     strict: readStorage(STORAGE.strict, true),
     genres: [],
     minRating: 0,
     query: '',
+    showMore: false,
+    showBlocked: false,
     notice: ''
   };
 
@@ -56,9 +63,18 @@
   };
 
   function persist() {
-    saveStorage(STORAGE.hidden, Array.from(state.hiddenSources));
     saveStorage(STORAGE.strict, state.strict);
     saveStorage(STORAGE.configUrl, state.configUrl);
+    saveStorage(STORAGE.autoFilter, state.autoFilter);
+  }
+
+  function persistPrefs() {
+    var prev = state.prefs[state.configId] || {};
+    state.prefs[state.configId] = Object.assign({}, prev, {
+      hidden: Array.from(state.hiddenSources),
+      featured: Array.from(state.featuredSources)
+    });
+    saveStorage(STORAGE.prefs, state.prefs);
   }
 
   function setNotice(text, kind) {
@@ -67,14 +83,78 @@
     if (!text) { el.classList.add('hidden'); return; }
     el.textContent = text;
     el.classList.remove('hidden');
-    if (kind === 'err') el.style.color = 'var(--danger)';
-    else el.style.color = 'var(--accent)';
+    el.style.color = kind === 'err' ? 'var(--danger)' : 'var(--accent)';
   }
 
   function status(text, kind) {
     var el = $('#config-status');
     el.textContent = text;
     el.className = 'config-status' + (kind ? ' ' + kind : '');
+  }
+
+  /* ---------- 数据源归类与记忆 ---------- */
+
+  function activatePrefs(configId, sources) {
+    state.configId = configId;
+    var p = state.prefs[configId];
+    if (!p) {
+      var auto = F.classifySources(sources, { autoFilter: state.autoFilter, featuredLimit: 8 });
+      p = {
+        hidden: Array.from(auto.hidden),
+        featured: Array.from(auto.featured),
+        autoHidden: Array.from(auto.hidden)
+      };
+      state.prefs[configId] = p;
+      saveStorage(STORAGE.prefs, state.prefs);
+    }
+    state.hiddenSources = new Set(p.hidden || []);
+    state.featuredSources = new Set(p.featured || []);
+    state.showMore = false;
+    state.showBlocked = false;
+  }
+
+  function setSourceState(key, mode) {
+    // mode: 'featured' | 'normal' | 'hidden'
+    if (mode === 'featured') {
+      state.hiddenSources.delete(key);
+      state.featuredSources.add(key);
+    } else if (mode === 'hidden') {
+      state.hiddenSources.add(key);
+      state.featuredSources.delete(key);
+    } else {
+      state.hiddenSources.delete(key);
+      state.featuredSources.delete(key);
+    }
+    persistPrefs();
+    refreshSourceToggles();
+  }
+
+  function toggleHide(key) {
+    state.hiddenSources = F.toggleSource(state.hiddenSources, key);
+    if (state.hiddenSources.has(key)) state.featuredSources.delete(key);
+    persistPrefs();
+    refreshSourceToggles();
+  }
+
+  function toggleFeatured(key) {
+    if (state.featuredSources.has(key)) {
+      state.featuredSources.delete(key);
+    } else {
+      state.featuredSources.add(key);
+      state.hiddenSources.delete(key);
+    }
+    persistPrefs();
+    refreshSourceToggles();
+  }
+
+  function groups() {
+    var featured = [], more = [], blocked = [];
+    state.sources.forEach(function (s) {
+      if (state.hiddenSources.has(s.key)) blocked.push(s);
+      else if (state.featuredSources.has(s.key)) featured.push(s);
+      else more.push(s);
+    });
+    return { featured: featured, more: more, blocked: blocked };
   }
 
   /* ---------- 配置加载 ---------- */
@@ -102,7 +182,7 @@
     });
   }
 
-  function applyDemo(demo, config) {
+  function applyDemo(demo, config, configId) {
     if (config) {
       var cfgSources = buildSourcesFromConfig(config);
       if (cfgSources.length) {
@@ -110,17 +190,22 @@
         state.items = Array.isArray(config.items)
           ? config.items
           : mapItemsToSources(demo.items || [], cfgSources);
+        activatePrefs(configId || state.configUrl, cfgSources);
+        var g = groups();
         setNotice(
-          '已加载接口配置：' + cfgSources.length + ' 个数据源。' +
-          '当前使用演示片库演示筛选/定制/严格搜索；饭太硬 csp_* 等私有源需安卓客户端 spider 运行时，网页端不直接请求其播放接口。'
+          '已加载接口配置：共 ' + cfgSources.length + ' 个源，默认精选 ' + g.featured.length +
+          ' 个、自动屏蔽无意义/非点播 ' + g.blocked.length + ' 个；其余 ' + g.more.length +
+          ' 个可在「更多数据源」按需启用。当前使用演示片库演示筛选与定制逻辑。'
         );
       } else {
         state.sources = demo.sources || [];
         state.items = demo.items || [];
+        activatePrefs(configId || 'demo', state.sources);
       }
     } else {
       state.sources = demo.sources || [];
       state.items = demo.items || [];
+      activatePrefs('demo', state.sources);
       setNotice('');
     }
     render();
@@ -151,7 +236,7 @@
       state.configUrl = url;
       persist();
       return loadDemoCatalog().then(function (demo) {
-        applyDemo(demo, config);
+        applyDemo(demo, config, url);
         status('已加载 ' + config.sites.length + ' 个源', 'ok');
       });
     }).catch(function (err) {
@@ -174,6 +259,13 @@
     }).join('');
   }
 
+  function sourceName(key) {
+    for (var i = 0; i < state.sources.length; i++) {
+      if (state.sources[i].key === key) return state.sources[i].name;
+    }
+    return key || '';
+  }
+
   function cardHtml(item) {
     var score = Number(item.rating) || 0;
     var scoreLabel = score > 0 ? '评分: ' + score.toFixed(1) : '评分: 0';
@@ -191,13 +283,6 @@
         '<div class="card-sub">' + esc((item.genres || []).join(' / ')) + ' · ' + esc(item.year || '') + '</div>' +
       '</div>' +
     '</div>';
-  }
-
-  function sourceName(key) {
-    for (var i = 0; i < state.sources.length; i++) {
-      if (state.sources[i].key === key) return state.sources[i].name;
-    }
-    return key || '';
   }
 
   function gridHtml(items, emptyText) {
@@ -221,7 +306,7 @@
       hiddenSources: state.hiddenSources
     });
 
-    var html =
+    $('#content').innerHTML =
       '<div class="filter-bar">' +
         '<div class="filter-row"><div class="filter-label">类型（多选）</div><div class="chips" id="genre-chips">' +
           GENRES.map(function (g) {
@@ -247,8 +332,6 @@
       '</div>' +
       '<div id="filter-results">' + gridHtml(result.items) + '</div>';
 
-    $('#content').innerHTML = html;
-
     $('#genre-chips').addEventListener('click', function (e) {
       var btn = e.target.closest('[data-genre]');
       if (!btn) return;
@@ -271,16 +354,43 @@
     });
   }
 
+  function sourceRowHtml(s, mode) {
+    var starred = state.featuredSources.has(s.key);
+    var buttons =
+      '<button class="src-btn star' + (starred ? ' on' : '') + '" data-act="featured" data-key="' + esc(s.key) +
+      '" title="设为常用精选">' + (starred ? '★' : '☆') + '</button>' +
+      '<button class="src-btn eye" data-act="hide" data-key="' + esc(s.key) +
+      '" title="显示/屏蔽该源">' + (mode === 'blocked' ? '恢复' : (state.hiddenSources.has(s.key) ? '🙈' : '👁')) + '</button>';
+    return '<div class="source-item' + (mode === 'blocked' ? ' off' : '') + '">' +
+      '<span class="source-name" title="' + esc(s.name) + '">' + esc(s.name) + '</span>' + buttons +
+    '</div>';
+  }
+
   function renderSearchSidebar() {
-    var html = '<h3>数据源 · 显示定制</h3>' +
-      '<button class="source-item all" id="sources-show-all">全部显示</button>' +
-      state.sources.map(function (s) {
-        var off = state.hiddenSources.has(s.key);
-        return '<button class="source-item' + (off ? ' off' : '') + '" data-source="' + esc(s.key) + '">' +
-          '<span class="source-name">' + esc(s.name) + '</span>' +
-          '<span class="eye">' + (off ? '🙈' : '👁') + '</span>' +
-        '</button>';
-      }).join('');
+    var g = groups();
+    var html =
+      '<div class="sidebar-title">数据源 · 精选定制</div>' +
+      '<div class="sidebar-actions">' +
+        '<button id="sources-featured-only" class="btn-ghost btn-sm">仅显示精选</button>' +
+        '<button id="sources-show-all" class="btn-ghost btn-sm">全部显示</button>' +
+      '</div>' +
+      '<div class="sidebar-group-label">常用精选 (' + g.featured.length + ')</div>' +
+      (g.featured.length ? g.featured.map(function (s) { return sourceRowHtml(s, 'featured'); }).join('')
+        : '<div class="sidebar-empty">暂无精选源，可在下方 ☆ 设置</div>') +
+      '<button class="sidebar-toggle" id="toggle-more">' +
+        (state.showMore ? '▾' : '▸') + ' 更多数据源 (' + g.more.length + ')</button>';
+    if (state.showMore) {
+      html += g.more.length
+        ? g.more.map(function (s) { return sourceRowHtml(s, 'more'); }).join('')
+        : '<div class="sidebar-empty">没有更多源</div>';
+    }
+    html += '<button class="sidebar-toggle" id="toggle-blocked">' +
+      (state.showBlocked ? '▾' : '▸') + ' 已屏蔽/失效 (' + g.blocked.length + ')</button>';
+    if (state.showBlocked) {
+      html += g.blocked.length
+        ? g.blocked.map(function (s) { return sourceRowHtml(s, 'blocked'); }).join('')
+        : '<div class="sidebar-empty">没有被屏蔽的源</div>';
+    }
     return html;
   }
 
@@ -318,15 +428,26 @@
     $('#source-sidebar').addEventListener('click', function (e) {
       if (e.target.closest('#sources-show-all')) {
         state.hiddenSources = new Set();
-        persist();
+        persistPrefs();
         refreshSourceToggles();
         return;
       }
-      var btn = e.target.closest('[data-source]');
+      if (e.target.closest('#sources-featured-only')) {
+        state.hiddenSources = new Set(state.prefs[state.configId].hidden || []);
+        state.sources.forEach(function (s) {
+          if (!state.featuredSources.has(s.key)) state.hiddenSources.add(s.key);
+        });
+        persistPrefs();
+        refreshSourceToggles();
+        return;
+      }
+      if (e.target.closest('#toggle-more')) { state.showMore = !state.showMore; refreshSourceToggles(); return; }
+      if (e.target.closest('#toggle-blocked')) { state.showBlocked = !state.showBlocked; refreshSourceToggles(); return; }
+      var btn = e.target.closest('[data-act]');
       if (!btn) return;
-      state.hiddenSources = F.toggleSource(state.hiddenSources, btn.getAttribute('data-source'));
-      persist();
-      refreshSourceToggles();
+      var key = btn.getAttribute('data-key');
+      if (btn.getAttribute('data-act') === 'featured') toggleFeatured(key);
+      else toggleHide(key);
     });
 
     $('#search-input').addEventListener('input', function (e) {
@@ -362,8 +483,9 @@
     var title = TABS.filter(function (t) { return t.id === state.tab; })[0].label;
     $('#content').innerHTML =
       '<div class="filter-meta" style="margin-bottom:14px"><div class="result-count">' + esc(title) +
-      ' · <em>' + list.length + '</em> 部</div><div class="filter-hint">已隐藏 ' +
-      state.hiddenSources.size + ' 个数据源，可在「搜索」左栏或「设置」中定制</div></div>' +
+      ' · <em>' + list.length + '</em> 部</div><div class="filter-hint">常用源 ' +
+      state.featuredSources.size + ' 个 · 已屏蔽 ' + state.hiddenSources.size +
+      ' 个，可在「搜索」左栏或「设置」中定制</div></div>' +
       gridHtml(list);
   }
 
@@ -379,20 +501,37 @@
 
   function renderSettingsSources() {
     var kw = ($('#source-filter-input').value || '').trim().toLowerCase();
-    var list = state.sources.filter(function (s) {
-      return !kw || s.name.toLowerCase().indexOf(kw) !== -1 || s.key.toLowerCase().indexOf(kw) !== -1;
-    });
-    $('#settings-sources').innerHTML = list.map(function (s) {
-      var checked = !state.hiddenSources.has(s.key);
-      return '<label class="settings-source">' +
-        '<input type="checkbox" data-source="' + esc(s.key) + '"' + (checked ? ' checked' : '') + ' />' +
-        '<span title="' + esc(s.name) + '">' + esc(s.name) + '</span>' +
-      '</label>';
-    }).join('') || '<div class="hint">没有匹配的数据源</div>';
+    var g = groups();
+    var sections = [
+      { title: '常用精选（默认展示）', list: g.featured },
+      { title: '其他可用（折叠在「更多数据源」）', list: g.more },
+      { title: '已屏蔽 / 失效（不显示）', list: g.blocked }
+    ];
+    $('#settings-sources').innerHTML = sections.map(function (sec) {
+      var list = sec.list.filter(function (s) {
+        return !kw || s.name.toLowerCase().indexOf(kw) !== -1 || s.key.toLowerCase().indexOf(kw) !== -1;
+      });
+      return '<div class="settings-group"><div class="settings-group-title">' + esc(sec.title) +
+        ' (' + list.length + ')</div>' + (list.length
+          ? list.map(function (s) {
+              var mode = state.hiddenSources.has(s.key) ? 'hidden'
+                : (state.featuredSources.has(s.key) ? 'featured' : 'normal');
+              return '<div class="settings-source-row" title="' + esc(s.name) + '">' +
+                '<span class="settings-source-name">' + esc(s.name) + '</span>' +
+                '<div class="state-btns">' +
+                  '<button data-mode="featured" data-key="' + esc(s.key) + '" class="' + (mode === 'featured' ? 'active' : '') + '">常用</button>' +
+                  '<button data-mode="normal" data-key="' + esc(s.key) + '" class="' + (mode === 'normal' ? 'active' : '') + '">显示</button>' +
+                  '<button data-mode="hidden" data-key="' + esc(s.key) + '" class="' + (mode === 'hidden' ? 'active' : '') + '">屏蔽</button>' +
+                '</div>' +
+              '</div>';
+            }).join('')
+          : '<div class="hint">无</div>') + '</div>';
+    }).join('');
   }
 
   function openSettings() {
     $('#strict-toggle').checked = state.strict;
+    $('#auto-filter-toggle').checked = state.autoFilter;
     $('#source-filter-input').value = '';
     renderSettingsSources();
     $('#settings-modal').classList.remove('hidden');
@@ -420,7 +559,7 @@
         state.configUrl = '';
         $('#config-url').value = '';
         persist();
-        applyDemo(demo, null);
+        applyDemo(demo, null, 'demo');
         status('演示片库已加载', 'ok');
       });
     });
@@ -439,26 +578,38 @@
       }
       if (state.tab === 'search') renderSearchResults();
     });
+    $('#auto-filter-toggle').addEventListener('change', function (e) {
+      state.autoFilter = e.target.checked;
+      persist();
+      var auto = F.classifySources(state.sources, { autoFilter: state.autoFilter, featuredLimit: 8 });
+      var p = state.prefs[state.configId] || { hidden: [], featured: [] };
+      if (state.autoFilter) {
+        auto.hidden.forEach(function (k) { state.hiddenSources.add(k); });
+      } else {
+        (p.autoHidden || []).forEach(function (k) { state.hiddenSources.delete(k); });
+      }
+      p.autoHidden = Array.from(auto.hidden);
+      state.prefs[state.configId] = p;
+      persistPrefs();
+      renderSettingsSources();
+      refreshSourceToggles();
+    });
     $('#source-filter-input').addEventListener('input', renderSettingsSources);
+    $('#settings-sources').addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-mode]');
+      if (!btn) return;
+      setSourceState(btn.getAttribute('data-key'), btn.getAttribute('data-mode'));
+    });
     $('#sources-all').addEventListener('click', function () {
       state.hiddenSources = new Set();
-      persist();
+      persistPrefs();
       renderSettingsSources();
       refreshSourceToggles();
     });
     $('#sources-none').addEventListener('click', function () {
       state.hiddenSources = new Set(state.sources.map(function (s) { return s.key; }));
-      persist();
+      persistPrefs();
       renderSettingsSources();
-      refreshSourceToggles();
-    });
-    $('#settings-sources').addEventListener('change', function (e) {
-      var cb = e.target.closest('input[data-source]');
-      if (!cb) return;
-      var key = cb.getAttribute('data-source');
-      if (cb.checked) state.hiddenSources.delete(key);
-      else state.hiddenSources.add(key);
-      persist();
       refreshSourceToggles();
     });
   }
@@ -468,7 +619,7 @@
     state.configUrl = readStorage(STORAGE.configUrl, '');
     if (state.configUrl) $('#config-url').value = state.configUrl;
     loadDemoCatalog().then(function (demo) {
-      applyDemo(demo, null);
+      applyDemo(demo, null, 'demo');
       if (state.configUrl) loadConfigUrl(state.configUrl, false);
     }).catch(function (err) {
       setNotice('演示片库加载失败：' + err.message, 'err');

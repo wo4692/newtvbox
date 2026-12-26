@@ -69,3 +69,29 @@ test('数据源显示定制与筛选组合', () => {
   assert.deepEqual(res.items.map(i => i.id), ['4', '7']);
   assert.equal(res.counts.hiddenBySource, 3);
 });
+
+test('数据源自动归类：屏蔽无意义/非点播源，精选常用源', () => {
+  const fty = require('../data/demo-catalog.json');
+  const sources = [
+    { key: 'cc', name: '请勿信视频中任何广告' },
+    { key: 'MDrive', name: '🗂我的云盘┃配置' },
+    { key: 'alllive', name: '🎮一直播┃直播' },
+    { key: 'MTV1', name: '🎙️易听┃音乐' },
+    { key: '少儿教育', name: '📚少儿┃教育' },
+    { key: 'ZPan', name: '🎈盘搜┃四盘' },
+    { key: '光影', name: '🌞光影┃不卡' },
+    { key: '厂长', name: '📔厂长┃不卡' },
+    { key: '糯米', name: '🍓糯米┃秒播' },
+    { key: '玩偶', name: '👽玩偶哥哥┃4K弹幕' }
+  ];
+  assert.equal(F.isLowValueSource(sources[0]), true);
+  assert.equal(F.isLowValueSource(sources[6]), false);
+  assert.equal(F.isFeaturedCandidate(sources[6]), true);
+  assert.equal(F.isFeaturedCandidate(sources[9]), true);
+
+  const { hidden, featured } = F.classifySources(sources, { featuredLimit: 3 });
+  assert.equal(hidden.size, 6);
+  assert.equal(featured.size, 3);
+  assert.deepEqual(Array.from(featured), ['光影', '厂长', '糯米']);
+  assert.ok(fty.sources.length > 0);
+});

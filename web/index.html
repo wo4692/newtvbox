@@ -49,8 +49,17 @@
           </label>
         </div>
         <div class="setting-block">
+          <label class="switch-row">
+            <div>
+              <div class="switch-title">自动过滤无意义 / 非点播源</div>
+              <div class="switch-desc">加载配置时自动屏蔽「配置/云盘/直播/音乐/短视/教育/网盘搜索/广告/推送」等源，左栏默认只留常用点播源。</div>
+            </div>
+            <input type="checkbox" id="auto-filter-toggle" />
+          </label>
+        </div>
+        <div class="setting-block">
           <div class="setting-head">
-            <h3>左栏数据源显示定制</h3>
+            <h3>左栏数据源 · 常用 / 显示 / 屏蔽</h3>
             <div class="setting-actions">
               <button id="sources-all" class="btn-ghost btn-sm">全部显示</button>
               <button id="sources-none" class="btn-ghost btn-sm">全部隐藏</button>
