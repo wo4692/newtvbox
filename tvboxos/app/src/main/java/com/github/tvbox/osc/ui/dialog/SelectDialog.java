@@ -41,8 +41,16 @@ public class SelectDialog<T> extends BaseDialog {
     public void setAdapter(SelectDialogAdapter.SelectDialogInterface<T> sourceBeanSelectDialogInterface,
                            DiffUtil.ItemCallback<T> sourceBeanItemCallback,
                            List<T> data, int select) {
+        setAdapter(sourceBeanSelectDialogInterface, sourceBeanItemCallback, data, select, null);
+    }
+
+    public void setAdapter(SelectDialogAdapter.SelectDialogInterface<T> sourceBeanSelectDialogInterface,
+                           DiffUtil.ItemCallback<T> sourceBeanItemCallback,
+                           List<T> data, int select,
+                           SelectDialogAdapter.OnItemLongClick<T> longClick) {
         final int selectIdx = select;
         SelectDialogAdapter<T> adapter = new SelectDialogAdapter<>(sourceBeanSelectDialogInterface, sourceBeanItemCallback);
+        if (longClick != null) adapter.setOnItemLongClick(longClick);
         adapter.setData(data, select);
         TvRecyclerView tvRecyclerView = findViewById(R.id.list);
         tvRecyclerView.setAdapter(adapter);

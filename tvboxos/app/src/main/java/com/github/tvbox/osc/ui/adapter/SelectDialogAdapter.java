@@ -35,6 +35,11 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
         String getDisplay(T val);
     }
 
+    /** 可选：长按条目（如长按站点直接移入「不常用频道」）。 */
+    public interface OnItemLongClick<T> {
+        void longClick(T value, int pos);
+    }
+
 
     public static DiffUtil.ItemCallback<String> stringDiff = new DiffUtil.ItemCallback<String>() {
 
@@ -56,9 +61,15 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
 
     private SelectDialogInterface dialogInterface;
 
+    private OnItemLongClick<T> longClickListener;
+
     public SelectDialogAdapter(SelectDialogInterface dialogInterface, DiffUtil.ItemCallback diffCallback) {
         super(diffCallback);
         this.dialogInterface = dialogInterface;
+    }
+
+    public void setOnItemLongClick(OnItemLongClick<T> listener) {
+        this.longClickListener = listener;
     }
 
     public void setData(List<T> newData, int defaultSelect) {
@@ -101,6 +112,16 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
                 select = position;
                 notifyItemChanged(select);
                 dialogInterface.click(value, position);
+            }
+        });
+        holder.itemView.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                if (longClickListener != null) {
+                    longClickListener.longClick(value, position);
+                    return true;
+                }
+                return false;
             }
         });
     }

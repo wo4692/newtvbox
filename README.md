@@ -67,7 +67,7 @@ GitHub 加速前缀可选：`https://github.moeyy.xyz`、`https://mirror.ghproxy
 
 主交付物为基于 **TVBoxOSC 主线源码**（与 `j4Uq/TVBoxOSC` Release `20261111-1518` 对应，源码基线 `q215613905/TVBoxOS@89ec1b7`）编译的 **TV 横屏遥控器版**客户端，源码位于 `tvboxos/`。
 
-- 包名 `com.github.tvbox.osc.jun`，`versionName 3.0.0`，`targetSdk 28`；提供 `arm64-v8a` 与 `armeabi-v7a` 两版。
+- 包名 `com.github.tvbox.osc.jun`，`versionName 3.0.2`，`targetSdk 28`；提供 `arm64-v8a` 与 `armeabi-v7a` 两版。
 - **TV/遥控器优先**：声明 `LAUNCHER` + `LEANBACK_LAUNCHER`，横屏界面，`touchscreen` 与 `leanback` 均为非必需，支持遥控器方向键/确定键操作，同时兼容鼠标/触摸。
 - **空壳**：不内置任何接口配置地址，启动后由用户在客户端中手动输入配置地址（第一版按饭太硬 `https://raw.githubusercontent.com/qist/tvbox/master/fty.json` 适配，成功后可继续使用多仓 `https://9877.kstore.space/AnotherDS/api.json` 或任意 TVBox 接口）。
 - **自有签名**：`CN=newtvbox, OU=wo4692`（SHA-256 `39ba864f...b6fbf2`）。签名文件与口令仅保存在本地（`tvboxos/keystore/`、`tvboxos/keystore.properties`，已 `.gitignore` 忽略），不随仓库公开。
@@ -83,7 +83,7 @@ GitHub 加速前缀可选：`https://github.moeyy.xyz`、`https://mirror.ghproxy
    - 显示中的源支持自定义排序并持久化；
    - 精选支持自动推荐（按名称/可搜索性启发式）与手动指定；
    - 网盘 / 需绑定账号类源自动标记「⚠需绑定账号」，支持手动标记已绑定。
-   - 入口：左栏站点切换弹窗底部的「⚙ 频道管理」，或「设置 → 频道管理」；全程遥控器可操作。
+   - 入口：左栏站点切换弹窗**首项**「⚙ 频道管理 / 不常用频道」，或「设置 → 频道管理」；在站点切换弹窗中**长按任意站点**可直接移入「不常用频道」。全程遥控器可操作，且会阻止把最后一个显示频道移走。
 5. **持久化维度**：以上定制按配置地址（`API_URL`）隔离保存，切换配置互不影响。
 
 > 本地构建（需 JDK 17、Android SDK 33）：在 `tvboxos/keystore.properties` 配置签名后执行 `./gradlew assembleJava64Release assembleJava32Release`，产物在 `tvboxos/app/build/outputs/apk/java64/release/` 与 `java32/release/`。

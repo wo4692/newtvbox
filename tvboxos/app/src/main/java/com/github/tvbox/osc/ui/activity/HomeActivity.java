@@ -842,10 +842,18 @@ public class HomeActivity extends BaseActivity {
         List<SourceBean> sites = new ArrayList<>(ApiConfig.get().getSwitchSourceBeanList());
         SourceBean manage = new SourceBean();
         manage.setKey("__channel_manage__");
-        manage.setName("⚙ 频道管理（不常用 " + SourceManager.getHiddenSources().size() + " 个）");
-        sites.add(manage);
-        int select = sites.indexOf(ApiConfig.get().getHomeSourceBean());
-        if (select < 0 || select >= sites.size()) select = 0;
+        manage.setName("⚙ 频道管理 / 不常用频道（" + SourceManager.getHiddenSources().size() + " 个）");
+        // 置顶显示，方便遥控器直接找到；长按任意站点可快速移入「不常用频道」
+        sites.add(0, manage);
+        int select = 0;
+        String homeKey = ApiConfig.get().getHomeSourceBean().getKey();
+        for (int i = 1; i < sites.size(); i++) {
+            if (sites.get(i).getKey() != null && sites.get(i).getKey().equals(homeKey)) {
+                select = i;
+                break;
+            }
+        }
+        if (select == 0 && sites.size() > 1) select = 1;
         if (mSiteSwitchDialog == null) {
             mSiteSwitchDialog = new SelectDialog<>(HomeActivity.this);
             TvRecyclerView tvRecyclerView = mSiteSwitchDialog.findViewById(R.id.list);
@@ -857,7 +865,7 @@ public class HomeActivity extends BaseActivity {
             ConstraintLayout cl_root = mSiteSwitchDialog.findViewById(R.id.cl_root);
             ViewGroup.LayoutParams clp = cl_root.getLayoutParams();
             clp.width = AutoSizeUtils.mm2px(mSiteSwitchDialog.getContext(), 380 + 200 * spanCount);
-            mSiteSwitchDialog.setTip("请选择首页数据源");
+            mSiteSwitchDialog.setTip("选择首页源（首项进入频道管理；长按站点移入不常用）");
         }
         mSiteSwitchDialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<SourceBean>() {
             @Override
@@ -884,7 +892,28 @@ public class HomeActivity extends BaseActivity {
             public boolean areContentsTheSame(@NonNull SourceBean oldItem, @NonNull SourceBean newItem) {
                 return oldItem != null && newItem != null && oldItem.getKey().equals(newItem.getKey());
             }
-        }, sites, select);
+        }, sites, select, new SelectDialogAdapter.OnItemLongClick<SourceBean>() {
+            @Override
+            public void longClick(SourceBean value, int pos) {
+                if (value == null || "__channel_manage__".equals(value.getKey())) {
+                    dismissSiteSwitchDialog();
+                    jumpActivity(SourceManageActivity.class);
+                    return;
+                }
+                if (SourceManager.getVisibleSources().size() <= 1) {
+                    Toast.makeText(mContext, "至少保留一个显示频道", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                boolean isHome = value.getKey() != null && value.getKey().equals(ApiConfig.get().getHomeSourceBean().getKey());
+                SourceManager.hide(value.getKey());
+                dismissSiteSwitchDialog();
+                Toast.makeText(mContext, "已移入不常用频道：" + value.getName(), Toast.LENGTH_SHORT).show();
+                if (isHome) {
+                    previousHomeSource = null;
+                    refreshHome(false);
+                }
+            }
+        });
         if (!mSiteSwitchDialog.isShowing())
             mSiteSwitchDialog.show();
     }

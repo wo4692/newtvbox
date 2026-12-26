@@ -149,8 +149,16 @@ public class SourceManageActivity extends BaseActivity {
         actions.add(new Runnable() {
             @Override
             public void run() {
+                if (SourceManager.getVisibleSources().size() <= 1) {
+                    Toast.makeText(SourceManageActivity.this, "至少保留一个显示频道", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                boolean isHome = bean.getKey() != null && bean.getKey().equals(ApiConfig.get().getHomeSourceBean().getKey());
                 SourceManager.hide(bean.getKey());
-                Toast.makeText(SourceManageActivity.this, "已移出不常用频道：" + bean.getName(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(SourceManageActivity.this, "已移入不常用频道：" + bean.getName(), Toast.LENGTH_SHORT).show();
+                if (isHome) {
+                    Toast.makeText(SourceManageActivity.this, "首页已自动切换为：" + ApiConfig.get().getHomeSourceBean().getName(), Toast.LENGTH_SHORT).show();
+                }
             }
         });
         final boolean manual = SourceManager.isManualFeatured(bean.getKey());
