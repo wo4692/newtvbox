@@ -1,0 +1,71 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const F = require('../filter-engine.js');
+
+const items = [
+  { id: '1', title: '梦响年代', mediaType: 'movie', genres: ['剧情', '爱情'], rating: 9.0, sourceKey: 'A' },
+  { id: '2', title: '梦响年代：番外篇', mediaType: 'movie', genres: ['剧情'], rating: 6.2, sourceKey: 'A' },
+  { id: '3', title: '梦响年代解说', mediaType: 'movie', genres: ['纪录'], rating: 5.5, sourceKey: 'B' },
+  { id: '4', title: '盗梦空间', mediaType: 'movie', genres: ['科幻', '悬疑', '动作'], rating: 9.4, sourceKey: 'B' },
+  { id: '5', title: '星际穿越', mediaType: 'movie', genres: ['科幻', '剧情'], rating: 9.3, sourceKey: 'C' },
+  { id: '6', title: '明日乐园', mediaType: 'tv', genres: ['悬疑', '剧情'], rating: 0, sourceKey: 'A' },
+  { id: '7', title: '紫色大丽花', mediaType: 'tv', genres: ['悬疑', '犯罪'], rating: 6.8, sourceKey: 'C' },
+  { id: '8', title: '未评分影片', mediaType: 'movie', genres: ['喜剧'], rating: 0, sourceKey: 'B' }
+];
+
+test('类型多选取交集：同时满足全部已选类型', () => {
+  const single = F.filterItems(items, { genres: ['科幻'] });
+  assert.deepEqual(single.items.map(i => i.id), ['4', '5']);
+  const inter = F.filterItems(items, { genres: ['科幻', '悬疑'] });
+  assert.deepEqual(inter.items.map(i => i.id), ['4']);
+  const empty = F.filterItems(items, { genres: ['科幻', '爱情'] });
+  assert.equal(empty.items.length, 0);
+});
+
+test('评分区间 6+/7+/8+/9+ 下限筛选', () => {
+  assert.deepEqual(
+    F.filterItems(items, { minRating: 6 }).items.map(i => i.id),
+    ['1', '2', '4', '5', '7']
+  );
+  assert.deepEqual(
+    F.filterItems(items, { minRating: 8 }).items.map(i => i.id),
+    ['1', '4', '5']
+  );
+  assert.deepEqual(
+    F.filterItems(items, { minRating: 9 }).items.map(i => i.id),
+    ['1', '4', '5']
+  );
+  assert.equal(F.filterItems(items, { minRating: 9.5 }).items.length, 0);
+});
+
+test('严格片名搜索：完全一致或片名是关键词严格子集', () => {
+  assert.equal(F.strictTitleMatch('梦响年代', '梦响年代'), true);
+  assert.equal(F.strictTitleMatch('梦响年代 全22集', '梦响年代'), true);
+  assert.equal(F.strictTitleMatch('梦响年代', '梦响年代：番外篇'), false);
+  assert.equal(F.strictTitleMatch('梦响年代', '梦响年代解说'), false);
+  assert.equal(F.strictTitleMatch('哈利波特', '哈利·波特与魔法石'), false);
+  assert.equal(F.strictTitleMatch('', '梦响年代'), false);
+  assert.equal(F.looseTitleMatch('梦响年代', '梦响年代：番外篇'), true);
+});
+
+test('搜索严格模式可过滤无关结果并兼容模糊模式', () => {
+  const strict = F.filterItems(items, { query: '梦响年代', strict: true });
+  assert.deepEqual(strict.items.map(i => i.id), ['1']);
+  const loose = F.filterItems(items, { query: '梦响年代', strict: false });
+  assert.deepEqual(loose.items.map(i => i.id), ['1', '2', '3']);
+  const withEpisode = F.filterItems(items, { query: '梦响年代 全22集', strict: true });
+  assert.deepEqual(withEpisode.items.map(i => i.id), ['1']);
+});
+
+test('数据源显示定制与筛选组合', () => {
+  const hidden = F.toggleSource(new Set(), 'A');
+  assert.equal(hidden.has('A'), true);
+  assert.equal(F.isSourceVisible('A', hidden), false);
+  assert.equal(F.isSourceVisible('B', hidden), true);
+
+  const res = F.filterItems(items, {
+    genres: ['悬疑'], minRating: 6, hiddenSources: hidden
+  });
+  assert.deepEqual(res.items.map(i => i.id), ['4', '7']);
+  assert.equal(res.counts.hiddenBySource, 3);
+});

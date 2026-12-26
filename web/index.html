@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>new tvbox · 定制筛选版</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon">▶</span>
+        <span>new tvbox</span>
+        <span class="brand-badge">定制筛选版</span>
+      </div>
+      <form id="config-form" class="config-bar" autocomplete="off">
+        <input id="config-url" type="text" placeholder="接口配置地址，例如 .../fty.json" />
+        <button type="submit" class="btn-primary">加载配置</button>
+        <button type="button" id="preset-fty" class="btn-ghost">饭太硬 fty.json</button>
+        <button type="button" id="preset-demo" class="btn-ghost">演示片库</button>
+        <span id="config-status" class="config-status"></span>
+      </form>
+      <button id="open-settings" class="btn-settings" title="设置与数据源定制">⚙ 设置</button>
+    </header>
+
+    <nav id="tabs" class="tabs" aria-label="主导航"></nav>
+
+    <div id="notice" class="notice hidden"></div>
+
+    <main id="content" class="content"></main>
+  </div>
+
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="设置">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h2>设置 · 数据源定制</h2>
+        <button id="close-settings" class="btn-ghost">✕ 关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-block">
+          <label class="switch-row">
+            <div>
+              <div class="switch-title">搜索 · 片名严格模式</div>
+              <div class="switch-desc">仅显示「片名与关键词完全一致」或「片名是关键词严格子集」的影片，过滤番外、解说等无关结果。</div>
+            </div>
+            <input type="checkbox" id="strict-toggle" />
+          </label>
+        </div>
+        <div class="setting-block">
+          <div class="setting-head">
+            <h3>左栏数据源显示定制</h3>
+            <div class="setting-actions">
+              <button id="sources-all" class="btn-ghost btn-sm">全部显示</button>
+              <button id="sources-none" class="btn-ghost btn-sm">全部隐藏</button>
+            </div>
+          </div>
+          <div class="source-search">
+            <input id="source-filter-input" type="text" placeholder="搜索数据源名称…" />
+          </div>
+          <div id="settings-sources" class="settings-sources"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="hint">设置与数据源显示状态会自动保存在本机。</span>
+        <button id="done-settings" class="btn-primary">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="filter-engine.js"></script>
+  <script src="data/demo-catalog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
