@@ -34,8 +34,12 @@ public class MovieSort implements Serializable {
         public HashMap<String, String> filterSelect = new HashMap<>();
         /** 类型（genre）筛选多选值，按点击顺序保存，与其它筛选项共用时以单选为准。 */
         public HashMap<String, ArrayList<String>> filterMultiSelect = new HashMap<>();
-        /** 评分下限：0 不限，6/7/8/9 对应 6+/7+/8+/9+。 */
+        /** 评分下限：0 不限，6/7/8/9 对应 6+/7+/8+/9+（v3.1.1 起 GridFragment 不再写入）。 */
         public int minRating = 0;
+        /** v3.1.1 本地库题材位图（电影 19 位 / 剧集 16 位，按 LocalCategory 解释，多选 AND）。 */
+        public int pinGenreMask = 0;
+        /** v3.1.1 本地库评分位图：bit0 6~7 / bit1 7~8 / bit2 8~9 / bit3 9+（多选并集）。 */
+        public int pinScoreMask = 0;
         public String flag; // 类型
 
         public SortData() {
@@ -61,6 +65,8 @@ public class MovieSort implements Serializable {
                 }
             }
             if (minRating > 0) count++;
+            if (pinGenreMask != 0) count++;
+            if (pinScoreMask != 0) count++;
             return count;
         }
 

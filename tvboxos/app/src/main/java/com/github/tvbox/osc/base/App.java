@@ -59,6 +59,11 @@ public class App extends MultiDexApplication {
         PlayerHelper.init();
         QuickJSLoader.init();
         FileUtils.cleanPlayerCache();
+        // v3.1.1：内置本地片库异步初始化（解压/只读打开都在 PinConfig.LIB_IO，UI 线程零 IO）
+        try {
+            com.github.tvbox.osc.pin.local.LocalLibrary.init(this);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void initParams() {

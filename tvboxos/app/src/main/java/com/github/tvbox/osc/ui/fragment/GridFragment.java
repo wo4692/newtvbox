@@ -2,59 +2,57 @@ package com.github.tvbox.osc.ui.fragment;
 
 import android.content.Context;
 import android.os.Bundle;
-import android.view.LayoutInflater;
 import android.view.MotionEvent;
-import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.animation.BounceInterpolator;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.content.ContextCompat;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
-import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
-import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.BaseLazyFragment;
 import com.github.tvbox.osc.bean.AbsXml;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.MovieSort;
 import com.github.tvbox.osc.event.RefreshEvent;
+import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.entry.WorkEntry;
+import com.github.tvbox.osc.pin.local.LocalCategory;
+import com.github.tvbox.osc.pin.local.LocalFilterBuilder;
+import com.github.tvbox.osc.pin.local.LocalFilterPanel;
+import com.github.tvbox.osc.pin.local.LocalFilterQuery;
+import com.github.tvbox.osc.pin.local.LocalLibrary;
+import com.github.tvbox.osc.pin.local.LocalWork;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.ui.activity.SearchActivity;
 import com.github.tvbox.osc.ui.adapter.GridAdapter;
-import com.github.tvbox.osc.ui.adapter.GridFilterKVAdapter;
 import com.github.tvbox.osc.ui.dialog.GridFilterDialog;
 import com.github.tvbox.osc.ui.tv.widget.LoadMoreView;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
-import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.ImgUtil;
-import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.orhanobut.hawk.Hawk;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7GridLayoutManager;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
+import org.greenrobot.eventbus.EventBus;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Stack;
-import android.view.ViewGroup;
-import android.widget.LinearLayout;
-import android.widget.TextView;
-import android.widget.Toast;
-
-import org.greenrobot.eventbus.EventBus;
-import org.json.JSONException;
-import org.json.JSONObject;
 
 /**
  * @author pj567
@@ -71,6 +69,13 @@ public class GridFragment extends BaseLazyFragment {
     private int maxPage = 1;
     private boolean isLoad = false;
     private boolean isRequesting = false;
+    /** v3.1.1：当前分类是否由本地库接管（NONE / MOVIE / TV）。 */
+    private int pinCat = LocalCategory.NONE;
+    /** 本地库请求代际号：丢弃过期回调。 */
+    private int localSeq = 0;
+    private boolean localLoading = false;
+    /** 本地库结果行缓存（卡片点击用 id 查回 tmdbId/titleOrig 等字段）。 */
+    private final HashMap<String, LocalWork> localWorks = new HashMap<>();
     private boolean hasActionItems = false;
     private boolean isTop = true;
     private View focusedView = null;
@@ -221,7 +226,13 @@ public class GridFragment extends BaseLazyFragment {
             @Override
             public void onLoadMoreRequested() {
                 gridAdapter.setEnableLoadMore(true);
-                sourceViewModel.getList(sortData, page);
+                if (pinCat != LocalCategory.NONE) {
+                    // v3.1.1 审查 I2：本地查询很快，触底连按时同一页可能被重复请求 → 加载中忽略
+                    if (localLoading) return;
+                    loadLocalPage(page);
+                } else {
+                    sourceViewModel.getList(sortData, page);
+                }
             }
         }, mGridView);
         mGridView.setOnItemListener(new TvRecyclerView.OnItemListener() {
@@ -256,6 +267,11 @@ public class GridFragment extends BaseLazyFragment {
                 if (video != null) {
                     if (video.action != null) {
                         sourceViewModel.action(video.sourceKey, video.action);
+                        return;
+                    }
+                    // v3.1.1：本地库结果 → 统一详情入口（带 pinId/tmdbId/title/titleOrig/year/poster/workType）
+                    if (LocalLibrary.SOURCE_KEY.equals(video.sourceKey)) {
+                        openLocalVideo(video);
                         return;
                     }
                     Bundle bundle = new Bundle();
@@ -294,6 +310,11 @@ public class GridFragment extends BaseLazyFragment {
                 FastClickCheckUtil.check(view);
                 Movie.Video video = gridAdapter.getData().get(position);
                 if (video != null) {
+                    if (LocalLibrary.SOURCE_KEY.equals(video.sourceKey)) {
+                        // 审查 I5：缓存未命中也要走本地详情入口，不能落到 openFromVideo 写成坏 seed
+                        openLocalVideo(video);
+                        return true;
+                    }
                     Bundle bundle = new Bundle();
                     bundle.putString("id", video.id);
                     bundle.putString("sourceKey", video.sourceKey);
@@ -451,12 +472,134 @@ public class GridFragment extends BaseLazyFragment {
 
     private void initData() {
         showLoading();
-        isRequesting = true;
         isLoad = false;
         hasActionItems = false;
         scrollTop();
         toggleFilterColor();
+        // v3.1.1：只有「电影筛选 / 电视筛选」两个分类由本地库接管，其余分类走原站点路径
+        // 审查 M3：回滚开关（PinConfig.localLibraryEnabled()）必须对列表生效，false 时走原站点路径
+        pinCat = PinConfig.localLibraryEnabled() ? LocalCategory.detect(sortData) : LocalCategory.NONE;
+        if (pinCat != LocalCategory.NONE) {
+            isRequesting = false;
+            localWorks.clear();
+            loadLocalPage(1);
+            return;
+        }
+        isRequesting = true;
         sourceViewModel.getList(sortData, page);
+    }
+
+    // ---------------- v3.1.1 本地库分页 ----------------
+
+    private void loadLocalPage(int requestPage) {
+        if (sortData == null || mContext == null) return;
+        final int pageNo = requestPage < 1 ? 1 : requestPage;
+        // 审查 I2：翻页请求加载中直接忽略（page==1 的强制刷新/换筛选条件不受限）
+        if (pageNo != 1 && localLoading) return;
+        // 审查 M3：失败态在下次查询/重进分类时自动重试一次（幂等，非 IO）
+        LocalLibrary.retryIfFailed();
+        final int seq = ++localSeq;
+        localLoading = true;
+        if (pageNo == 1) localWorks.clear();
+        LocalFilterQuery q = LocalFilterBuilder.build(sortData, pinCat, pageNo);
+        LocalLibrary.queryAsync(q, new LocalLibrary.Callback() {
+            @Override
+            public void onPage(LocalLibrary.LocalPage lp, Throwable err) {
+                if (seq != localSeq) return;
+                localLoading = false;
+                if (!isAdded()) return;
+                // 审查 M3：查询失败不能伪装成「暂无数据」
+                if (err != null) {
+                    onLocalError(pageNo, err);
+                    return;
+                }
+                onLocalPage(pageNo, lp);
+            }
+        });
+    }
+
+    /** 本地库查询失败：Toast 友好提示、保留旧列表、可再次触发重试（下拉刷新 / 重进分类 / 再触底）。 */
+    private void onLocalError(int pageNo, Throwable err) {
+        if (gridAdapter == null) return;
+        isRequesting = false;
+        String raw = err == null || err.getMessage() == null ? "" : err.getMessage();
+        String msg = PinText.friendlyError(raw, "请稍后重试");
+        if (pageNo == 1) {
+            // 不覆盖已有列表（若之前成功过，保留旧结果）；无旧数据时走空态（空态已绑定下拉刷新）
+            if (gridAdapter.getData() == null || gridAdapter.getData().isEmpty()) {
+                hasActionItems = false;
+                isLoad = false;
+                showEmpty();
+            }
+            gridAdapter.setEnableLoadMore(false);
+            Toast.makeText(getContext(), "片库数据暂不可用（" + msg + "），下拉可重试", Toast.LENGTH_LONG).show();
+        } else {
+            // 触底翻页失败：标记失败，用户再次触底会重试（loadMoreFail 允许重新触发）
+            gridAdapter.loadMoreFail();
+            Toast.makeText(getContext(), "片库数据暂不可用（" + msg + "）", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 本地库卡片点击/长按：优先用缓存行（含 tmdbId/titleOrig 等）；缓存未命中时用最小字段兜底打开。 */
+    private void openLocalVideo(Movie.Video video) {
+        if (video == null) return;
+        LocalWork lw = localWorks.get(video.id);
+        if (lw == null) {
+            lw = new LocalWork();
+            try {
+                lw.id = Long.parseLong(video.id);
+            } catch (Throwable ignored) {
+                lw.id = 0;
+            }
+            lw.title = video.name == null ? "" : video.name;
+            lw.poster = video.pic == null ? "" : video.pic;
+            lw.year = video.year;
+            lw.channel = LocalWork.channelOfLiteral(video.tag);
+        }
+        WorkEntry.openFromPin(mContext, lw.toPinWork(), WorkEntry.FROM_HOME_LIST);
+    }
+
+    private void onLocalPage(int pageNo, LocalLibrary.LocalPage lp) {
+        if (gridAdapter == null) return;
+        if (lp == null || lp.items == null || lp.items.isEmpty()) {
+            if (pageNo == 1) {
+                hasActionItems = false;
+                gridAdapter.setNewData(new ArrayList<Movie.Video>());
+                showEmpty();
+            } else if (pageNo > 2) {
+                Toast.makeText(getContext(), "没有更多了", Toast.LENGTH_SHORT).show();
+            }
+            gridAdapter.loadMoreEnd();
+            gridAdapter.setEnableLoadMore(false);
+            return;
+        }
+        ArrayList<Movie.Video> videos = new ArrayList<>();
+        for (LocalWork w : lp.items) {
+            if (w == null) continue;
+            videos.add(w.toVideo());
+            localWorks.put(String.valueOf(w.id), w);
+        }
+        if (pageNo == 1) {
+            showSuccess();
+            isLoad = true;
+            hasActionItems = hasActionVideo(videos);
+            gridAdapter.setNewData(videos);
+        } else {
+            hasActionItems = hasActionItems || hasActionVideo(videos);
+            gridAdapter.addData(videos);
+        }
+        page = pageNo + 1;
+        maxPage = (lp.total + LocalFilterQuery.PAGE_LIMIT - 1) / LocalFilterQuery.PAGE_LIMIT;
+        if (maxPage < 1) maxPage = 1;
+        boolean hasMore = pageNo * LocalFilterQuery.PAGE_LIMIT < lp.total;
+        if (!hasMore) {
+            gridAdapter.loadMoreEnd();
+            gridAdapter.setEnableLoadMore(false);
+            if (pageNo > 1) Toast.makeText(getContext(), "没有更多了", Toast.LENGTH_SHORT).show();
+        } else {
+            gridAdapter.loadMoreComplete();
+            gridAdapter.setEnableLoadMore(true);
+        }
     }
 
     private boolean hasActionVideo(List<Movie.Video> videos) {
@@ -500,91 +643,52 @@ public class GridFragment extends BaseLazyFragment {
 
     public void setFilterDialogData() {
         Context context = getContext();
-        if (context == null || gridFilterDialog == null) return;
-        LayoutInflater inflater = LayoutInflater.from(context);
-        if (sortData.filters != null) {
-            for (MovieSort.SortFilter filter : sortData.filters) {
-                View line = inflater.inflate(R.layout.item_grid_filter, gridFilterDialog.filterRoot, false);
-                TextView filterNameTv = line.findViewById(R.id.filterName);
-                final String key = filter.key;
-                final boolean genre = FilterEngine.isGenreFilter(key, filter.name);
-                filterNameTv.setText(genre ? filter.name + "（可多选）" : filter.name);
-                TvRecyclerView gridView = line.findViewById(R.id.mFilterKv);
-                gridView.setHasFixedSize(true);
-                gridView.setLayoutManager(new V7LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false));
-                final GridFilterKVAdapter adapter = new GridFilterKVAdapter();
-                gridView.setAdapter(adapter);
-                final ArrayList<String> values = new ArrayList<>(filter.values.keySet());
-                final ArrayList<String> keys = new ArrayList<>(filter.values.values());
-                if (genre) {
-                    final ArrayList<String> selected = new ArrayList<>();
-                    if (sortData.filterMultiSelect != null && sortData.filterMultiSelect.get(key) != null) {
-                        selected.addAll(sortData.filterMultiSelect.get(key));
-                    } else if (sortData.filterSelect != null && sortData.filterSelect.get(key) != null
-                            && !sortData.filterSelect.get(key).isEmpty()) {
-                        selected.add(sortData.filterSelect.get(key));
-                    }
-                    adapter.setSelected(selected);
-                    adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
-                        @Override
-                        public void onItemClick(BaseQuickAdapter a, View view, int position) {
-                            if (position < 0 || position >= keys.size()) return;
-                            String value = keys.get(position);
-                            if (TextUtils.isEmpty(value)) {
-                                // 「全部」= 清空类型多选
-                                selected.clear();
-                            } else if (selected.contains(value)) {
-                                selected.remove(value);
-                            } else {
-                                selected.add(value);
-                            }
-                            if (selected.isEmpty()) {
-                                if (sortData.filterMultiSelect != null) sortData.filterMultiSelect.remove(key);
-                                if (sortData.filterSelect != null) sortData.filterSelect.remove(key);
-                            } else {
-                                if (sortData.filterMultiSelect == null) sortData.filterMultiSelect = new HashMap<>();
-                                sortData.filterMultiSelect.put(key, new ArrayList<>(selected));
-                                if (sortData.filterSelect == null) sortData.filterSelect = new HashMap<>();
-                                sortData.filterSelect.put(key, selected.get(0));
-                            }
-                            adapter.setSelected(selected);
-                            forceRefresh();
-                        }
-                    });
-                } else {
-                    String current = sortData.filterSelect == null ? null : sortData.filterSelect.get(key);
-                    adapter.setSelectedValue(current);
-                    adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
-                        @Override
-                        public void onItemClick(BaseQuickAdapter a, View view, int position) {
-                            if (position < 0 || position >= keys.size()) return;
-                            String value = keys.get(position);
-                            String cur = sortData.filterSelect == null ? null : sortData.filterSelect.get(key);
-                            if (cur != null && cur.equals(value)) {
-                                sortData.filterSelect.remove(key);
-                                adapter.setSelectedValue(null);
-                            } else {
-                                if (sortData.filterSelect == null) sortData.filterSelect = new HashMap<>();
-                                sortData.filterSelect.put(key, value);
-                                if (sortData.filterMultiSelect != null) sortData.filterMultiSelect.remove(key);
-                                adapter.setSelectedValue(value);
-                            }
-                            forceRefresh();
-                        }
-                    });
-                }
-                adapter.setNewData(values);
-                gridFilterDialog.filterRoot.addView(line);
+        if (context == null || gridFilterDialog == null || sortData == null) return;
+        // 原应用交互：关掉筛选面板（点外部/返回）才按新条件从第 1 页重查
+        gridFilterDialog.setOnDismiss(new GridFilterDialog.Callback() {
+            @Override
+            public void change() {
+                forceRefresh();
             }
+        });
+        if (pinCat == LocalCategory.NONE && PinConfig.localLibraryEnabled()) {
+            pinCat = LocalCategory.detect(sortData);
         }
-        // v3.1.0：旧「评分(下限)」筛选行已停用（筛选统一走片库 /v1/filter/query），并强制不使用旧评分下限
-        sortData.minRating = 0;
+        if (pinCat != LocalCategory.NONE) {
+            // v3.1.1：两个接管分类使用本地库筛选条（TMDB 题材多选 AND / 评分多选并集）
+            LocalFilterPanel.populate(context, gridFilterDialog.filterRoot, sortData, pinCat, new Runnable() {
+                @Override
+                public void run() {
+                    if (gridFilterDialog != null) gridFilterDialog.setChanged();
+                }
+            });
+            return;
+        }
+        // 其它分类：TVBox 原版单选筛选（GridFilterDialog.setData）
+        if (sortData.filters != null && sortData.filters.size() > 0) {
+            gridFilterDialog.setData(sortData);
+        }
     }
 
     public void forceRefresh() {
         if (mGridView == null || gridAdapter == null || sourceViewModel == null) return;
+        if (pinCat != LocalCategory.NONE) {
+            // 本地查询无网络成本，旧请求由 localSeq 代际号丢弃
+            page = 1;
+            LocalLibrary.retryIfFailed();
+            initData();
+            return;
+        }
         if (isRequesting) return;
         page = 1;
         initData();
+    }
+
+    @Override
+    public void onDestroyView() {
+        // 审查 G7：页面销毁时释放本地行缓存，避免 Fragment 存活期间无界增长
+        localWorks.clear();
+        localLoading = false;
+        super.onDestroyView();
     }
 }

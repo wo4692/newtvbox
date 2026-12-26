@@ -49,50 +49,6 @@
     </LinearLayout>
 
     <LinearLayout
-        android:id="@+id/llPinEntries"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginLeft="@dimen/vs_50"
-        android:layout_marginTop="@dimen/vs_5"
-        android:focusable="false"
-        android:focusableInTouchMode="false"
-        android:orientation="horizontal"
-        app:layout_constraintLeft_toLeftOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/topLayout">
-
-        <TextView
-            android:id="@+id/tvPinFilter"
-            android:layout_width="wrap_content"
-            android:layout_height="@dimen/vs_50"
-            android:background="@drawable/bg_pin_entry"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:gravity="center"
-            android:minWidth="@dimen/vs_160"
-            android:paddingLeft="@dimen/vs_20"
-            android:paddingRight="@dimen/vs_20"
-            android:text="片库筛选"
-            android:textColor="@color/color_FFFFFF"
-            android:textSize="@dimen/ts_22" />
-
-        <TextView
-            android:id="@+id/tvPinSearch"
-            android:layout_width="wrap_content"
-            android:layout_height="@dimen/vs_50"
-            android:layout_marginLeft="@dimen/vs_15"
-            android:background="@drawable/bg_pin_entry"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:gravity="center"
-            android:minWidth="@dimen/vs_120"
-            android:paddingLeft="@dimen/vs_20"
-            android:paddingRight="@dimen/vs_20"
-            android:text="搜索"
-            android:textColor="@color/color_FFFFFF"
-            android:textSize="@dimen/ts_22" />
-    </LinearLayout>
-
-    <LinearLayout
         android:id="@+id/contentLayout"
         android:layout_width="@dimen/vs_0"
         android:layout_height="@dimen/vs_0"
@@ -102,7 +58,7 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintLeft_toLeftOf="parent"
         app:layout_constraintRight_toRightOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/llPinEntries">
+        app:layout_constraintTop_toBottomOf="@+id/topLayout">
 
         <com.owen.tvrecyclerview.widget.TvRecyclerView
             android:id="@+id/mGridView"

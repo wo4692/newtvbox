@@ -149,8 +149,11 @@ public final class TmdbClient {
             for (int i = 0; i < genres.length(); i++) {
                 JSONObject g = genres.optJSONObject(i);
                 if (g == null) continue;
-                String name = PinText.safe(g.optString("name", ""));
-                if (!name.isEmpty()) m.genres.add(name);
+                int gid = g.optInt("id", 0);
+                String rawName = PinText.safe(g.optString("name", ""));
+                // v3.1.1：zh-CN 对 10765/10768/10762 等会返回英文，统一经 TmdbGenreZh 用 id 兜底成中文名
+                String name = com.github.tvbox.osc.pin.local.TmdbGenreZh.byId(gid, rawName);
+                if (!name.isEmpty() && !m.genres.contains(name)) m.genres.add(name);
             }
         }
         // 英文名（translations.en）

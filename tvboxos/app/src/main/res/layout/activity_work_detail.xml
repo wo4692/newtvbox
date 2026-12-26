@@ -34,14 +34,20 @@
                 android:orientation="vertical"
                 android:paddingBottom="@dimen/vs_30">
 
-                <ImageView
-                    android:id="@+id/ivBackdrop"
+                <com.github.tvbox.osc.pin.ui.widget.AspectRatioFrameLayout
+                    android:id="@+id/backdropBox"
                     android:layout_width="match_parent"
-                    android:layout_height="@dimen/vs_280"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="@dimen/vs_20"
-                    android:background="@color/color_32364E"
-                    android:contentDescription="@null"
-                    android:scaleType="centerCrop" />
+                    android:background="@color/color_32364E">
+
+                    <ImageView
+                        android:id="@+id/ivBackdrop"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="@null"
+                        android:scaleType="centerCrop" />
+                </com.github.tvbox.osc.pin.ui.widget.AspectRatioFrameLayout>
 
                 <TextView
                     android:id="@+id/tvTitle"

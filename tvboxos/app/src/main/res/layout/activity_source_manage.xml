@@ -19,7 +19,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="@dimen/vs_8"
-        android:text="不常用频道不会参与搜索与筛选；在「显示中频道」中可选频道进行上移/下移/移出/设为精选，在「不常用频道」中可恢复显示。"
+        android:text="不常用频道不会参与搜索与筛选；在「显示频道」中可选频道进行上移/下移/移出/设为精选，在「不常用频道」中可恢复显示。"
         android:textColor="@color/color_BBFFFFFF"
         android:textSize="@dimen/ts_20" />
 
@@ -40,7 +40,7 @@
             android:paddingTop="@dimen/vs_12"
             android:paddingRight="@dimen/vs_20"
             android:paddingBottom="@dimen/vs_12"
-            android:text="显示中频道"
+            android:text="显示频道"
             android:textColor="@color/color_02F8E1"
             android:textSize="@dimen/ts_24" />
 

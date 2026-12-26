@@ -26,7 +26,9 @@ import com.github.tvbox.osc.pin.ui.WorkDetailActivity;
 public final class WorkEntry {
 
     public static final String WD_PIN_ID = "wd_pin_id";
+    public static final String WD_TMDB_ID = "wd_tmdb_id";
     public static final String WD_TITLE = "wd_title";
+    public static final String WD_TITLE_ORIG = "wd_title_orig";
     public static final String WD_YEAR = "wd_year";
     public static final String WD_POSTER = "wd_poster";
     public static final String WD_WORK_TYPE = "wd_work_type";
@@ -117,12 +119,14 @@ public final class WorkEntry {
         start(c, b);
     }
 
-    /** 片库搜索结果 / 片库筛选结果 / 片库详情跳转：只有片库 id 与基础字段。 */
+    /** 片库（本地库）结果跳转：带 pinId/tmdbId/title/titleOrig/year/poster/workType。 */
     public static void openFromPin(Context c, PinWork w, String from) {
         if (c == null || w == null) return;
         Bundle b = new Bundle();
         b.putLong(WD_PIN_ID, w.id);
+        b.putLong(WD_TMDB_ID, w.tmdbId);
         b.putString(WD_TITLE, safe(w.title));
+        b.putString(WD_TITLE_ORIG, safe(w.titleOrig));
         b.putInt(WD_YEAR, w.year);
         b.putString(WD_POSTER, safe(w.poster));
         b.putString(WD_WORK_TYPE, safe(w.workType));

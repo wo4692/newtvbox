@@ -39,15 +39,17 @@ public final class WorkMeta implements Serializable {
     public List<String> genres = new ArrayList<>();
     public List<String> directors = new ArrayList<>();
     public List<String> cast = new ArrayList<>();
-    /** 原接口下发的地区 / 语言（只用于左栏信息行，不占题材位，审查 I5/Q10）。 */
+    /** 原接口下发的地区 / 语言（字段保留但 v3.1.1 起不再用于左栏信息行）。 */
     public String area = "";
     public String language = "";
+    /** v3.1.1：本地库元数据已用 TMDB 二次覆盖（题材/海报/简介/导演/主演），来源标注「片库·TMDB」。 */
+    public boolean tmdbRefined = false;
 
     public String originNote() {
         switch (origin) {
             case ORIGIN_PIN_LIB:
             case ORIGIN_PIN_SEARCH:
-                return "元数据来源 片库";
+                return tmdbRefined ? "元数据来源 片库·TMDB" : "元数据来源 片库";
             case ORIGIN_TMDB:
                 return "元数据来源 TMDB";
             default:
@@ -69,17 +71,10 @@ public final class WorkMeta implements Serializable {
         return year > 0 ? year : 0;
     }
 
-    /** 详情页年份 · 地区/语言 · 题材 · 评分 一行文案。 */
+    /** 详情页信息行：年份 · 题材（≤3，/ 分隔）· 评分（v3.1.1 起不再拼地区/语言）。 */
     public String metaLine() {
         StringBuilder sb = new StringBuilder();
         if (year > 0) sb.append(year);
-        String regionText = area == null ? "" : area.trim();
-        String langText = language == null ? "" : language.trim();
-        if (!langText.isEmpty()) regionText = regionText.isEmpty() ? langText : (regionText + " · " + langText);
-        if (!regionText.isEmpty()) {
-            if (sb.length() > 0) sb.append("  ·  ");
-            sb.append(regionText);
-        }
         String genreText = join(genres, 3, " / ");
         if (!TextUtils.isEmpty(genreText)) {
             if (sb.length() > 0) sb.append("  ·  ");
@@ -127,6 +122,7 @@ public final class WorkMeta implements Serializable {
         m.cast = new ArrayList<>(cast);
         m.area = area;
         m.language = language;
+        m.tmdbRefined = tmdbRefined;
         return m;
     }
 }

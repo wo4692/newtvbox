@@ -27,7 +27,6 @@ import com.github.tvbox.osc.cache.VodRecord;
 import com.github.tvbox.osc.data.AppDataManager;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.player.thirdparty.RemoteTVBox;
-import com.github.tvbox.osc.util.CategoryFilterHelper;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.FileUtils;
 import com.github.tvbox.osc.util.HawkConfig;
@@ -499,8 +498,39 @@ public class SourceViewModel extends ViewModel {
                             return;
                         }
                         syncDoubanHistory(homeSourceBean, sortData.id, page);
-                        AbsXml data = CategoryFilterHelper.fetch(sp, homeSourceBean, sortData, page);
-                        listResult.postValue(data);
+                        // v3.1.1：恢复 TVBox 原版站点分类查询（type==3 不再走 CategoryFilterHelper 的多选交集/评分补拉）
+                        final HashMap<String, String> extend = new HashMap<>();
+                        if (sortData.filterSelect != null) {
+                            for (Map.Entry<String, String> e : sortData.filterSelect.entrySet()) {
+                                if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) continue;
+                                extend.put(e.getKey(), e.getValue());
+                            }
+                        }
+                        ExecutorService executor = Executors.newSingleThreadExecutor();
+                        Future<String> future = executor.submit(new Callable<String>() {
+                            @Override
+                            public String call() throws Exception {
+                                return sp.categoryContent(sortData.id, page + "", true, extend);
+                            }
+                        });
+                        String raw = null;
+                        try {
+                            raw = future.get(homeSourceBean.getPlayTimeoutSeconds(), TimeUnit.SECONDS);
+                        } catch (Throwable ignored) {
+                            future.cancel(true);
+                        } finally {
+                            executor.shutdown();
+                        }
+                        if (TextUtils.isEmpty(raw)) {
+                            listResult.postValue(null);
+                            return;
+                        }
+                        String trimmed = raw.trim();
+                        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                            json(listResult, raw, homeSourceBean.getKey());
+                        } else {
+                            xml(listResult, raw, homeSourceBean.getKey());
+                        }
                     } catch (Throwable th) {
                         LOG.i("echo--getList-error--" + homeSourceBean.getKey() + "--" + th.getMessage());
                         th.printStackTrace();

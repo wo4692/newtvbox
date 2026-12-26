@@ -621,7 +621,7 @@ public class FastSearchActivity extends BaseActivity {
         } catch (Throwable ignored) {
         }
         showLoading();
-        com.github.tvbox.osc.pin.api.PinRepository.search(title, 20, 0,
+        final com.github.tvbox.osc.pin.api.PinRepository.SearchCallback legacyCb =
                 new com.github.tvbox.osc.pin.api.PinRepository.SearchCallback() {
                     @Override
                     public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result,
@@ -646,6 +646,19 @@ public class FastSearchActivity extends BaseActivity {
                         mGridView.setVisibility(View.VISIBLE);
                         pinSearchAdapter.setNewData(new ArrayList<>(result.works));
                         setSearchStatusText("\u7247\u5e93", "\u7ed3\u679c " + result.works.size());
+                    }
+                };
+        // v3.1.1：主路径改为内置本地库搜索；本地库不可用时才回落 PinRepository（兜底）
+        com.github.tvbox.osc.pin.local.LocalLibrary.searchAsync(title, 20, 0,
+                new com.github.tvbox.osc.pin.local.LocalLibrary.SearchCallback() {
+                    @Override
+                    public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result, Throwable error) {
+                        if (isFinishing() || seq != pinSearchSeq) return;
+                        if (error != null || result == null) {
+                            com.github.tvbox.osc.pin.api.PinRepository.search(title, 20, 0, legacyCb);
+                            return;
+                        }
+                        legacyCb.onResult(result, null);
                     }
                 });
     }

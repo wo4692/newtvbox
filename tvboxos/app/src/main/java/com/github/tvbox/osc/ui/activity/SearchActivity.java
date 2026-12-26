@@ -602,7 +602,7 @@ public class SearchActivity extends BaseActivity {
         // 审查 I6：片库模式下隐藏旧「指定搜索源」按钮（对片库结果无影响，避免误导）
         if (tvSearchCheckboxBtn != null) tvSearchCheckboxBtn.setVisibility(View.GONE);
         showLoading();
-        com.github.tvbox.osc.pin.api.PinRepository.search(title, 20, 0,
+        final com.github.tvbox.osc.pin.api.PinRepository.SearchCallback legacyCb =
                 new com.github.tvbox.osc.pin.api.PinRepository.SearchCallback() {
                     @Override
                     public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result,
@@ -624,6 +624,19 @@ public class SearchActivity extends BaseActivity {
                         showSuccess();
                         mGridView.setVisibility(View.VISIBLE);
                         pinSearchAdapter.setNewData(new ArrayList<>(result.works));
+                    }
+                };
+        // v3.1.1：主路径改为内置本地库搜索；本地库不可用时才回落 PinRepository（兜底）
+        com.github.tvbox.osc.pin.local.LocalLibrary.searchAsync(title, 20, 0,
+                new com.github.tvbox.osc.pin.local.LocalLibrary.SearchCallback() {
+                    @Override
+                    public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result, Throwable error) {
+                        if (isFinishing() || seq != pinSearchSeq) return;
+                        if (error != null || result == null) {
+                            com.github.tvbox.osc.pin.api.PinRepository.search(title, 20, 0, legacyCb);
+                            return;
+                        }
+                        legacyCb.onResult(result, null);
                     }
                 });
     }

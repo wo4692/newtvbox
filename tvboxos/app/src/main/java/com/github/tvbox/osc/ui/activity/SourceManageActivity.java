@@ -36,6 +36,10 @@ import java.util.List;
  */
 public class SourceManageActivity extends BaseActivity {
 
+    /** 操作项下标：0 设为首页 / 1 上移 / 2 下移 / 3 移出 / 4 精选 / 5 绑定（可选）。 */
+    private static final int OP_MOVE_UP = 1;
+    private static final int OP_MOVE_DOWN = 2;
+
     private TvRecyclerView mListView;
     private ManageAdapter mAdapter;
     private TextView tabVisible;
@@ -106,10 +110,11 @@ public class SourceManageActivity extends BaseActivity {
         mAdapter.setNewData(new ArrayList<>(display));
         int visibleCount = SourceManager.getVisibleSources().size();
         int hiddenCount = SourceManager.getHiddenSources().size();
-        tabVisible.setText((showHidden ? "  " : "▶ ") + "显示中频道 (" + visibleCount + ")");
+        tabVisible.setText((showHidden ? "  " : "▶ ") + "显示频道 (" + visibleCount + ")");
         tabHidden.setText((showHidden ? "▶ " : "  ") + "不常用频道 (" + hiddenCount + ")");
-        tabVisible.setTextColor(showHidden ? 0xFFFFFF : 0x02F8E1);
-        tabHidden.setTextColor(showHidden ? 0x02F8E1 : 0xFFFFFF);
+        // v3.1.1：补上 0xFF alpha（原 0x02F8E1 / 0xFFFFFF 缺 alpha 会被当全透明）
+        tabVisible.setTextColor(showHidden ? 0xFFCCCCCC : 0xFF02F8E1);
+        tabHidden.setTextColor(showHidden ? 0xFF02F8E1 : 0xFFCCCCCC);
         tvSummary.setText("当前首页：" + ApiConfig.get().getHomeSourceBean().getName());
     }
 
@@ -135,14 +140,16 @@ public class SourceManageActivity extends BaseActivity {
         actions.add(new Runnable() {
             @Override
             public void run() {
-                SourceManager.moveUp(bean.getKey());
+                boolean moved = SourceManager.moveBy(bean.getKey(), -1);
+                Toast.makeText(SourceManageActivity.this, moved ? "已上移" : "已到顶部", Toast.LENGTH_SHORT).show();
             }
         });
         ops.add("下移");
         actions.add(new Runnable() {
             @Override
             public void run() {
-                SourceManager.moveDown(bean.getKey());
+                boolean moved = SourceManager.moveBy(bean.getKey(), 1);
+                Toast.makeText(SourceManageActivity.this, moved ? "已下移" : "已到底部", Toast.LENGTH_SHORT).show();
             }
         });
         ops.add("移出到「不常用频道」");
@@ -186,11 +193,12 @@ public class SourceManageActivity extends BaseActivity {
         dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<String>() {
             @Override
             public void click(String value, int pos) {
-                dialog.dismiss();
-                if (pos >= 0 && pos < actions.size()) {
-                    actions.get(pos).run();
-                    refresh();
-                }
+                if (pos < 0 || pos >= actions.size()) return;
+                // v3.1.1：上移/下移弹窗不关闭、焦点留在该项、列表实时刷新，可连续按
+                boolean keepOpen = (pos == OP_MOVE_UP || pos == OP_MOVE_DOWN);
+                if (!keepOpen) dialog.dismiss();
+                actions.get(pos).run();
+                refresh();
             }
 
             @Override

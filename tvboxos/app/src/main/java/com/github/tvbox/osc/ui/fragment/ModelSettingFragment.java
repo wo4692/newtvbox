@@ -124,6 +124,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
         super.onResume();
         if (tvSourceManage != null) tvSourceManage.setText(SourceManager.summary());
         if (tvHomeApi != null) tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
+        // v3.1.1 审查 I7：回到设置页时刷新「片库数据」（首次启动可能还在解压/打开）
+        pinLibRetry = 0;
+        if (tvPinLib != null) refreshPinAndTmdbText();
     }
 
     @Override
@@ -839,13 +842,37 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvTmdbBase;
     private TextView tvTmdbToken;
     private TextView tvTmdbEnabled;
+    private TextView tvPinLib;
+    /** v3.1.1 审查 I7：「片库数据」加载中轮询计数与任务（最多 20 次 × 500ms）。 */
+    private int pinLibRetry = 0;
+    private final Runnable pinLibRetryTask = new Runnable() {
+        @Override
+        public void run() {
+            if (tvPinLib != null && isAdded()) refreshPinAndTmdbText();
+        }
+    };
 
     private void initPinAndTmdbSettings() {
         tvPinBase = findViewById(R.id.tvPinBase);
         tvTmdbBase = findViewById(R.id.tvTmdbBase);
         tvTmdbToken = findViewById(R.id.tvTmdbToken);
         tvTmdbEnabled = findViewById(R.id.tvTmdbEnabled);
+        tvPinLib = findViewById(R.id.tvPinLib);
         refreshPinAndTmdbText();
+
+        // v3.1.1：只读「片库数据」信息行（内置库版本 / 条数 / 生成时间）
+        View llPinLib = findViewById(R.id.llPinLib);
+        if (llPinLib != null) {
+            llPinLib.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    FastClickCheckUtil.check(v);
+                    String info = com.github.tvbox.osc.pin.local.LocalLibrary.libInfo();
+                    Toast.makeText(mContext, info + "\n当前版本片库随安装包内置（只读），后续版本支持在线更新",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        }
 
         View llPinBase = findViewById(R.id.llPinBase);
         if (llPinBase != null) {
@@ -857,7 +884,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                             new com.github.tvbox.osc.pin.ui.dialog.PinTextDialog(mContext,
                                     "片库地址",
                                     "默认 " + com.github.tvbox.osc.pin.PinConfig.DEF_PIN_BASE
-                                            + "；仅用于片库搜索/筛选/元数据，与 TVBox 播放源接口无关",
+                                            + "；仅用于本地库不可用时的搜索兜底与后续在线更新，与 TVBox 播放源接口无关",
                                     com.github.tvbox.osc.pin.PinConfig.pinBase(), false);
                     dialog.setOnSave(new com.github.tvbox.osc.pin.ui.dialog.PinTextDialog.OnSave() {
                         @Override
@@ -988,6 +1015,18 @@ public class ModelSettingFragment extends BaseLazyFragment {
     }
 
     private void refreshPinAndTmdbText() {
+        // v3.1.1 审查 I7：「片库数据」行不要永久停在「内置库加载中…」——还在加载就轻量轮询（500ms × 20 次）
+        if (tvPinLib != null) {
+            String info = com.github.tvbox.osc.pin.local.LocalLibrary.libInfo();
+            tvPinLib.setText(info);
+            tvPinLib.removeCallbacks(pinLibRetryTask);
+            if (info != null && info.endsWith("加载中…") && pinLibRetry < 20) {
+                pinLibRetry++;
+                tvPinLib.postDelayed(pinLibRetryTask, 500);
+            } else {
+                pinLibRetry = 0;
+            }
+        }
         if (tvPinBase != null) tvPinBase.setText(com.github.tvbox.osc.pin.PinConfig.pinBase());
         if (tvTmdbBase != null) tvTmdbBase.setText(com.github.tvbox.osc.pin.PinConfig.tmdbBase());
         if (tvTmdbToken != null) tvTmdbToken.setText(maskToken(com.github.tvbox.osc.pin.PinConfig.tmdbToken()));

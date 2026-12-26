@@ -27,7 +27,7 @@ public final class PinConfig {
 
     /** 必须显式带浏览器型 UA：Cloudflare bot fight mode 会 403 拦截裸 okhttp / Python-urllib。 */
     public static final String UA = "Mozilla/5.0 (Linux; Android 9; TV) AppleWebKit/537.36 "
-            + "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 tvbox-osc/3.1.0";
+            + "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 tvbox-osc/3.1.1";
 
     public static final String DEF_PIN_BASE = "https://api.truegrid.cc.cd";
     /** 实测 api.themoviedb.org 在部分网络不可达，默认用 api.tmdb.org。 */
@@ -62,6 +62,13 @@ public final class PinConfig {
     public static final int PAGE_LIMIT = 20;
 
     public static final ExecutorService IO = Executors.newFixedThreadPool(3);
+
+    /**
+     * v3.1.1 本地片库专用单线程：解压 assets → 只读打开 SQLite → 查询。
+     * 与 {@link #IO} 分离，避免本地库解压占满网络线程，同时保证解压/打开串行不并发。
+     */
+    public static final ExecutorService LIB_IO = Executors.newSingleThreadExecutor();
+
     public static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     // ---------------- 配置读取 ----------------
@@ -134,6 +141,15 @@ public final class PinConfig {
             return Hawk.get(HawkConfig.PIN_LEGACY_SEARCH, false);
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    /** v3.1.1 回滚开关：false 时禁用内置本地片库（列表/搜索退回原站点路径与片库接口兜底）。 */
+    public static boolean localLibraryEnabled() {
+        try {
+            return Hawk.get(HawkConfig.PIN_LOCAL_LIB, true);
+        } catch (Throwable ignored) {
+            return true;
         }
     }
 

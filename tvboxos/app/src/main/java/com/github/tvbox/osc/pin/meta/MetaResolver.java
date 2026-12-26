@@ -3,28 +3,27 @@ package com.github.tvbox.osc.pin.meta;
 import android.text.TextUtils;
 
 import com.github.tvbox.osc.pin.PinConfig;
-import com.github.tvbox.osc.pin.PinText;
-import com.github.tvbox.osc.pin.api.PinApiService;
 import com.github.tvbox.osc.pin.api.PinException;
-import com.github.tvbox.osc.pin.model.PinSearchResult;
-import com.github.tvbox.osc.pin.model.PinWork;
-import com.github.tvbox.osc.pin.model.PinWorkDetail;
+import com.github.tvbox.osc.pin.local.LocalLibrary;
+import com.github.tvbox.osc.pin.local.LocalWork;
+import com.github.tvbox.osc.pin.local.TmdbGenreZh;
 import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbMeta;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 元数据自动判定状态机（无手动按钮）：
+ * v3.1.1 元数据解析（两段式，无手动按钮）：
  * <pre>
- * ① seed 立即渲染（不阻塞，首帧不空白）
- * ② pinId &gt; 0  → GET /v1/movies/{id}            → ORIGIN_PIN_LIB
- * ③ 无 pinId 但片名非空 → /v1/search?scope=all 归一化+年份匹配 → 再取详情 → ORIGIN_PIN_SEARCH
- * ④ 仍无 → TMDB（movie / tv）                    → ORIGIN_TMDB
- * ⑤ 仍无 / 失败 / 超时(8s) → seed 原接口字段     → ORIGIN_LOCAL
+ * ① 本地库命中（pinId，或片名+年份）→ 立即回调（题材/评分/标题/海报，不等网络）
+ * ② 命中后若 TMDB 可用 → 按 tmdbId 或 标题+年份 查 TMDB，用官方 genres（中文）整体覆盖，
+ *    并覆盖 backdrop/overview/导演/主演/英文名 → 第二次回调（{@code originNote()="元数据来源 片库·TMDB"}）
+ * ③ 库外影片（本地未命中）→ TMDB 实时取 → 再退 seed 原接口字段
  * </pre>
- * 整链串行于 {@link PinConfig#IO} 工作线程，回调恒发一次（主线程）。
+ * 回调在主线程，可被调用 1~2 次（单调变好）；首次回调受 8s 预算约束，第二次不再受超时约束。
+ * 运行时不再调用片库后端 {@code /v1/movies/{id}} / {@code /v1/search}（片库地址仅保留兜底配置）。
  */
 public final class MetaResolver {
 
@@ -38,30 +37,31 @@ public final class MetaResolver {
     }
 
     public static String norm(String s) {
-        return PinText.norm(s);
+        return com.github.tvbox.osc.pin.PinText.norm(s);
     }
 
     public static void resolve(final WorkMeta seed, final Callback cb) {
-        final WorkMeta local = seed == null ? new WorkMeta() : seed.copy();
-        local.origin = WorkMeta.ORIGIN_LOCAL;
+        final WorkMeta base = seed == null ? new WorkMeta() : seed.copy();
+        final WorkMeta fallback = base.copy();
+        fallback.origin = WorkMeta.ORIGIN_LOCAL;
         final AtomicBoolean delivered = new AtomicBoolean(false);
         final Runnable timeout = new Runnable() {
             @Override
             public void run() {
-                deliverOnce(local, cb, delivered);
+                deliverOnce(fallback, cb, delivered);
             }
         };
         PinConfig.MAIN.postDelayed(timeout, BUDGET_MS);
         PinConfig.IO.execute(new Runnable() {
             @Override
             public void run() {
-                WorkMeta meta = null;
                 try {
-                    meta = resolveBlocking(seed == null ? new WorkMeta() : seed);
-                } catch (Throwable ignored) {
+                    resolveBlocking(base, cb, delivered);
+                } catch (Throwable th) {
+                    deliverOnce(fallback, cb, delivered);
+                } finally {
+                    PinConfig.MAIN.removeCallbacks(timeout);
                 }
-                PinConfig.MAIN.removeCallbacks(timeout);
-                deliverOnce(meta != null ? meta : local, cb, delivered);
             }
         });
     }
@@ -76,164 +76,114 @@ public final class MetaResolver {
         });
     }
 
+    private static void deliverAgain(final WorkMeta meta, final Callback cb) {
+        PinConfig.MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                if (cb != null) cb.onMeta(meta);
+            }
+        });
+    }
+
     // ---------------- 状态机 ----------------
 
-    private static WorkMeta resolveBlocking(WorkMeta seed) {
-        // ② 片库详情
-        if (seed.pinId != 0) {
-            try {
-                PinWorkDetail detail = PinApiService.detail(seed.pinId);
-                if (detail != null) return fromPinDetail(detail, seed, WorkMeta.ORIGIN_PIN_LIB);
-            } catch (PinException ignored) {
-            }
-        }
-        // ③ 片库搜索命中
-        String query = !TextUtils.isEmpty(seed.title) ? seed.title : seed.titleOrig;
-        PinWork hit = null;
-        if (!TextUtils.isEmpty(query)) {
-            try {
-                PinSearchResult result = PinApiService.search(query, 10, 0);
-                hit = pickBest(result, seed);
-            } catch (PinException ignored) {
-            }
-        }
-        if (hit != null) {
-            try {
-                PinWorkDetail detail = PinApiService.detail(hit.id);
-                if (detail != null) return fromPinDetail(detail, seed, WorkMeta.ORIGIN_PIN_SEARCH);
-            } catch (PinException ignored) {
-            }
-            return fromPinWork(hit, seed, WorkMeta.ORIGIN_PIN_SEARCH);
-        }
-        // ④ TMDB 兜底（审查 S5：已知类型只查对应端点；未知类型先 movie 后 tv）
-        if (TmdbClient.available()) {
-            String q = !TextUtils.isEmpty(seed.titleOrig) ? seed.titleOrig : seed.title;
-            boolean knownType = seed.hasWorkType();
-            boolean[] tvOrder;
-            if (knownType) {
-                tvOrder = new boolean[]{!seed.isMovie()};
-            } else {
-                tvOrder = new boolean[]{false, true};
-            }
-            for (boolean tv : tvOrder) {
-                try {
-                    TmdbMeta tmdb;
-                    if (seed.tmdbId > 0) {
-                        tmdb = TmdbClient.fetchById(seed.tmdbId, tv);
-                    } else {
-                        tmdb = TmdbClient.searchAndFetch(q, seed.year, tv);
-                    }
-                    if (tmdb != null) return fromTmdb(tmdb, seed);
-                } catch (PinException ignored) {
-                } catch (Throwable ignored) {
+    private static void resolveBlocking(final WorkMeta seed, final Callback cb, final AtomicBoolean delivered) {
+        // ① 本地库命中
+        LocalWork lw = null;
+        try {
+            if (seed.pinId != 0) lw = LocalLibrary.byId(seed.pinId);
+            if (lw == null && (!TextUtils.isEmpty(seed.title) || !TextUtils.isEmpty(seed.titleOrig))) {
+                lw = LocalLibrary.findByTitle(seed.title, seed.titleOrig, seed.year);
+                // v3.1.1 审查 I1：按片名命中时若 seed 已有明确类型且与本地行冲突（同名片误配，如「小丑」），
+                // 视为未命中 —— 以 seed/TMDB 类型为准，宁可不命中也不要张冠李戴。
+                if (lw != null && !TextUtils.isEmpty(seed.workType)
+                        && !seed.workType.equals(lw.channelLiteral())) {
+                    lw = null;
                 }
             }
+        } catch (Throwable ignored) {
         }
-        // ⑤ 原接口
+
+        if (lw != null) {
+            WorkMeta meta = fromLocal(lw, seed);
+            deliverOnce(meta, cb, delivered);
+            // ② TMDB 二次覆盖（失败静默忽略，保留本地 meta）
+            if (TmdbClient.available()) {
+                TmdbMeta t = fetchTmdb(meta);
+                if (t != null) {
+                    WorkMeta refined = meta.copy();
+                    refined.origin = WorkMeta.ORIGIN_PIN_LIB;
+                    mergeTmdb(refined, t, false);
+                    deliverAgain(refined, cb);
+                }
+            }
+            return;
+        }
+
+        // ③ 库外影片：TMDB 实时元数据
+        if (TmdbClient.available()) {
+            TmdbMeta t = fetchTmdb(seed);
+            if (t != null) {
+                deliverOnce(fromTmdb(t, seed), cb, delivered);
+                return;
+            }
+        }
+        // ④ 原接口字段
         WorkMeta local = seed.copy();
         local.origin = WorkMeta.ORIGIN_LOCAL;
-        return local;
+        deliverOnce(local, cb, delivered);
     }
 
-    /**
-     * 片库搜索结果里选出与 seed 同一部片（审查 S4）。
-     * <p>硬门槛：归一化片名必须命中（完全相等或互含），标题不匹配的候选<b>直接跳过</b>，
-     * 禁止仅凭「年份相同」选中无关条目；无可用片名时返回 null（交给 TMDB 兜底）。
-     * 同分时优先「类型一致」再优先「年份差更小」。</p>
-     */
-    private static PinWork pickBest(PinSearchResult result, WorkMeta seed) {
-        if (result == null || result.works == null || result.works.isEmpty()) return null;
-        String target = PinText.norm(seed.title);
-        if (target.isEmpty()) target = PinText.norm(seed.titleOrig);
-        if (target.isEmpty()) return null;
-        PinWork best = null;
-        int bestScore = Integer.MIN_VALUE;
-        int bestYearDiff = Integer.MAX_VALUE;
-        boolean bestTypeHit = false;
-        for (PinWork w : result.works) {
-            if (w == null) continue;
-            String n1 = PinText.norm(w.title);
-            String n2 = PinText.norm(w.titleOrig);
-            boolean exact = target.equals(n1) || (!n2.isEmpty() && target.equals(n2));
-            boolean partial = !exact && (
-                    (!n1.isEmpty() && (n1.contains(target) || target.contains(n1)))
-                            || (!n2.isEmpty() && (n2.contains(target) || target.contains(n2))));
-            if (!exact && !partial) continue; // 标题不匹配：不参与候选
-            int score = exact ? 6 : 2;
-            boolean typeHit = !TextUtils.isEmpty(seed.workType) && seed.workType.equals(w.workType);
-            if (typeHit) score += 1;
-            int yearDiff = Integer.MAX_VALUE;
-            if (seed.year > 0 && w.year > 0) {
-                yearDiff = Math.abs(w.year - seed.year);
-                if (yearDiff == 0) score += 4;
-                else if (yearDiff <= 1) score += 1;
-            }
-            boolean better;
-            if (score > bestScore) {
-                better = true;
-            } else if (score == bestScore) {
-                if (typeHit != bestTypeHit) better = typeHit;
-                else better = yearDiff < bestYearDiff;
-            } else {
-                better = false;
-            }
-            if (better) {
-                bestScore = score;
-                bestYearDiff = yearDiff;
-                bestTypeHit = typeHit;
-                best = w;
+    /** 按类型顺序尝试 TMDB：已知类型只查对应端点；未知类型先 movie 后 tv。 */
+    private static TmdbMeta fetchTmdb(WorkMeta m) {
+        if (m == null) return null;
+        boolean[] tvOrder;
+        if (m.hasWorkType()) {
+            tvOrder = new boolean[]{!m.isMovie()};
+        } else {
+            tvOrder = new boolean[]{false, true};
+        }
+        for (boolean tv : tvOrder) {
+            try {
+                TmdbMeta t;
+                if (m.tmdbId > 0) {
+                    t = TmdbClient.fetchById(m.tmdbId, tv);
+                } else {
+                    String q = !TextUtils.isEmpty(m.titleOrig) ? m.titleOrig : m.title;
+                    if (TextUtils.isEmpty(q)) q = m.title;
+                    if (TextUtils.isEmpty(q)) continue;
+                    t = TmdbClient.searchAndFetch(q, m.year, tv);
+                }
+                if (t != null) return t;
+            } catch (PinException ignored) {
+            } catch (Throwable ignored) {
             }
         }
-        return best;
+        return null;
     }
 
-    private static WorkMeta fromPinDetail(PinWorkDetail d, WorkMeta seed, int origin) {
+    private static WorkMeta fromLocal(LocalWork w, WorkMeta seed) {
         WorkMeta m = seed.copy();
-        m.origin = origin;
-        m.pinId = d.id;
-        if (!TextUtils.isEmpty(d.title)) m.title = d.title;
-        if (!TextUtils.isEmpty(d.titleOrig)) m.titleOrig = d.titleOrig;
-        if (!TextUtils.isEmpty(d.overview)) m.overview = d.overview;
-        if (d.year > 0) m.year = d.year;
-        if (d.runtime > 0) m.runtime = d.runtime;
-        if (d.tmdbId > 0) m.tmdbId = d.tmdbId;
-        if (!d.workType.isEmpty()) m.workType = d.workType;
-        if (!TextUtils.isEmpty(d.backdrop)) m.backdrop = d.backdrop;
-        if (!TextUtils.isEmpty(d.posterHd)) m.posterHd = d.posterHd;
-        if (!TextUtils.isEmpty(d.poster)) {
-            m.poster = d.poster;
-            if (TextUtils.isEmpty(m.posterHd)) m.posterHd = d.poster;
-        }
-        if (d.score > 0) {
-            m.score = d.score;
-            m.scoreLabel = d.scoreLabel;
-            m.scoreSource = TextUtils.isEmpty(d.scoreSrc) ? d.scoreSource : d.scoreSrc;
-        }
-        if (d.genres != null && !d.genres.isEmpty()) m.genres = new ArrayList<>(d.genres);
-        if (d.directors != null && !d.directors.isEmpty()) m.directors = new ArrayList<>(d.directors);
-        if (d.cast != null && !d.cast.isEmpty()) m.cast = new ArrayList<>(d.cast);
-        return m;
-    }
-
-    private static WorkMeta fromPinWork(PinWork w, WorkMeta seed, int origin) {
-        WorkMeta m = seed.copy();
-        m.origin = origin;
+        m.origin = WorkMeta.ORIGIN_PIN_LIB;
         m.pinId = w.id;
+        if (w.tmdbId > 0) m.tmdbId = w.tmdbId;
         if (!TextUtils.isEmpty(w.title)) m.title = w.title;
         if (!TextUtils.isEmpty(w.titleOrig)) m.titleOrig = w.titleOrig;
-        if (!TextUtils.isEmpty(w.overview)) m.overview = w.overview;
         if (w.year > 0) m.year = w.year;
-        if (w.runtime > 0) m.runtime = w.runtime;
-        if (!TextUtils.isEmpty(w.workType)) m.workType = w.workType;
         if (!TextUtils.isEmpty(w.poster)) {
             m.poster = w.poster;
-            if (TextUtils.isEmpty(m.posterHd)) m.posterHd = w.poster;
+            m.posterHd = w.poster;
         }
+        // v3.1.1 审查 I1：seed 已有明确类型（如来源接口标注）时不覆盖本地频道，只在空值时补齐；
+        // 类型冲突的标题命中已在 resolveBlocking 里被丢弃，这里不会再出现冲突。
+        if (TextUtils.isEmpty(m.workType)) m.workType = w.channelLiteral();
+        List<String> genres = w.genreNames();
+        if (!genres.isEmpty()) m.genres = new ArrayList<>(genres);
         if (w.score > 0) {
             m.score = w.score;
-            m.scoreLabel = w.scoreLabel;
+            m.scoreLabel = PinConfig.scoreSourceLabel(m.workType);
         }
-        if (w.genres != null && !w.genres.isEmpty()) m.genres = new ArrayList<>(w.genres);
+        m.tmdbRefined = false;
         return m;
     }
 
@@ -241,28 +191,49 @@ public final class MetaResolver {
         WorkMeta m = seed.copy();
         m.origin = WorkMeta.ORIGIN_TMDB;
         m.tmdbId = t.tmdbId;
-        String title = t.pickTitle(seed.title);
+        mergeTmdb(m, t, true);
+        m.origin = WorkMeta.ORIGIN_TMDB;
+        m.tmdbRefined = false;
+        return m;
+    }
+
+    /**
+     * TMDB 数据覆盖到 meta：genres 用官方中文名整体替换；backdrop/overview/导演/主演/英文名覆盖；
+     * 海报仅在本地为空（{@code preferTmdbPoster} 为 false 时）或库外影片时取 TMDB；评分保留已有综合分。
+     */
+    private static void mergeTmdb(WorkMeta m, TmdbMeta t, boolean preferTmdbPoster) {
+        if (t.genres != null && !t.genres.isEmpty()) {
+            List<String> zh = TmdbGenreZh.normalize(t.genres);
+            if (!zh.isEmpty()) m.genres = zh;
+        }
+        String backdrop = t.backdropUrl();
+        if (!TextUtils.isEmpty(backdrop)) m.backdrop = backdrop;
+        String overview = t.pickOverview(m.overview);
+        if (!TextUtils.isEmpty(overview)) m.overview = overview;
+        String title = t.pickTitle(m.title);
         if (!TextUtils.isEmpty(title)) m.title = title;
         String orig = t.pickOriginalName();
         if (!TextUtils.isEmpty(orig)) m.titleOrig = orig;
-        m.overview = t.pickOverview(seed.overview);
-        if (!TextUtils.isEmpty(t.posterUrl())) {
-            m.poster = t.posterUrl();
-            m.posterHd = t.posterUrl();
+        if (preferTmdbPoster || TextUtils.isEmpty(m.poster)) {
+            String poster = t.posterUrl();
+            if (!TextUtils.isEmpty(poster)) {
+                m.poster = poster;
+                m.posterHd = poster;
+            }
         }
-        if (!TextUtils.isEmpty(t.backdropUrl())) m.backdrop = t.backdropUrl();
         if (t.year > 0) m.year = t.year;
         if (t.runtime > 0) m.runtime = t.runtime;
-        if (t.voteAvg > 0) {
+        if (t.directors != null && !t.directors.isEmpty()) m.directors = new ArrayList<>(t.directors);
+        if (t.cast != null && !t.cast.isEmpty()) m.cast = new ArrayList<>(t.cast);
+        if (m.score <= 0 && t.voteAvg > 0) {
             m.score = t.voteAvg;
             m.scoreLabel = "TMDB 评分";
         }
-        if (t.genres != null && !t.genres.isEmpty()) m.genres = new ArrayList<>(t.genres);
-        if (t.directors != null && !t.directors.isEmpty()) m.directors = new ArrayList<>(t.directors);
-        if (t.cast != null && !t.cast.isEmpty()) m.cast = new ArrayList<>(t.cast);
         if (TextUtils.isEmpty(m.workType)) {
             m.workType = t.isMovie() ? PinConfig.CH_MOVIE : PinConfig.CH_SERIES;
         }
-        return m;
+        if (m.origin == WorkMeta.ORIGIN_PIN_LIB || m.origin == WorkMeta.ORIGIN_PIN_SEARCH) {
+            m.tmdbRefined = true;
+        }
     }
 }

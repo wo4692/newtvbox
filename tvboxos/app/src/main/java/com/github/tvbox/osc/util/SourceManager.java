@@ -183,24 +183,28 @@ public final class SourceManager {
     }
 
     public static void moveUp(String key) {
-        move(key, -1);
+        moveBy(key, -1);
     }
 
     public static void moveDown(String key) {
-        move(key, 1);
+        moveBy(key, 1);
     }
 
-    private static void move(String key, int delta) {
-        if (key == null || key.isEmpty()) return;
+    /**
+     * v3.1.1：上移/下移统一入口，返回是否真的发生了移动（到顶/到底返回 false，供连续点击时 Toast 提示）。
+     */
+    public static boolean moveBy(String key, int delta) {
+        if (key == null || key.isEmpty() || delta == 0) return false;
         List<SourceBean> visible = getVisibleSources();
         List<String> keys = new ArrayList<>();
         for (SourceBean b : visible) keys.add(b.getKey());
         int idx = keys.indexOf(key);
-        if (idx < 0) return;
+        if (idx < 0) return false;
         int target = idx + delta;
-        if (target < 0 || target >= keys.size()) return;
+        if (target < 0 || target >= keys.size()) return false;
         Collections.swap(keys, idx, target);
         putLocalKeys(KEY_ORDER, keys);
+        return true;
     }
 
     // ---------- 精选（自动 + 手动） ----------

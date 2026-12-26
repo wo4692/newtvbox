@@ -82,6 +82,8 @@ public class HawkConfig {
     public static final String TMDB_TOKEN = "tmdb_token";
     /** TMDB 兜底总开关（false 时跳过第 ④ 步） */
     public static final String TMDB_ENABLED = "tmdb_enabled";
+    /** v3.1.1 内置本地片库开关（默认 true；false 时回滚列表/搜索到旧路径） */
+    public static final String PIN_LOCAL_LIB = "pin_local_lib";
 
     public static boolean hotVodDelete;
 }

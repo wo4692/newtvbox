@@ -60,44 +60,53 @@ public class GridFilterDialog extends BaseDialog {
             TvRecyclerView gridView = line.findViewById(R.id.mFilterKv);
             gridView.setHasFixedSize(true);
             gridView.setLayoutManager(new V7LinearLayoutManager(getContext(), 0, false));
-            GridFilterKVAdapter filterKVAdapter = new GridFilterKVAdapter();
+            final GridFilterKVAdapter filterKVAdapter = new GridFilterKVAdapter();
             gridView.setAdapter(filterKVAdapter);
-            String key = filter.key;
-            ArrayList<String> values = new ArrayList<>(filter.values.keySet());
-            ArrayList<String> keys = new ArrayList<>(filter.values.values());
+            final String key = filter.key;
+            final ArrayList<String> values = new ArrayList<>(filter.values.keySet());
+            final ArrayList<String> keys = new ArrayList<>(filter.values.values());
+            // v3.1.1 审查 M1：高亮改由适配器选中态驱动（setSelectedValue → notifyDataSetChanged），
+            // 不再手动维护 item view 引用，彻底消除「取消已选项时 pre==null」的 NPE；
+            // 同时回显已生效的筛选项（再次打开面板能看出上次选了什么）。
             filterKVAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
-                View pre = null;
-
                 @Override
                 public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                    if (position < 0 || position >= keys.size()) return;
                     selectChange = true;
                     String filterSelect = sortData.filterSelect.get(key);
                     if (filterSelect == null || !filterSelect.equals(keys.get(position))) {
                         sortData.filterSelect.put(key, keys.get(position));
-                        if (pre != null) {
-                            TextView val = pre.findViewById(R.id.filterValue);
-                            val.getPaint().setFakeBoldText(false);
-                            val.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
-                        }
-                        TextView val = view.findViewById(R.id.filterValue);
-                        val.getPaint().setFakeBoldText(true);
-                        val.setTextColor(getContext().getResources().getColor(R.color.color_02F8E1));
-                        pre = view;
+                        filterKVAdapter.setSelectedValue(values.get(position));
                     } else {
                         sortData.filterSelect.remove(key);
-                        TextView val = pre.findViewById(R.id.filterValue);
-                        val.getPaint().setFakeBoldText(false);
-                        val.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
-                        pre = null;
+                        filterKVAdapter.setSelectedValue(null);
                     }
                 }
             });
             filterKVAdapter.setNewData(values);
+            // 回显：filterSelect 存的是原始值（values.values()），适配器显示的是文案（values.keySet()）
+            String selected = sortData.filterSelect == null ? null : sortData.filterSelect.get(key);
+            if (selected != null) {
+                for (int i = 0; i < keys.size(); i++) {
+                    if (selected.equals(keys.get(i))) {
+                        filterKVAdapter.setSelectedValue(values.get(i));
+                        break;
+                    }
+                }
+            }
             filterRoot.addView(line);
         }
     }
 
     private boolean selectChange = false;
+
+    /**
+     * v3.1.1：本地库筛选面板（{@code LocalFilterPanel}）点选项后只改状态，调用本方法标记「有变更」；
+     * 关闭面板（点外部/返回）时由 {@link #setOnDismiss(Callback)} 触发 forceRefresh。
+     */
+    public void setChanged() {
+        selectChange = true;
+    }
 
     public void show() {
         selectChange = false;
@@ -109,7 +118,7 @@ public class GridFilterDialog extends BaseDialog {
         layoutParams.dimAmount = 0f;
         getWindow().getDecorView().setPadding(0, 0, 0, 0);
         getWindow().setAttributes(layoutParams);
-//        requestFirstFilterFocus();
+        requestFirstFilterFocus();
     }
 
     private void bindOutsideTouchDismiss() {
@@ -138,16 +147,52 @@ public class GridFilterDialog extends BaseDialog {
                 && event.getY() <= filterRoot.getBottom();
     }
 
+    /**
+     * v3.1.1 审查 I6：优先把焦点落到第一行筛选条的第一个选项（RecyclerView 子项），
+     * 避免直接落在行容器（TvRecyclerView）上导致「还要再按一次方向键才选中条目」。
+     * 若行还没布局出来，最多再等两拍；仍拿不到选项就退回原实现（首个可聚焦子 View）。
+     */
     private void requestFirstFilterFocus() {
-        filterRoot.postDelayed(new Runnable() {
+        final Runnable task = new Runnable() {
+            int attempts = 0;
+
             @Override
             public void run() {
+                if (filterRoot == null) return;
+                View item = firstFocusableItem();
+                if (item != null) {
+                    item.requestFocus();
+                    return;
+                }
+                if (attempts++ < 2) {
+                    filterRoot.postDelayed(this, 120);
+                    return;
+                }
                 View target = findFocusableChild(filterRoot);
                 if (target != null) {
                     target.requestFocus();
                 }
             }
-        }, 100);
+        };
+        filterRoot.postDelayed(task, 150);
+    }
+
+    /** 第一行筛选条里第一个可聚焦的选项 view（找不到返回 null）。 */
+    private View firstFocusableItem() {
+        if (filterRoot == null) return null;
+        for (int i = 0; i < filterRoot.getChildCount(); i++) {
+            View line = filterRoot.getChildAt(i);
+            if (line == null) continue;
+            View rv = line.findViewById(R.id.mFilterKv);
+            if (rv instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) rv;
+                for (int j = 0; j < group.getChildCount(); j++) {
+                    View child = group.getChildAt(j);
+                    if (child != null && child.isFocusable()) return child;
+                }
+            }
+        }
+        return null;
     }
 
     private View findFocusableChild(View view) {

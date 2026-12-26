@@ -140,7 +140,9 @@ public class WorkDetailActivity extends BaseActivity {
         meta = new WorkMeta();
         if (b == null) return;
         meta.pinId = b.getLong(WorkEntry.WD_PIN_ID, 0L);
+        meta.tmdbId = b.getLong(WorkEntry.WD_TMDB_ID, 0L);
         meta.title = safe(b.getString(WorkEntry.WD_TITLE, ""));
+        meta.titleOrig = safe(b.getString(WorkEntry.WD_TITLE_ORIG, ""));
         meta.year = b.getInt(WorkEntry.WD_YEAR, 0);
         meta.poster = safe(b.getString(WorkEntry.WD_POSTER, ""));
         meta.workType = safe(b.getString(WorkEntry.WD_WORK_TYPE, ""));
@@ -245,18 +247,35 @@ public class WorkDetailActivity extends BaseActivity {
         }
         tvOriginNote.setText(m.originNote());
 
-        String image = !TextUtils.isEmpty(m.backdrop) ? m.backdrop : (!TextUtils.isEmpty(m.posterHd) ? m.posterHd : m.poster);
+        // v3.1.1：16:9 容器；有横图（TMDB backdrop / seed backdrop）→ 满铺 CENTER_CROP；
+        // 只有竖版海报 → FIT_CENTER 完整显示不裁切（左右露容器底色）
+        boolean hasBackdrop = !TextUtils.isEmpty(m.backdrop);
+        String image = hasBackdrop ? m.backdrop : (!TextUtils.isEmpty(m.posterHd) ? m.posterHd : m.poster);
         if (!TextUtils.isEmpty(image)) {
-            if (!image.equals(lastImageUrl)) {
-                lastImageUrl = image;
-                int w = AutoSizeUtils.mm2px(mContext, 520);
-                int h = AutoSizeUtils.mm2px(mContext, 280);
-                ImgUtil.load(image, ivBackdrop, AutoSizeUtils.mm2px(mContext, 10), w, h, m.title);
+            String imageKey = (hasBackdrop ? "b|" : "p|") + image;
+            if (!imageKey.equals(lastImageUrl)) {
+                lastImageUrl = imageKey;
+                int w = backdropWidthPx();
+                int h = Math.max(1, Math.round(w * 9f / 16f));
+                if (hasBackdrop) {
+                    ImgUtil.load(image, ivBackdrop, AutoSizeUtils.mm2px(mContext, 10), w, h, m.title);
+                } else {
+                    ImgUtil.load(image, ivBackdrop, 0, w, h, m.title, ImageView.ScaleType.FIT_CENTER);
+                }
             }
         } else {
             lastImageUrl = "";
             ivBackdrop.setImageDrawable(ImgUtil.createTextDrawable(TextUtils.isEmpty(m.title) ? "TVBox" : m.title));
         }
+    }
+
+    /** 左栏（weight 42）图片区的实际可用宽度。 */
+    private int backdropWidthPx() {
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int leftW = Math.round(screenW * 0.42f);
+        int padding = AutoSizeUtils.mm2px(mContext, 40) + AutoSizeUtils.mm2px(mContext, 20);
+        int w = leftW - padding;
+        return w < 1 ? 1 : w;
     }
 
     private void startMetaResolve() {
