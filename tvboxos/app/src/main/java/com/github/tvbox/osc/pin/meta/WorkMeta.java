@@ -3,6 +3,7 @@ package com.github.tvbox.osc.pin.meta;
 import android.text.TextUtils;
 
 import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
 
 import java.io.Serializable;
 import java.util.ArrayList;
@@ -39,6 +40,9 @@ public final class WorkMeta implements Serializable {
     public List<String> genres = new ArrayList<>();
     public List<String> directors = new ArrayList<>();
     public List<String> cast = new ArrayList<>();
+    /** v3.1.4：导演/主演人物引用（带 TMDB id，简介页超链接用）；本地库/seed 无 id 时为空，退姓名文本。 */
+    public List<TmdbPersonRef> directorPersons = new ArrayList<>();
+    public List<TmdbPersonRef> castPersons = new ArrayList<>();
     /** 原接口下发的地区 / 语言（字段保留但 v3.1.1 起不再用于左栏信息行）。 */
     public String area = "";
     public String language = "";
@@ -120,9 +124,21 @@ public final class WorkMeta implements Serializable {
         m.genres = new ArrayList<>(genres);
         m.directors = new ArrayList<>(directors);
         m.cast = new ArrayList<>(cast);
+        m.directorPersons = copyRefs(directorPersons);
+        m.castPersons = copyRefs(castPersons);
         m.area = area;
         m.language = language;
         m.tmdbRefined = tmdbRefined;
         return m;
+    }
+
+    private static List<TmdbPersonRef> copyRefs(List<TmdbPersonRef> src) {
+        List<TmdbPersonRef> out = new ArrayList<>();
+        if (src == null) return out;
+        for (TmdbPersonRef r : src) {
+            if (r == null) continue;
+            out.add(new TmdbPersonRef(r.id, r.name, r.role));
+        }
+        return out;
     }
 }

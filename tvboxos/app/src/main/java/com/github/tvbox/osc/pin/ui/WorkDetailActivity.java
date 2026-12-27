@@ -1,8 +1,22 @@
 package com.github.tvbox.osc.pin.ui;
 
 import android.content.Intent;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.text.Layout;
+import android.text.Spannable;
+import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextPaint;
 import android.text.TextUtils;
+import android.text.method.MovementMethod;
+import android.text.style.ClickableSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.UnderlineSpan;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
@@ -19,11 +33,16 @@ import com.github.tvbox.osc.base.BaseActivity;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
 import com.github.tvbox.osc.pin.match.ChannelEntry;
 import com.github.tvbox.osc.pin.match.PinChannelMatcher;
 import com.github.tvbox.osc.pin.meta.MetaResolver;
 import com.github.tvbox.osc.pin.meta.WorkMeta;
+import com.github.tvbox.osc.pin.person.PersonEntry;
+import com.github.tvbox.osc.pin.person.TmdbPerson;
+import com.github.tvbox.osc.pin.person.TmdbPersonClient;
+import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
 import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
@@ -87,6 +106,10 @@ public class WorkDetailActivity extends BaseActivity {
     private String lastImageUrl = "";
     /** v3.1.3：上次从本页起播的源，返回时优先聚焦该条目。 */
     private String lastPlayedSourceKey = "";
+    /** v3.1.4：简介页导演/主演无 TMDB id 时异步反查人物（seq 屏蔽过期回调 + 防重复点击）。 */
+    private int personLookupSeq;
+    private long lastPersonClickAt;
+    private String personLookupKey = "";
 
     @Override
     protected int getLayoutResID() {
@@ -218,20 +241,8 @@ public class WorkDetailActivity extends BaseActivity {
         String overview = TextUtils.isEmpty(m.overview) ? "暂无简介" : m.overview;
         tvOverview.setText(overview);
 
-        String directors = WorkMeta.join(m.directors, 5, " / ");
-        if (TextUtils.isEmpty(directors)) {
-            tvDirectors.setVisibility(View.GONE);
-        } else {
-            tvDirectors.setVisibility(View.VISIBLE);
-            tvDirectors.setText("导演：" + directors);
-        }
-        String cast = WorkMeta.join(m.cast, 8, " / ");
-        if (TextUtils.isEmpty(cast)) {
-            tvCast.setVisibility(View.GONE);
-        } else {
-            tvCast.setVisibility(View.VISIBLE);
-            tvCast.setText("主演：" + cast);
-        }
+        bindPersonLine(tvDirectors, "导演：", m.directorPersons, m.directors, 5);
+        bindPersonLine(tvCast, "主演：", m.castPersons, m.cast, 8);
         tvOriginNote.setText(m.originNote());
 
         // v3.1.1：16:9 容器；有横图（TMDB backdrop / seed backdrop）→ 满铺 CENTER_CROP；
@@ -254,6 +265,230 @@ public class WorkDetailActivity extends BaseActivity {
             lastImageUrl = "";
             ivBackdrop.setImageDrawable(ImgUtil.createTextDrawable(TextUtils.isEmpty(m.title) ? "TVBox" : m.title));
         }
+    }
+
+    // ---------------- v3.1.4：导演/主演人物链接 ----------------
+
+    /**
+     * 渲染「导演：A / B」「主演：C / D」：有 TMDB 人物引用（id+name）优先，否则退化为纯姓名列表（id=0）。
+     * 人名设为点击链接（主题色 02F8E1 + 下划线）；不参与 TV 焦点（沿用左栏 focusable=false，焦点仍默认落右栏片源）。
+     */
+    private void bindPersonLine(final TextView tv, String label, List<TmdbPersonRef> refs,
+                                List<String> names, int max) {
+        if (tv == null) return;
+        List<TmdbPersonRef> list = new ArrayList<>();
+        if (refs != null && !refs.isEmpty()) {
+            for (TmdbPersonRef r : refs) {
+                if (r == null || TextUtils.isEmpty(r.name)) continue;
+                list.add(r);
+                if (list.size() >= max) break;
+            }
+        }
+        if (list.isEmpty() && names != null) {
+            for (String n : names) {
+                if (TextUtils.isEmpty(n)) continue;
+                list.add(new TmdbPersonRef(0L, n, ""));
+                if (list.size() >= max) break;
+            }
+        }
+        if (list.isEmpty()) {
+            tv.setVisibility(View.GONE);
+            return;
+        }
+        tv.setVisibility(View.VISIBLE);
+        final int linkColor = mContext.getResources().getColor(R.color.color_02F8E1);
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        sb.append(label);
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(" / ");
+            final TmdbPersonRef ref = list.get(i);
+            SpannableString span = new SpannableString(ref.name);
+            span.setSpan(new ClickableSpan() {
+                @Override
+                public void onClick(View widget) {
+                    onPersonLinkClick(ref);
+                }
+
+                @Override
+                public void updateDrawState(TextPaint ds) {
+                    super.updateDrawState(ds);
+                    ds.setColor(linkColor);
+                    ds.setUnderlineText(true);
+                }
+            }, 0, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            span.setSpan(new ForegroundColorSpan(linkColor), 0, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            span.setSpan(new UnderlineSpan(), 0, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.append(span);
+        }
+        tv.setText(sb);
+        // 审查 I5：仅处理 ACTION_UP 命中链接的自定义 MovementMethod（不用 LinkMovementMethod，
+        // 避免其消费 DOWN/MOVE 导致左栏 ScrollView 触摸滑动被吞）
+        tv.setMovementMethod(LINK_CLICK_ONLY_MOVEMENT);
+        tv.setHighlightColor(Color.TRANSPARENT);
+        tv.setFocusable(false);
+    }
+
+    /** 只响应「抬起时命中链接」的 MovementMethod：DOWN/MOVE 一律不消费，拖动交给外层 ScrollView。 */
+    private static final MovementMethod LINK_CLICK_ONLY_MOVEMENT = new MovementMethod() {
+        @Override
+        public void initialize(TextView widget, Spannable text) {
+        }
+
+        @Override
+        public boolean onKeyDown(TextView widget, Spannable text, int keyCode, KeyEvent event) {
+            return false;
+        }
+
+        @Override
+        public boolean onKeyUp(TextView widget, Spannable text, int keyCode, KeyEvent event) {
+            return false;
+        }
+
+        @Override
+        public boolean onKeyOther(TextView view, Spannable text, KeyEvent event) {
+            return false;
+        }
+
+        @Override
+        public void onTakeFocus(TextView view, Spannable text, int direction) {
+        }
+
+        @Override
+        public boolean onTrackballEvent(TextView widget, Spannable text, MotionEvent event) {
+            return false;
+        }
+
+        @Override
+        public boolean canSelectArbitrarily() {
+            return false;
+        }
+
+        @Override
+        public boolean onGenericMotionEvent(TextView widget, Spannable text, MotionEvent event) {
+            return false;
+        }
+
+        @Override
+        public boolean onTouchEvent(TextView widget, Spannable buffer, MotionEvent event) {
+            if (event == null || event.getAction() != MotionEvent.ACTION_UP) return false;
+            int x = (int) event.getX();
+            int y = (int) event.getY();
+            x -= widget.getTotalPaddingLeft();
+            y -= widget.getTotalPaddingTop();
+            x += widget.getScrollX();
+            y += widget.getScrollY();
+            Layout layout = widget.getLayout();
+            if (layout == null) return false;
+            if (y < 0 || y > layout.getHeight()) return false;
+            int line = layout.getLineForVertical(y);
+            if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) return false;
+            int off = layout.getOffsetForHorizontal(line, x);
+            ClickableSpan[] links = buffer.getSpans(off, off, ClickableSpan.class);
+            if (links == null || links.length == 0) return false;
+            links[0].onClick(widget);
+            return true;
+        }
+    };
+
+    /** 点击导演/主演：有 TMDB id 直接进人物页；无 id（本地库/seed 姓名）走 TMDB 反查后打开。 */
+    private void onPersonLinkClick(final TmdbPersonRef ref) {
+        if (ref == null || destroyed || isFinishing()) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - lastPersonClickAt < 500L) return;
+        lastPersonClickAt = now;
+        if (ref.id > 0) {
+            PersonEntry.open(mContext, ref.id, ref.name);
+            return;
+        }
+        final String name = PinText.safe(ref.name);
+        if (name.isEmpty()) return;
+        if (name.equals(personLookupKey)) return; // 同名查询进行中：忽略重复点击
+        if (!com.github.tvbox.osc.pin.tmdb.TmdbClient.available()) {
+            Toast.makeText(mContext, "未配置 TMDB 凭据，无法查找该影人", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        personLookupKey = name;
+        final int seq = ++personLookupSeq;
+        PinConfig.IO.execute(new Runnable() {
+            @Override
+            public void run() {
+                List<TmdbPerson.Item> out = null;
+                PinException err = null;
+                try {
+                    out = TmdbPersonClient.searchPerson(name, 1);
+                } catch (PinException pe) {
+                    err = pe;
+                } catch (Throwable th) {
+                    err = new PinException("搜索失败，请稍后重试", false, 0);
+                }
+                final List<TmdbPerson.Item> result = out;
+                final PinException error = err;
+                PinConfig.MAIN.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || isFinishing() || seq != personLookupSeq) return;
+                        personLookupKey = "";
+                        TmdbPerson.Item picked = pickPersonByName(name, result);
+                        if (picked != null) {
+                            PersonEntry.open(mContext, picked.id, picked.pickName());
+                            return;
+                        }
+                        // 审查 I3：请求成功但无匹配 → 未找到；请求异常按 PinException 映射中文文案
+                        String tip = error == null
+                                ? "未找到该影人：" + name
+                                : personLookupErrorText(error);
+                        Toast.makeText(mContext, tip, Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    /** 审查 I3：无 id 影人反查异常文案（不输出英文原文/HTTP 码细节，未配置单独提示）。 */
+    private static String personLookupErrorText(PinException e) {
+        if (e == null) return "搜索失败，请稍后重试";
+        if (!com.github.tvbox.osc.pin.tmdb.TmdbClient.available()) {
+            return "未配置 TMDB 凭据，请在设置中填写";
+        }
+        int code = e.httpCode;
+        if (code == 429) return "搜索过于频繁，请稍后重试";
+        if (code >= 500) return "TMDB 服务异常，请稍后重试";
+        if (code == 401 || code == 403) return "TMDB 凭据无效，请检查设置";
+        if (e.retryable) return "网络异常，请检查网络后重试";
+        return "搜索失败，请稍后重试";
+    }
+
+    /** 从 /search/person 结果挑最匹配项：归一化精确同名(0) → 包含(4)；无头像再 +2（有头像优先），同分人气降序。 */
+    private static TmdbPerson.Item pickPersonByName(String name, List<TmdbPerson.Item> items) {
+        if (items == null || items.isEmpty()) return null;
+        String target = PinText.norm(name);
+        if (target.isEmpty()) return null;
+        TmdbPerson.Item best = null;
+        int bestScore = Integer.MAX_VALUE;
+        double bestPop = -1d;
+        for (TmdbPerson.Item it : items) {
+            if (it == null || it.id <= 0) continue;
+            String zh = PinText.norm(it.name);
+            String orig = PinText.norm(it.originalName);
+            String en = PinText.norm(it.enName);
+            int score;
+            if (target.equals(zh) || target.equals(orig) || target.equals(en)) {
+                score = 0;
+            } else if ((!zh.isEmpty() && (zh.contains(target) || target.contains(zh)))
+                    || (!orig.isEmpty() && (orig.contains(target) || target.contains(orig)))
+                    || (!en.isEmpty() && (en.contains(target) || target.contains(en)))) {
+                score = 4;
+            } else {
+                continue;
+            }
+            if (TextUtils.isEmpty(it.profilePath)) score += 2;
+            if (best == null || score < bestScore || (score == bestScore && it.popularity > bestPop)) {
+                best = it;
+                bestScore = score;
+                bestPop = it.popularity;
+            }
+        }
+        return best;
     }
 
     /** 左栏（weight 42）图片区的实际可用宽度。 */
@@ -511,15 +746,22 @@ public class WorkDetailActivity extends BaseActivity {
         playDirect(entry);
     }
 
-    /** 直接起播：不传 flag/index，沿用 DetailActivity 的续播与选集逻辑；标记来源供返回直退。 */
+    /**
+     * 直接起播：电影（{@code meta.isMovie()}）保持挂 {@code EXTRA_AUTO_PLAY} 直接全屏起播；
+     * v3.1.4-A：剧集/综艺/动画/类型未知（workType 空或未知）不传 autoPlay/Flag/Index，
+     * 进入 DetailActivity 原版详情界面作为线路+剧集选择页（用户选集后再全屏）。
+     */
     private void playDirect(ChannelEntry entry) {
         lastPlayedSourceKey = entry.sourceKey == null ? "" : entry.sourceKey;
+        boolean movie = meta != null && meta.isMovie();
         Intent intent = new Intent(mContext, DetailActivity.class);
         intent.putExtra("id", entry.vodId);
         intent.putExtra("sourceKey", entry.sourceKey);
         intent.putExtra("title", TextUtils.isEmpty(meta.title) ? entry.vodName : meta.title);
         intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
-        intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY, true);
+        if (movie) {
+            intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY, true);
+        }
         intent.putExtra(DetailActivity.EXTRA_FROM_WORK_DETAIL, true);
         startActivity(intent);
     }
@@ -527,6 +769,9 @@ public class WorkDetailActivity extends BaseActivity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        // v3.1.4：屏蔽在途人物反查回调
+        personLookupSeq++;
+        personLookupKey = "";
         // 审查 S3：取消正在进行的频道匹配，注销观察者并清理超时
         if (currentMatch != null) {
             currentMatch.cancel();

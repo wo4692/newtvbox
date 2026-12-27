@@ -27,7 +27,7 @@ public final class PinConfig {
 
     /** 必须显式带浏览器型 UA：Cloudflare bot fight mode 会 403 拦截裸 okhttp / Python-urllib。 */
     public static final String UA = "Mozilla/5.0 (Linux; Android 9; TV) AppleWebKit/537.36 "
-            + "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 tvbox-osc/3.1.3";
+            + "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 tvbox-osc/3.1.4";
 
     public static final String DEF_PIN_BASE = "https://api.truegrid.cc.cd";
     /** 实测 api.themoviedb.org 在部分网络不可达，默认用 api.tmdb.org。 */

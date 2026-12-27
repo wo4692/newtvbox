@@ -281,6 +281,13 @@ public final class MetaResolver {
         if (t.runtime > 0) m.runtime = t.runtime;
         if (t.directors != null && !t.directors.isEmpty()) m.directors = new ArrayList<>(t.directors);
         if (t.cast != null && !t.cast.isEmpty()) m.cast = new ArrayList<>(t.cast);
+        // v3.1.4：人物引用（带 TMDB id）随 TMDB 元数据整体覆盖，供简介页导演/主演超链接使用
+        if (t.directorRefs != null && !t.directorRefs.isEmpty()) {
+            m.directorPersons = new ArrayList<>(t.directorRefs);
+        }
+        if (t.castRefs != null && !t.castRefs.isEmpty()) {
+            m.castPersons = new ArrayList<>(t.castRefs);
+        }
         if (m.score <= 0 && t.voteAvg > 0) {
             m.score = t.voteAvg;
             m.scoreLabel = "TMDB 评分";

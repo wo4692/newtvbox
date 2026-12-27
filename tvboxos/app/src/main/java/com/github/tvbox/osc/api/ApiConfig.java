@@ -1801,4 +1801,37 @@ public class ApiConfig {
         currentLiveSpider = "";
         clearLoader();
     }
+
+    /**
+     * v3.1.4-B：清空启动配置缓存（API 配置 JSON 文件 filesDir/MD5(apiUrl)、live 配置缓存、
+     * filesDir/csp/ 下自定义 jar 缓存）。调用后下次冷启动（默认 useCache=true）会重新拉取并回写缓存。
+     * 只删缓存文件，不动 Hawk 中的 API 地址/历史/收藏等配置；整体 try/catch 不影响调用方。
+     */
+    public void clearConfigCache() {
+        try {
+            java.io.File filesDir = App.getInstance().getFilesDir();
+            if (filesDir == null) return;
+            String base = filesDir.getAbsolutePath();
+            String apiUrl = Hawk.get(HawkConfig.API_URL, "");
+            if (!TextUtils.isEmpty(apiUrl)) {
+                java.io.File apiCache = new java.io.File(base + "/" + MD5.encode(apiUrl));
+                if (apiCache.exists()) apiCache.delete();
+            }
+            String liveUrl = Hawk.get(HawkConfig.LIVE_API_URL, "");
+            if (!TextUtils.isEmpty(liveUrl) && !liveUrl.equals(apiUrl)) {
+                java.io.File liveCache = new java.io.File(base + "/" + MD5.encode(liveUrl));
+                if (liveCache.exists()) liveCache.delete();
+            }
+            java.io.File cspDir = new java.io.File(base + "/csp/");
+            if (cspDir.exists() && cspDir.isDirectory()) {
+                java.io.File[] files = cspDir.listFiles();
+                if (files != null) {
+                    for (java.io.File f : files) {
+                        if (f != null && f.isFile()) f.delete();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 }

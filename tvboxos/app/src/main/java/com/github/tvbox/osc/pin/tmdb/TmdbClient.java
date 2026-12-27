@@ -36,6 +36,8 @@ public final class TmdbClient {
 
     private static final int MAX_ATTEMPT = 2;
     private static final int TIMEOUT_S = 8;
+    /** v3.1.4：/search/multi 仅取第 1 页（低延迟/限流友好，不做翻页）。 */
+    public static final int MULTI_MAX_PAGE = 1;
     private static volatile OkHttpClient sClient;
 
     private TmdbClient() {
@@ -63,6 +65,29 @@ public final class TmdbClient {
     public static boolean available() {
         if (!PinConfig.tmdbEnabled()) return false;
         return !TextUtils.isEmpty(PinConfig.tmdbToken()) || !TextUtils.isEmpty(PinConfig.tmdbApiKey());
+    }
+
+    /**
+     * v3.1.4：TMDB 关键词直搜（{@code /search/multi}，单请求同时返回 movie / tv / person）。
+     * <p>关键词原样 trim 传入（用户关键词直搜，不做标题清洗）；缓存键为
+     * {@code multi:<page>:<norm(query)>}，复用 {@link #getJson(String, String)} 的 Bearer/UA/8s 超时/
+     * 2 次尝试与 30 天磁盘缓存。</p>
+     */
+    public static JSONObject searchMulti(String query, int page) throws PinException {
+        if (!available()) throw new PinException("TMDB 未启用", false, 0);
+        String q = PinText.safe(query);
+        // G6：空串或纯标点/emoji（norm 为空）不发请求（避免 "multi:1:" 空缓存键）
+        if (TextUtils.isEmpty(q) || PinText.norm(q).isEmpty()) {
+            throw new PinException("搜索词为空", false, 0);
+        }
+        int p = page < 1 ? 1 : page;
+        if (p > MULTI_MAX_PAGE) p = MULTI_MAX_PAGE;
+        HttpUrl.Builder url = base("/search/multi");
+        url.addQueryParameter("query", q);
+        url.addQueryParameter("language", "zh-CN");
+        url.addQueryParameter("include_adult", "false");
+        url.addQueryParameter("page", String.valueOf(p));
+        return getJson(url.build().toString(), "multi:" + p + ":" + PinText.norm(q));
     }
 
     /**
@@ -187,47 +212,67 @@ public final class TmdbClient {
             }
         }
         List<String> directors = new ArrayList<>();
+        List<TmdbPersonRef> directorRefs = new ArrayList<>();
         JSONObject credits = o.optJSONObject("credits");
         if (credits != null) {
             JSONArray crew = credits.optJSONArray("crew");
             if (crew != null) {
-                for (int i = 0; i < crew.length() && directors.size() < 5; i++) {
+                for (int i = 0; i < crew.length() && directorRefs.size() < 5; i++) {
                     JSONObject c = crew.optJSONObject(i);
                     if (c == null) continue;
                     String job = c.optString("job", "");
                     if (!"Director".equalsIgnoreCase(job)) continue;
-                    String name = PinText.safe(c.optString("name", ""));
-                    if (!name.isEmpty() && !directors.contains(name)) directors.add(name);
+                    addPersonRef(directorRefs, directors, c.optLong("id", 0L),
+                            PinText.safe(c.optString("name", "")), "Director");
                 }
             }
         }
-        if (directors.isEmpty() && tv) {
+        if (directorRefs.isEmpty() && tv) {
             // 审查 Q6：剧集的 created_by 兜底不依赖 credits 是否存在
             JSONArray createdBy = o.optJSONArray("created_by");
             if (createdBy != null) {
-                for (int i = 0; i < createdBy.length() && directors.size() < 5; i++) {
+                for (int i = 0; i < createdBy.length() && directorRefs.size() < 5; i++) {
                     JSONObject c = createdBy.optJSONObject(i);
                     if (c == null) continue;
-                    String name = PinText.safe(c.optString("name", ""));
-                    if (!name.isEmpty() && !directors.contains(name)) directors.add(name);
+                    addPersonRef(directorRefs, directors, c.optLong("id", 0L),
+                            PinText.safe(c.optString("name", "")), "Creator");
                 }
             }
         }
         m.directors = directors;
+        m.directorRefs = directorRefs;
         if (credits != null) {
             JSONArray cast = credits.optJSONArray("cast");
             List<String> castNames = new ArrayList<>();
+            List<TmdbPersonRef> castRefs = new ArrayList<>();
             if (cast != null) {
-                for (int i = 0; i < cast.length() && castNames.size() < 8; i++) {
+                for (int i = 0; i < cast.length() && castRefs.size() < 8; i++) {
                     JSONObject c = cast.optJSONObject(i);
                     if (c == null) continue;
-                    String name = PinText.safe(c.optString("name", ""));
-                    if (!name.isEmpty() && !castNames.contains(name)) castNames.add(name);
+                    addPersonRef(castRefs, castNames, c.optLong("id", 0L),
+                            PinText.safe(c.optString("name", "")), "Actor");
                 }
             }
             m.cast = castNames;
+            m.castRefs = castRefs;
         }
         return m;
+    }
+
+    /**
+     * 追加人物引用与姓名（v3.1.4）：同 id 或同名去重，空名跳过；数量上限由调用方循环条件控制。
+     */
+    private static void addPersonRef(List<TmdbPersonRef> refs, List<String> names,
+                                     long id, String name, String role) {
+        if (TextUtils.isEmpty(name)) return;
+        if (names.contains(name)) return;
+        if (id > 0) {
+            for (TmdbPersonRef r : refs) {
+                if (r != null && r.id == id) return;
+            }
+        }
+        refs.add(new TmdbPersonRef(id, name, role));
+        names.add(name);
     }
 
     /**
@@ -353,7 +398,13 @@ public final class TmdbClient {
                     continue;
                 }
                 JSONObject json = new JSONObject(text);
-                TmdbCache.put(cacheKey, json.toString());
+                // v3.1.4-R2/G7：搜索类空结果（results 数组存在且长度为 0）不落 30 天磁盘缓存，
+                // 仅内存短 TTL(30s) 兜底；非空结果与不含 results 的详情接口（person:detail/fetchById）照常缓存。
+                JSONArray results = json.has("results") ? json.optJSONArray("results") : null;
+                boolean emptyResults = json.has("results") && results != null && results.length() == 0;
+                if (!emptyResults) {
+                    TmdbCache.put(cacheKey, json.toString());
+                }
                 return json;
             } catch (IOException ioe) {
                 last = new PinException("TMDB 网络异常：" + ioe.getMessage(), ioe, true);

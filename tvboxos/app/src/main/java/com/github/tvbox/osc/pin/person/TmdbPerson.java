@@ -24,6 +24,8 @@ public final class TmdbPerson {
         public String profilePath = "";
         public String knownForDepartment = "";
         public double popularity;
+        /** v3.1.4：代表作（TMDB {@code known_for[].title/name} 前 2 项），用于区分同名影人。 */
+        public List<String> knownFor = new ArrayList<>();
 
         public String pickName() {
             return TmdbPerson.pickName(name, enName, originalName);
@@ -36,6 +38,11 @@ public final class TmdbPerson {
 
         public String departmentLabel() {
             return TmdbPerson.departmentLabel(knownForDepartment);
+        }
+
+        /** 代表作副文案：{@code 《A》 / 《B》}（无则空串）。 */
+        public String knownForLabel() {
+            return TmdbPerson.knownForLabel(knownFor, 2);
         }
     }
 
@@ -102,5 +109,42 @@ public final class TmdbPerson {
         if ("Acting".equalsIgnoreCase(d)) return "演员";
         if ("Directing".equalsIgnoreCase(d)) return "导演";
         return d;
+    }
+
+    /** v3.1.4：解析 TMDB {@code known_for} 数组的片名（取前 max 个，去重）。 */
+    public static List<String> parseKnownFor(org.json.JSONArray array, int max) {
+        List<String> out = new ArrayList<>();
+        if (array == null || max <= 0) return out;
+        for (int i = 0; i < array.length() && out.size() < max; i++) {
+            org.json.JSONObject o = array.optJSONObject(i);
+            if (o == null) continue;
+            String t = PinText.safe(o.optString("title", ""));
+            if (t.isEmpty()) t = PinText.safe(o.optString("name", ""));
+            if (!t.isEmpty() && !out.contains(t)) out.add(t);
+        }
+        return out;
+    }
+
+    /** v3.1.4 G5：取 {@code also_known_as} 首个非空别名（填入 {@code Item.enName}，提升别名/英文名匹配）。 */
+    public static String firstAlsoKnownAs(org.json.JSONArray array) {
+        if (array == null) return "";
+        for (int i = 0; i < array.length(); i++) {
+            String s = PinText.safe(array.optString(i, ""));
+            if (!s.isEmpty()) return s;
+        }
+        return "";
+    }
+
+    /** v3.1.4：代表作展示文案 {@code 《A》 / 《B》}。 */
+    public static String knownForLabel(List<String> knownFor, int max) {
+        if (knownFor == null || knownFor.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < knownFor.size() && i < max; i++) {
+            String s = PinText.safe(knownFor.get(i));
+            if (s.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(" / ");
+            sb.append("《").append(s).append("》");
+        }
+        return sb.toString();
     }
 }

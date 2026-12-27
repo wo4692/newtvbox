@@ -1301,6 +1301,8 @@ public class ModelSettingFragment extends BaseLazyFragment {
         new Thread(() -> {
             try {
                 ApiConfig.get().clearSpiderCache();
+                // v3.1.4-B：同时清配置缓存（配置 JSON / csp jar / live 缓存），重启后重新拉取
+                ApiConfig.get().clearConfigCache();
                 if(cacheDir.exists())FileUtils.cleanDirectory(cacheDir);
                 FileUtils.clearSpiderCacheFiles();
             } catch (Exception e) {

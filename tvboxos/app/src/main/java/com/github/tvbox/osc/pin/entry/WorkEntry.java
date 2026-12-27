@@ -15,6 +15,7 @@ import com.github.tvbox.osc.pin.local.LocalLibrary;
 import com.github.tvbox.osc.pin.local.LocalWork;
 import com.github.tvbox.osc.pin.model.PinWork;
 import com.github.tvbox.osc.pin.person.TmdbCredit;
+import com.github.tvbox.osc.pin.search.TmdbVideoItem;
 import com.github.tvbox.osc.pin.ui.WorkDetailActivity;
 
 /**
@@ -178,6 +179,44 @@ public final class WorkEntry {
                         b.putString(WD_WORK_TYPE, "tv".equals(credit.mediaType)
                                 ? PinConfig.CH_SERIES : PinConfig.CH_MOVIE);
                         b.putString(WD_FROM, from == null ? FROM_PERSON : from);
+                        start(c, b);
+                    }
+                });
+            }
+        });
+    }
+
+    /**
+     * v3.1.4 TMDB 直搜影视卡片跳转：优先按 tmdbId 命中本地库进片库详情；未命中则仅带 TMDB 元数据进
+     * {@link WorkDetailActivity}（不写 seed extras，右栏按标题全量匹配可见源）。
+     */
+    public static void openFromTmdbResult(final Context c, final TmdbVideoItem v, final String from) {
+        if (c == null || v == null || v.tmdbId <= 0) return;
+        PinConfig.LIB_IO.execute(new Runnable() {
+            @Override
+            public void run() {
+                final LocalWork local = LocalLibrary.findByTmdbId(v.tmdbId, v.mediaType);
+                PinConfig.MAIN.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!activityAlive(c)) return;
+                        if (local != null) {
+                            openFromPin(c, local.toPinWork(),
+                                    from == null ? FROM_SEARCH : from);
+                            return;
+                        }
+                        Bundle b = new Bundle();
+                        b.putLong(WD_PIN_ID, 0L);
+                        b.putLong(WD_TMDB_ID, v.tmdbId);
+                        String title = TextUtils.isEmpty(v.title) ? v.originalTitle : v.title;
+                        b.putString(WD_TITLE, safe(title));
+                        b.putString(WD_TITLE_ORIG, safe(v.originalTitle));
+                        b.putInt(WD_YEAR, v.year);
+                        b.putString(WD_POSTER, TextUtils.isEmpty(v.posterPath)
+                                ? "" : (PinConfig.IMG_POSTER_HD + v.posterPath));
+                        b.putString(WD_WORK_TYPE, v.isTv()
+                                ? PinConfig.CH_SERIES : PinConfig.CH_MOVIE);
+                        b.putString(WD_FROM, from == null ? FROM_SEARCH : from);
                         start(c, b);
                     }
                 });

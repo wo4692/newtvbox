@@ -1,0 +1,157 @@
+package com.github.tvbox.osc.pin.search;
+
+import android.text.TextUtils;
+
+import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.person.TmdbPerson;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+
+/**
+ * v3.1.4 TMDB {@code /search/multi} 解析器。
+ *
+ * <p>规则：</p>
+ * <ul>
+ *   <li>影人：同 id 去重；保留「query 归一化后与中文名/原名归一化互为子串」的条目（过滤「爱德华·刘易斯」类
+ *       明显无关模糊命中）；同名不同 id 的真实条目全部保留；排序：有头像优先 → popularity 降序 → id 升序；</li>
+ *   <li>影视：按 {@code mediaType + ":" + tmdbId} 去重（同条目跨类型不合并），保持 TMDB 返回顺序；</li>
+ *   <li>空 query 直接返回空结果。</li>
+ * </ul>
+ */
+public final class TmdbSearchParser {
+
+    private TmdbSearchParser() {
+    }
+
+    public static TmdbSearchResult parseMulti(JSONObject json, String query) {
+        TmdbSearchResult out = new TmdbSearchResult();
+        out.query = query == null ? "" : query;
+        String qNorm = PinText.norm(out.query);
+        // G6：纯标点/emoji 归一化为空前置拦截，不发请求/不解析
+        if (json == null || qNorm.isEmpty()) return out;
+        JSONArray results = json.optJSONArray("results");
+        if (results == null) return out;
+
+        LinkedHashMap<Long, TmdbPerson.Item> personMap = new LinkedHashMap<>();
+        LinkedHashMap<String, TmdbVideoItem> videoMap = new LinkedHashMap<>();
+        for (int i = 0; i < results.length(); i++) {
+            JSONObject o = results.optJSONObject(i);
+            if (o == null) continue;
+            String mediaType = PinText.safe(o.optString("media_type", ""));
+            if ("person".equals(mediaType)) {
+                TmdbPerson.Item item = parsePerson(o);
+                if (item == null || personMap.containsKey(item.id)) continue;
+                if (!matchQuery(qNorm, item.name, item.originalName, item.enName)) continue;
+                personMap.put(item.id, item);
+            } else if ("movie".equals(mediaType) || "tv".equals(mediaType)) {
+                TmdbVideoItem v = parseVideo(o, mediaType);
+                if (v == null) continue;
+                String key = v.mediaType + ":" + v.tmdbId;
+                if (!videoMap.containsKey(key)) videoMap.put(key, v);
+            }
+        }
+        out.persons = sortPersons(personMap.values());
+        for (TmdbVideoItem v : videoMap.values()) {
+            out.videos.add(v);
+            if (v.isTv()) out.tvs.add(v);
+            else out.movies.add(v);
+        }
+        return out;
+    }
+
+    /**
+     * 过滤 + 去重 + 排序影人列表（供 multi 解析与 {@code /search/person} 补查共用）。
+     */
+    public static List<TmdbPerson.Item> filterAndSortPersons(String query, List<TmdbPerson.Item> source) {
+        List<TmdbPerson.Item> out = new ArrayList<>();
+        if (source == null || source.isEmpty()) return out;
+        String qNorm = PinText.norm(query);
+        if (qNorm.isEmpty()) return out;
+        LinkedHashMap<Long, TmdbPerson.Item> map = new LinkedHashMap<>();
+        for (TmdbPerson.Item item : source) {
+            if (item == null || item.id <= 0) continue;
+            if (!matchQuery(qNorm, item.name, item.originalName, item.enName)) continue;
+            if (!map.containsKey(item.id)) map.put(item.id, item);
+        }
+        out.addAll(sortPersons(map.values()));
+        return out;
+    }
+
+    private static List<TmdbPerson.Item> sortPersons(java.util.Collection<TmdbPerson.Item> items) {
+        List<TmdbPerson.Item> out = new ArrayList<>(items);
+        Collections.sort(out, new Comparator<TmdbPerson.Item>() {
+            @Override
+            public int compare(TmdbPerson.Item a, TmdbPerson.Item b) {
+                boolean pa = !TextUtils.isEmpty(a.profilePath);
+                boolean pb = !TextUtils.isEmpty(b.profilePath);
+                if (pa != pb) return pa ? -1 : 1;
+                if (a.popularity != b.popularity) return a.popularity > b.popularity ? -1 : 1;
+                return a.id < b.id ? -1 : (a.id == b.id ? 0 : 1);
+            }
+        });
+        return out;
+    }
+
+    /** query 归一化后与任一姓名归一化结果互为子串才保留（空姓名字段忽略）；G6：过短 query 只接受精确同名。 */
+    private static boolean matchQuery(String qNorm, String... names) {
+        if (qNorm.isEmpty()) return false;
+        boolean tooShort = qNorm.length() < 2;
+        for (String raw : names) {
+            String n = PinText.norm(raw);
+            if (n.isEmpty()) continue;
+            if (n.equals(qNorm)) return true;
+            if (tooShort) continue;
+            if (n.contains(qNorm) || qNorm.contains(n)) return true;
+        }
+        return false;
+    }
+
+    private static TmdbPerson.Item parsePerson(JSONObject o) {
+        long id = o.optLong("id", 0L);
+        if (id <= 0) return null;
+        TmdbPerson.Item item = new TmdbPerson.Item();
+        item.id = id;
+        item.name = PinText.safe(o.optString("name", ""));
+        item.originalName = PinText.safe(o.optString("original_name", ""));
+        item.enName = TmdbPerson.firstAlsoKnownAs(o.optJSONArray("also_known_as"));
+        item.profilePath = PinText.safe(o.optString("profile_path", ""));
+        item.knownForDepartment = PinText.safe(o.optString("known_for_department", ""));
+        item.popularity = o.optDouble("popularity", 0d);
+        item.knownFor = TmdbPerson.parseKnownFor(o.optJSONArray("known_for"), 2);
+        return item;
+    }
+
+    private static TmdbVideoItem parseVideo(JSONObject o, String mediaType) {
+        long id = o.optLong("id", 0L);
+        if (id <= 0) return null;
+        boolean tv = "tv".equals(mediaType);
+        TmdbVideoItem v = new TmdbVideoItem();
+        v.tmdbId = id;
+        v.mediaType = mediaType;
+        v.title = PinText.safe(o.optString(tv ? "name" : "title", ""));
+        v.originalTitle = PinText.safe(o.optString(tv ? "original_name" : "original_title", ""));
+        if (v.title.isEmpty()) v.title = v.originalTitle;
+        if (v.title.isEmpty()) return null;
+        v.posterPath = PinText.safe(o.optString("poster_path", ""));
+        v.year = parseYear(o.optString(tv ? "first_air_date" : "release_date", ""));
+        v.overview = PinText.safe(o.optString("overview", ""));
+        v.voteAvg = o.optDouble("vote_average", 0d);
+        return v;
+    }
+
+    private static int parseYear(String date) {
+        if (TextUtils.isEmpty(date) || date.length() < 4) return 0;
+        try {
+            return Integer.parseInt(date.substring(0, 4));
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+}

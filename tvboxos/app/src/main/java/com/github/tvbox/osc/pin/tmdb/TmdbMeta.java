@@ -26,6 +26,9 @@ public final class TmdbMeta implements Serializable {
     public List<String> genres = new ArrayList<>();
     public List<String> directors = new ArrayList<>();
     public List<String> cast = new ArrayList<>();
+    /** v3.1.4：导演/主演带 TMDB id 的引用（与 {@link #directors}/{@link #cast} 姓名列表同步）。 */
+    public List<TmdbPersonRef> directorRefs = new ArrayList<>();
+    public List<TmdbPersonRef> castRefs = new ArrayList<>();
 
     public boolean isMovie() {
         return "movie".equals(mediaType);

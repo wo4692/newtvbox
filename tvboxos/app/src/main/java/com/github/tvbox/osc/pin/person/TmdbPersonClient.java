@@ -76,9 +76,11 @@ public final class TmdbPersonClient {
                 item.id = id;
                 item.name = PinText.safe(o.optString("name", ""));
                 item.originalName = PinText.safe(o.optString("original_name", ""));
+                item.enName = TmdbPerson.firstAlsoKnownAs(o.optJSONArray("also_known_as"));
                 item.profilePath = PinText.safe(o.optString("profile_path", ""));
                 item.knownForDepartment = PinText.safe(o.optString("known_for_department", ""));
                 item.popularity = o.optDouble("popularity", 0d);
+                item.knownFor = TmdbPerson.parseKnownFor(o.optJSONArray("known_for"), 2);
                 out.add(item);
             }
         }

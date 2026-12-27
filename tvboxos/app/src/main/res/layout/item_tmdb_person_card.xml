@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1.4 TMDB 搜索影人大卡片：头像放大到 vs_80，姓名/副文案 2 行换行不截断 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="@dimen/vs_80"
-    android:layout_height="@dimen/vs_90"
-    android:layout_marginRight="@dimen/vs_10"
+    android:layout_width="@dimen/vs_130"
+    android:layout_height="wrap_content"
     android:background="@drawable/shape_user_focus"
     android:focusable="true"
     android:focusableInTouchMode="true"
     android:gravity="center_horizontal"
     android:orientation="vertical"
-    android:padding="@dimen/vs_5">
+    android:padding="@dimen/vs_8">
 
     <ImageView
         android:id="@+id/ivPersonAvatar"
-        android:layout_width="@dimen/vs_50"
-        android:layout_height="@dimen/vs_50"
+        android:layout_width="@dimen/vs_80"
+        android:layout_height="@dimen/vs_80"
         android:background="@color/color_32364E"
         android:contentDescription="@null"
         android:scaleType="centerCrop" />
@@ -26,29 +26,48 @@
         android:ellipsize="end"
         android:focusable="false"
         android:gravity="center"
-        android:singleLine="true"
+        android:includeFontPadding="false"
+        android:maxLines="2"
+        android:minLines="2"
         android:textColor="@color/color_FFFFFF"
-        android:textSize="@dimen/ts_18" />
+        android:textSize="@dimen/ts_20"
+        android:textStyle="bold" />
 
     <TextView
         android:id="@+id/tvPersonSub"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_2"
         android:ellipsize="end"
         android:focusable="false"
         android:gravity="center"
-        android:singleLine="true"
+        android:includeFontPadding="false"
+        android:maxLines="2"
         android:textColor="@color/color_BBFFFFFF"
-        android:textSize="@dimen/ts_12" />
+        android:textSize="@dimen/ts_14" />
 
     <TextView
         android:id="@+id/tvPersonDept"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_2"
         android:ellipsize="end"
         android:focusable="false"
         android:gravity="center"
-        android:singleLine="true"
+        android:includeFontPadding="false"
+        android:maxLines="1"
         android:textColor="@color/color_02F8E1"
+        android:textSize="@dimen/ts_12" />
+
+    <TextView
+        android:id="@+id/tvPersonKnown"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:focusable="false"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:maxLines="2"
+        android:textColor="@color/color_6CFFFFFF"
         android:textSize="@dimen/ts_12" />
 </LinearLayout>

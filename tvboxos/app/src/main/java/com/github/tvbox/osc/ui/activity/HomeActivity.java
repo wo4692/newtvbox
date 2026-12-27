@@ -152,6 +152,9 @@ public class HomeActivity extends BaseActivity {
     }
 
     boolean useCacheConfig = false;
+    // v3.1.4-R1：是否跳过“自动进入直播”判断。仅当 extras 显式带 useCache（如设置页改动返回）时同步赋值，
+    // 冷启动 / 显式 useCache=false / restartApp() 默认 false，仍按 DEFAULT_LOAD_LIVE 自动跳直播。
+    private boolean skipAutoLive = false;
 
     @Override
     protected void init() {
@@ -160,11 +163,16 @@ public class HomeActivity extends BaseActivity {
         ControlManager.get().startServer();
         initView();
         initViewModel();
-        useCacheConfig = false;
+        // v3.1.4-B/R1：默认复用已缓存配置（不每次启动重复拉取）；仅显式带 useCache extra 时覆盖，并解耦自动直播开关
+        useCacheConfig = true;
+        skipAutoLive = false;
         Intent intent = getIntent();
         if (intent != null && intent.getExtras() != null) {
             Bundle bundle = intent.getExtras();
-            useCacheConfig = bundle.getBoolean("useCache", false);
+            if (bundle.containsKey("useCache")) {
+                useCacheConfig = bundle.getBoolean("useCache", true);
+                skipAutoLive = useCacheConfig;
+            }
         }
         initData();
     }
@@ -373,7 +381,7 @@ public class HomeActivity extends BaseActivity {
             } else {
                 LOG.e("无");
             }
-            if (!useCacheConfig && Hawk.get(HawkConfig.DEFAULT_LOAD_LIVE, false)) {
+            if (!skipAutoLive && Hawk.get(HawkConfig.DEFAULT_LOAD_LIVE, false)) {
                 jumpActivity(LivePlayActivity.class);
             }
             return;

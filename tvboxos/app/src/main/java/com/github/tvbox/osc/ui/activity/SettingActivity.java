@@ -184,22 +184,23 @@ public class SettingActivity extends BaseActivity {
     public void onBackPressed() {
         if (currentApi.equals(Hawk.get(HawkConfig.API_URL, ""))) {
             if (homeRec != Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC)) {
-                jumpActivity(HomeActivity.class, createBundle());
+                jumpActivity(HomeActivity.class, createBundle(true));
             }else if(!currentLiveApi.equals(Hawk.get(HawkConfig.LIVE_API_URL, ""))){
-                jumpActivity(HomeActivity.class, createBundle());
+                jumpActivity(HomeActivity.class, createBundle(true));
             }
         } else {
+            // v3.1.4-B：API 地址变更 → 显式 useCache=false 强制拉取一次新配置并回写缓存
             AppManager.getInstance().finishActivity(HomeActivity.class);
-            jumpActivity(HomeActivity.class);
+            jumpActivity(HomeActivity.class, createBundle(false));
             finish();
             return;
         }
         super.onBackPressed();
     }
 
-    private Bundle createBundle() {
+    private Bundle createBundle(boolean useCache) {
         Bundle bundle = new Bundle();
-        bundle.putBoolean("useCache", true);
+        bundle.putBoolean("useCache", useCache);
         return bundle;
     }
 }
