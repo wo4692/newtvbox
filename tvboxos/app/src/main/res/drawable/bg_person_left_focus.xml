@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1.6 人物页左栏滚动区：获得焦点时显示描边，提示可用上下键滚动简介 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape>
+            <corners android:radius="10mm" />
+            <stroke android:width="2mm" android:color="@color/color_FFFFFF" />
+            <solid android:color="#1AFFFFFF" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <corners android:radius="10mm" />
+            <solid android:color="@android:color/transparent" />
+        </shape>
+    </item>
+</selector>

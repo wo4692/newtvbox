@@ -181,7 +181,6 @@ public class WorkDetailActivity extends BaseActivity {
         seedVodName = meta.title;
         // seed 原接口字段（TMDB 不可用/失败时用它填同一布局）
         String seedTitle = meta.title;
-        String seedDes = safe(b.getString(WorkEntry.WD_SEED_DES, ""));
         String seedType = safe(b.getString(WorkEntry.WD_SEED_TYPE, ""));
         String seedArea = safe(b.getString(WorkEntry.WD_SEED_AREA, ""));
         String seedLang = safe(b.getString(WorkEntry.WD_SEED_LANG, ""));
@@ -192,7 +191,8 @@ public class WorkDetailActivity extends BaseActivity {
 
         if (meta.year <= 0 && seedYear > 0) meta.year = seedYear;
         if (TextUtils.isEmpty(meta.poster) && !seedPic.isEmpty()) meta.poster = seedPic;
-        meta.overview = seedDes;
+        // v3.1.6：详情页简介仅使用 TMDB 简介（MetaResolver 用 TMDB overview/overviewEn 覆盖）；
+        // 原接口 seed 的简介（seedDes）不再采用，属于脏数据。
         if (TextUtils.isEmpty(meta.workType) && !seedType.isEmpty()) meta.workType = mapSeedType(seedType);
         if (!TextUtils.isEmpty(seedDirector)) meta.directors = splitNames(seedDirector);
         if (!TextUtils.isEmpty(seedActor)) meta.cast = splitNames(seedActor);

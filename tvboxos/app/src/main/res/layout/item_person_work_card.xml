@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1.6 人物页右栏代表作卡片（横向一列，每区 3 部代表作 + 全部） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="@dimen/vs_160"
+    android:layout_height="@dimen/vs_280"
+    android:background="@drawable/shape_user_focus"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:orientation="vertical"
+    android:padding="@dimen/vs_6">
+
+    <ImageView
+        android:id="@+id/ivWorkPoster"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/vs_220"
+        android:background="@color/color_32364E"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop" />
+
+    <TextView
+        android:id="@+id/tvWorkTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_5"
+        android:ellipsize="end"
+        android:focusable="false"
+        android:includeFontPadding="false"
+        android:singleLine="true"
+        android:textColor="@color/color_FFFFFF"
+        android:textSize="@dimen/ts_16" />
+
+    <TextView
+        android:id="@+id/tvWorkSub"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_2"
+        android:ellipsize="end"
+        android:focusable="false"
+        android:includeFontPadding="false"
+        android:singleLine="true"
+        android:textColor="@color/color_BBFFFFFF"
+        android:textSize="@dimen/ts_12" />
+</LinearLayout>

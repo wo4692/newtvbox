@@ -264,7 +264,8 @@ public final class MetaResolver {
         }
         String backdrop = t.backdropUrl();
         if (!TextUtils.isEmpty(backdrop)) m.backdrop = backdrop;
-        String overview = t.pickOverview(m.overview);
+        // v3.1.6：简介仅用 TMDB（zh-CN overview → en-US overview 回退）；不回退原接口/本地 seed 简介
+        String overview = t.pickOverview("");
         if (!TextUtils.isEmpty(overview)) m.overview = overview;
         String title = t.pickTitle(m.title);
         if (!TextUtils.isEmpty(title)) m.title = title;

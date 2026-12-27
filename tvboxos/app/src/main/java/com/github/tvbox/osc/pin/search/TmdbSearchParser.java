@@ -57,7 +57,7 @@ public final class TmdbSearchParser {
                 if (!videoMap.containsKey(key)) videoMap.put(key, v);
             }
         }
-        out.persons = sortPersons(personMap.values());
+        out.persons = prunePersons(sortPersons(personMap.values()));
         for (TmdbVideoItem v : videoMap.values()) {
             out.videos.add(v);
             if (v.isTv()) out.tvs.add(v);
@@ -80,7 +80,7 @@ public final class TmdbSearchParser {
             if (!matchQuery(qNorm, item.name, item.originalName, item.enName)) continue;
             if (!map.containsKey(item.id)) map.put(item.id, item);
         }
-        out.addAll(sortPersons(map.values()));
+        out.addAll(prunePersons(sortPersons(map.values())));
         return out;
     }
 
@@ -96,6 +96,23 @@ public final class TmdbSearchParser {
                 return a.id < b.id ? -1 : (a.id == b.id ? 0 : 1);
             }
         });
+        return out;
+    }
+
+    /**
+     * v3.1.6：影人区只保留有 TMDB 头像的条目。TMDB 人物搜索常混入同名的低热度脏条目
+     * （无头像、代表作是无关节目/工种），例如搜索「刘德华」会带出 2 个无头像同名条目；
+     * 有头像条目存在时全部剔除无头像条目，全都没有头像时只保留排序第一（热度最高）的一条。
+     */
+    private static List<TmdbPerson.Item> prunePersons(List<TmdbPerson.Item> sorted) {
+        List<TmdbPerson.Item> out = new ArrayList<>();
+        if (sorted == null || sorted.isEmpty()) return out;
+        List<TmdbPerson.Item> withProfile = new ArrayList<>();
+        for (TmdbPerson.Item it : sorted) {
+            if (it != null && !TextUtils.isEmpty(it.profilePath)) withProfile.add(it);
+        }
+        if (!withProfile.isEmpty()) return withProfile;
+        out.add(sorted.get(0));
         return out;
     }
 

@@ -3,9 +3,11 @@ package com.github.tvbox.osc.pin.person;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.recyclerview.widget.RecyclerView;
@@ -17,38 +19,52 @@ import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
-import com.github.tvbox.osc.ui.dialog.DescDialog;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.ImgUtil;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import me.jessyan.autosize.utils.AutoSizeUtils;
 
 /**
- * v3.1.2 TMDB 影人详情页：中文名 → 英文名 → 原文名、简介（中文空取 en-US）、
- * 生日 / 出生地 / 已知领域与参演电影 / 电视剧（区分演员 / 导演）。
+ * v3.1.6 TMDB 影人详情页：
+ * 左栏资料 + 完整简介（可聚焦 ScrollView，遥控器上下键滚动，不再截断）；
+ * 右栏上半「电影代表作」、右下「电视剧代表作」，各一行横向卡片（最多 3 部代表作 + 末尾「全部」），
+ * 点击「全部」进入 {@link PersonCreditsActivity} 全屏海报网格页；
+ * 左右键在左栏与右栏间切换，上下键在电影 / 电视剧两区之间移动。
  */
 public class PersonDetailActivity extends BaseActivity {
 
+    private ScrollView leftScroll;
     private ImageView ivProfile;
     private TextView tvPersonName;
     private TextView tvPersonAltNames;
     private TextView tvPersonInfo;
     private TextView tvPersonBio;
-    private TextView tvCreditsHeader;
-    private TvRecyclerView rvCredits;
+    private TextView tvMovieHeader;
+    private TextView tvTvHeader;
+    private TextView tvMovieEmpty;
+    private TextView tvTvEmpty;
+    private TvRecyclerView rvMovies;
+    private TvRecyclerView rvTvs;
     private ProgressBar pbPersonLoading;
     private View llPersonError;
     private TextView tvPersonError;
     private TextView btnPersonBack;
-    private TmdbCreditAdapter creditAdapter;
+
+    private PersonWorkAdapter movieAdapter;
+    private PersonWorkAdapter tvAdapter;
 
     private long personId;
     private String initialName = "";
+    private String currentName = "";
     private boolean destroyed;
+
+    /** 每个分区最多展示的代表作数量。 */
+    private static final int TOP_CREDITS = 3;
 
     @Override
     protected int getLayoutResID() {
@@ -61,6 +77,7 @@ public class PersonDetailActivity extends BaseActivity {
         Bundle b = intent == null ? null : intent.getExtras();
         personId = b == null ? 0L : b.getLong(PersonEntry.EXTRA_PERSON_ID, 0L);
         initialName = b == null ? "" : PinText.safe(b.getString(PersonEntry.EXTRA_PERSON_NAME, ""));
+        currentName = initialName;
         bindViews();
         if (personId <= 0) {
             showError("人物信息加载失败");
@@ -93,13 +110,18 @@ public class PersonDetailActivity extends BaseActivity {
     }
 
     private void bindViews() {
+        leftScroll = findViewById(R.id.leftScroll);
         ivProfile = findViewById(R.id.ivProfile);
         tvPersonName = findViewById(R.id.tvPersonName);
         tvPersonAltNames = findViewById(R.id.tvPersonAltNames);
         tvPersonInfo = findViewById(R.id.tvPersonInfo);
         tvPersonBio = findViewById(R.id.tvPersonBio);
-        tvCreditsHeader = findViewById(R.id.tvCreditsHeader);
-        rvCredits = findViewById(R.id.rvCredits);
+        tvMovieHeader = findViewById(R.id.tvMovieHeader);
+        tvTvHeader = findViewById(R.id.tvTvHeader);
+        tvMovieEmpty = findViewById(R.id.tvMovieEmpty);
+        tvTvEmpty = findViewById(R.id.tvTvEmpty);
+        rvMovies = findViewById(R.id.rvPersonMovies);
+        rvTvs = findViewById(R.id.rvPersonTvs);
         pbPersonLoading = findViewById(R.id.pbPersonLoading);
         llPersonError = findViewById(R.id.llPersonError);
         tvPersonError = findViewById(R.id.tvPersonError);
@@ -111,29 +133,90 @@ public class PersonDetailActivity extends BaseActivity {
                 finish();
             }
         });
-        tvPersonBio.setOnClickListener(new View.OnClickListener() {
+
+        movieAdapter = new PersonWorkAdapter();
+        tvAdapter = new PersonWorkAdapter();
+        setupCreditsList(rvMovies, movieAdapter, "movie");
+        setupCreditsList(rvTvs, tvAdapter, "tv");
+
+        // 左栏：获得焦点后上下键直接滚动简介（滚到端点也不让焦点跳走）
+        final int scrollStep = AutoSizeUtils.mm2px(mContext, 120);
+        leftScroll.setOnKeyListener(new View.OnKeyListener() {
             @Override
-            public void onClick(View v) {
-                String bio = tvPersonBio.getText() == null ? "" : tvPersonBio.getText().toString();
-                if (TextUtils.isEmpty(bio) || "暂无简介".equals(bio)) return;
-                DescDialog dialog = new DescDialog(mContext);
-                dialog.setDescribe(bio);
-                dialog.show();
+            public boolean onKey(View v, int keyCode, KeyEvent event) {
+                if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) return false;
+                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    leftScroll.scrollBy(0, scrollStep);
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                    leftScroll.scrollBy(0, -scrollStep);
+                    return true;
+                }
+                return false;
             }
         });
 
-        creditAdapter = new TmdbCreditAdapter();
-        rvCredits.setHasFixedSize(false);
-        rvCredits.setLayoutManager(new V7LinearLayoutManager(mContext, 1, false));
-        rvCredits.setAdapter(creditAdapter);
-        creditAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+        // 遥控器焦点：左键进入左栏滚动区；上下键在电影 / 电视剧两区之间切换
+        rvMovies.setOnInBorderKeyEventListener(new TvRecyclerView.OnInBorderKeyEventListener() {
             @Override
-            public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+            public boolean onInBorderKeyEvent(int direction, View focused) {
+                if (direction == View.FOCUS_LEFT) {
+                    leftScroll.requestFocus();
+                    return true;
+                }
+                if (direction == View.FOCUS_DOWN && tvAdapter != null && !tvAdapter.getData().isEmpty()) {
+                    focusFirstWithRetry(rvTvs);
+                    return true;
+                }
+                return false;
+            }
+        });
+        rvTvs.setOnInBorderKeyEventListener(new TvRecyclerView.OnInBorderKeyEventListener() {
+            @Override
+            public boolean onInBorderKeyEvent(int direction, View focused) {
+                if (direction == View.FOCUS_LEFT) {
+                    leftScroll.requestFocus();
+                    return true;
+                }
+                if (direction == View.FOCUS_UP && movieAdapter != null && !movieAdapter.getData().isEmpty()) {
+                    focusFirstWithRetry(rvMovies);
+                    return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    /** 聚焦横向列表首项；列表项尚未挂载时 post 一次重试（避免首次方向键被吞）。 */
+    private void focusFirstWithRetry(final TvRecyclerView rv) {
+        if (focusFirst(rv)) return;
+        if (rv == null) return;
+        rv.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!destroyed && !isFinishing()) focusFirst(rv);
+            }
+        });
+    }
+
+    private void setupCreditsList(final TvRecyclerView rv, final PersonWorkAdapter adapter, final String mediaType) {
+        rv.setHasFixedSize(false);
+        rv.setLayoutManager(new V7LinearLayoutManager(mContext, 0, false));
+        rv.setAdapter(adapter);
+        rv.setNextFocusLeftId(R.id.leftScroll);
+        adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+            @Override
+            public void onItemClick(BaseQuickAdapter a, View view, int position) {
                 FastClickCheckUtil.check(view);
-                if (position < 0 || position >= creditAdapter.getData().size()) return;
-                Object item = creditAdapter.getData().get(position);
-                if (item instanceof TmdbCredit) {
-                    WorkEntry.openFromTmdbCredit(mContext, (TmdbCredit) item, WorkEntry.FROM_PERSON);
+                if (destroyed || position < 0 || position >= adapter.getData().size()) return;
+                PersonWorkAdapter.Row row = adapter.getData().get(position);
+                if (row == null) return;
+                if (row.type == PersonWorkAdapter.TYPE_ALL) {
+                    PersonEntry.openCredits(mContext, personId,
+                            TextUtils.isEmpty(currentName) ? initialName : currentName, mediaType);
+                } else if (row.type == PersonWorkAdapter.TYPE_WORK && row.credit != null) {
+                    WorkEntry.openFromTmdbCredit(mContext, row.credit, WorkEntry.FROM_PERSON);
                 }
             }
         });
@@ -156,7 +239,9 @@ public class PersonDetailActivity extends BaseActivity {
         llPersonError.setVisibility(View.GONE);
 
         List<String> names = d.nameLines();
-        tvPersonName.setText(names.isEmpty() ? initialName : names.get(0));
+        String displayName = names.isEmpty() ? initialName : names.get(0);
+        currentName = displayName;
+        tvPersonName.setText(displayName);
         StringBuilder alt = new StringBuilder();
         for (int i = 1; i < names.size(); i++) {
             if (alt.length() > 0) alt.append('\n');
@@ -175,8 +260,15 @@ public class PersonDetailActivity extends BaseActivity {
         appendInfo(info, "已知领域", TmdbPerson.departmentLabel(d.knownForDepartment));
         tvPersonInfo.setText(info.toString());
 
+        // v3.1.6：简介全文展示（不再 maxLines 截断），左栏 ScrollView 获得焦点后可用上下键滚动
         String bio = d.pickBiography();
         tvPersonBio.setText(TextUtils.isEmpty(bio) ? "暂无简介" : bio);
+        leftScroll.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!destroyed && !isFinishing() && leftScroll != null) leftScroll.scrollTo(0, 0);
+            }
+        });
 
         String url = TextUtils.isEmpty(d.profilePath) ? "" : (PinConfig.IMG_POSTER_HD + d.profilePath);
         int w = profileWidthPx();
@@ -189,23 +281,86 @@ public class PersonDetailActivity extends BaseActivity {
                     d.pickName(), ImageView.ScaleType.FIT_CENTER);
         }
 
-        creditAdapter.setNewData(TmdbCreditAdapter.buildRows(d.movieCredits, d.tvCredits));
-        tvCreditsHeader.setText("参演作品 · 电影 " + d.movieCredits.size()
-                + " / 电视剧 " + d.tvCredits.size());
-        rvCredits.post(new Runnable() {
+        int movieN = bindSection(movieAdapter, rvMovies, tvMovieHeader, tvMovieEmpty,
+                "电影代表作", tvEmptyFor("movie"), d.movieCredits);
+        int tvN = bindSection(tvAdapter, rvTvs, tvTvHeader, tvTvEmpty,
+                "电视剧代表作", tvEmptyFor("tv"), d.tvCredits);
+
+        // 焦点链：左栏按右键进入有内容的右栏分区（上下切换由 OnInBorderKeyEventListener 负责）
+        leftScroll.setNextFocusRightId(movieN > 0 ? R.id.rvPersonMovies
+                : (tvN > 0 ? R.id.rvPersonTvs : View.NO_ID));
+
+        final boolean hasMovie = movieN > 0;
+        final boolean hasTv = tvN > 0;
+        rvMovies.post(new Runnable() {
             @Override
             public void run() {
                 if (destroyed || isFinishing()) return;
-                if (creditAdapter.getData().size() <= 1) return;
-                // I1：第 0 项是不可聚焦的分区标题，首个可聚焦作品在第 1 项
-                rvCredits.setSelectedPosition(1);
-                RecyclerView.ViewHolder vh = rvCredits.findViewHolderForAdapterPosition(1);
-                View firstCredit = vh == null ? null : vh.itemView;
-                if (firstCredit == null || !firstCredit.requestFocus()) {
-                    rvCredits.requestFocus();
+                if (hasMovie) {
+                    if (!focusFirst(rvMovies)) rvMovies.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!destroyed && !isFinishing()) focusFirst(rvMovies);
+                        }
+                    });
+                } else if (hasTv) {
+                    if (!focusFirst(rvTvs)) rvTvs.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!destroyed && !isFinishing()) focusFirst(rvTvs);
+                        }
+                    });
+                } else {
+                    leftScroll.requestFocus();
                 }
             }
         });
+    }
+
+    private static String tvEmptyFor(String mediaType) {
+        return "tv".equals(mediaType) ? "暂无参演电视剧" : "暂无参演电影";
+    }
+
+    /**
+     * 绑定一个分区：标题「电影代表作（N）」/「电视剧代表作（N）」，行数据 = 前 3 部代表作 + 末尾「全部」。
+     *
+     * @return 该分区作品总数
+     */
+    private int bindSection(PersonWorkAdapter adapter, TvRecyclerView rv, TextView header, TextView empty,
+                            String title, String emptyText, List<TmdbCredit> credits) {
+        int n = credits == null ? 0 : credits.size();
+        header.setText(title + "（" + n + "）");
+        if (n == 0) {
+            adapter.setNewData(new ArrayList<PersonWorkAdapter.Row>());
+            rv.setVisibility(View.GONE);
+            empty.setText(emptyText);
+            empty.setVisibility(View.VISIBLE);
+            return 0;
+        }
+        List<PersonWorkAdapter.Row> rows = new ArrayList<PersonWorkAdapter.Row>();
+        for (int i = 0; i < n && i < TOP_CREDITS; i++) {
+            TmdbCredit c = credits.get(i);
+            if (c != null) rows.add(PersonWorkAdapter.Row.work(c));
+        }
+        rows.add(PersonWorkAdapter.Row.all(n));
+        adapter.setNewData(rows);
+        rv.setVisibility(View.VISIBLE);
+        empty.setVisibility(View.GONE);
+        return n;
+    }
+
+    /** 聚焦横向列表第一个卡片：setSelectedPosition + 直接对 itemView requestFocus，失败时重试一次。 */
+    private static boolean focusFirst(TvRecyclerView rv) {
+        if (rv == null || rv.getAdapter() == null || rv.getAdapter().getItemCount() <= 0) return false;
+        rv.setSelectedPosition(0);
+        RecyclerView.ViewHolder vh = rv.findViewHolderForAdapterPosition(0);
+        View first = vh == null ? null : vh.itemView;
+        if (first != null && first.requestFocus()) return true;
+        try {
+            rv.setSelection(0);
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     /** 左栏（weight 42）16:9 头像区可用宽度，与影片简介页口径一致。 */
@@ -227,6 +382,7 @@ public class PersonDetailActivity extends BaseActivity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        leftScroll = null;
         super.onDestroy();
     }
 }

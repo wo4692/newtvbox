@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- v3.1.4 TMDB 搜索影视卡片：竖海报 + 标题 2 行换行（不 singleLine/marquee）+ 年份/类型标签/评分 -->
+<!-- v3.1.6 影视卡片：宽度铺满网格列（7 列），2:3 竖海报的左右留白缩小到卡片内边距，不再出现大间隔 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
