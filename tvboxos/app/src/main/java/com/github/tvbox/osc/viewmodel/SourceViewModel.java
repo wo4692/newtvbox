@@ -277,6 +277,15 @@ public class SourceViewModel extends ViewModel {
                     Future<String> future = executor.submit(new Callable<String>() {
                         @Override
                         public String call() throws Exception {
+                            // v3.1.5：豆瓣导航源（./js/豆瓣.js）的分类/筛选走原生实现，
+                            // 不再依赖 QuickJS 脚本与 net.js/_http 同步回调；失败再回退 JS 爬虫。
+                            if (com.github.tvbox.osc.pin.douban.DoubanSource.isDouban(sourceBean)) {
+                                try {
+                                    return com.github.tvbox.osc.pin.douban.DoubanSource.homeJson();
+                                } catch (Throwable th) {
+                                    LOG.i("echo-douban-native-home-error--" + th.getMessage());
+                                }
+                            }
                             Spider sp = ApiConfig.get().getCSP(sourceBean);
                             String json = sp.homeContent(true);
 //                            LOG.i("echo--getSort :" + json);
@@ -492,11 +501,6 @@ public class SourceViewModel extends ViewModel {
                 @Override
                 public void run() {
                     try {
-                        Spider sp = ApiConfig.get().getCSP(homeSourceBean);
-                        if (sp == null) {
-                            listResult.postValue(null);
-                            return;
-                        }
                         syncDoubanHistory(homeSourceBean, sortData.id, page);
                         // v3.1.1：恢复 TVBox 原版站点分类查询（type==3 不再走 CategoryFilterHelper 的多选交集/评分补拉）
                         final HashMap<String, String> extend = new HashMap<>();
@@ -506,20 +510,39 @@ public class SourceViewModel extends ViewModel {
                                 extend.put(e.getKey(), e.getValue());
                             }
                         }
-                        ExecutorService executor = Executors.newSingleThreadExecutor();
-                        Future<String> future = executor.submit(new Callable<String>() {
-                            @Override
-                            public String call() throws Exception {
-                                return sp.categoryContent(sortData.id, page + "", true, extend);
-                            }
-                        });
+                        // v3.1.5：豆瓣导航源的分类列表走原生实现（与 js/豆瓣.js 同接口、同字段），
+                        // 避免 QuickJS 脚本链路在真机上取不到数据导致「热播/榜单」全部显示没找到数据；
+                        // 原生失败时再回退原 JS 爬虫。
                         String raw = null;
-                        try {
-                            raw = future.get(homeSourceBean.getPlayTimeoutSeconds(), TimeUnit.SECONDS);
-                        } catch (Throwable ignored) {
-                            future.cancel(true);
-                        } finally {
-                            executor.shutdown();
+                        if (com.github.tvbox.osc.pin.douban.DoubanSource.isDouban(homeSourceBean)
+                                && com.github.tvbox.osc.pin.douban.DoubanSource.supportsCategory(sortData.id)) {
+                            try {
+                                raw = com.github.tvbox.osc.pin.douban.DoubanSource.categoryJson(sortData.id, page, extend);
+                            } catch (Throwable th) {
+                                LOG.i("echo-douban-native-category-error--" + sortData.id + "--" + th.getMessage());
+                                raw = null;
+                            }
+                        }
+                        if (TextUtils.isEmpty(raw)) {
+                            Spider sp = ApiConfig.get().getCSP(homeSourceBean);
+                            if (sp == null) {
+                                listResult.postValue(null);
+                                return;
+                            }
+                            ExecutorService executor = Executors.newSingleThreadExecutor();
+                            Future<String> future = executor.submit(new Callable<String>() {
+                                @Override
+                                public String call() throws Exception {
+                                    return sp.categoryContent(sortData.id, page + "", true, extend);
+                                }
+                            });
+                            try {
+                                raw = future.get(homeSourceBean.getPlayTimeoutSeconds(), TimeUnit.SECONDS);
+                            } catch (Throwable ignored) {
+                                future.cancel(true);
+                            } finally {
+                                executor.shutdown();
+                            }
                         }
                         if (TextUtils.isEmpty(raw)) {
                             listResult.postValue(null);
