@@ -217,7 +217,7 @@ public class SearchActivity extends BaseActivity {
                 mGridView, new com.github.tvbox.osc.pin.person.PinPersonStripController.Callback() {
                     @Override
                     public void onPersonState(boolean hasPersons, boolean finished) {
-                        applyPinSearchState();
+                        applySearchState();
                     }
                 });
         searchAdapter = new SearchAdapter();
@@ -579,10 +579,13 @@ public class SearchActivity extends BaseActivity {
 
     // ---------------- v3.1.0 片库搜索 ----------------
 
-    private int pinSearchSeq = 0;
+    private int searchSeq = 0;
     private com.github.tvbox.osc.pin.person.PinPersonStripController personStrip;
-    private boolean pinMovieDone = true;
-    private boolean pinHasMovies = false;
+    /** v3.1.3 统一状态机：影片结果结束标记 / 是否有影片结果（全源与片库调试共用）。 */
+    private boolean moviesDone = true;
+    private boolean hasMovies = false;
+    /** 审查 O-SRCH-01：空态只展示一次（影片/影人两路结束各触发一次裁决时不重复 showEmpty）。 */
+    private boolean emptyShown = false;
 
     /** 切到片库搜索前，停掉可能仍在跑的旧逐站点搜索任务。 */
     private void resetLegacySearchState() {
@@ -608,9 +611,10 @@ public class SearchActivity extends BaseActivity {
     }
 
     private void searchByPin(String title) {
-        final int seq = ++pinSearchSeq;
-        pinMovieDone = false;
-        pinHasMovies = false;
+        final int seq = ++searchSeq;
+        moviesDone = false;
+        hasMovies = false;
+        emptyShown = false;
         resetLegacySearchState();
         mGridView.setAdapter(pinSearchAdapter);
         pinSearchAdapter.setNewData(new ArrayList<com.github.tvbox.osc.pin.model.PinWork>());
@@ -623,25 +627,25 @@ public class SearchActivity extends BaseActivity {
                     @Override
                     public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result,
                                          com.github.tvbox.osc.pin.api.PinException error) {
-                        if (isFinishing() || seq != pinSearchSeq) return;
-                        pinMovieDone = true;
-                        pinHasMovies = result != null && error == null
+                        if (isFinishing() || seq != searchSeq) return;
+                        moviesDone = true;
+                        hasMovies = result != null && error == null
                                 && result.works != null && !result.works.isEmpty();
                         // 审查 N2：失败（有 error）与「无结果」区分开，失败给出友好文案提示
                         if (error != null || result == null) {
                             String msg = com.github.tvbox.osc.pin.PinText.friendlyError(
                                     error == null ? "" : error.getMessage(),
                                     "网络或服务异常，请重试");
-                            applyPinSearchState();
+                            applySearchState();
                             Toast.makeText(mContext, "搜索失败：" + msg, Toast.LENGTH_LONG).show();
                             return;
                         }
-                        if (!pinHasMovies) {
-                            applyPinSearchState();
+                        if (!hasMovies) {
+                            applySearchState();
                             return;
                         }
                         pinSearchAdapter.setNewData(new ArrayList<>(result.works));
-                        applyPinSearchState();
+                        applySearchState();
                     }
                 };
         // v3.1.2：影人搜索与影片搜索并行，失败静默降级
@@ -651,7 +655,7 @@ public class SearchActivity extends BaseActivity {
                 new com.github.tvbox.osc.pin.local.LocalLibrary.SearchCallback() {
                     @Override
                     public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result, Throwable error) {
-                        if (isFinishing() || seq != pinSearchSeq) return;
+                        if (isFinishing() || seq != searchSeq) return;
                         if (error != null || result == null) {
                             com.github.tvbox.osc.pin.api.PinRepository.search(title, 20, 0, legacyCb);
                             return;
@@ -661,18 +665,30 @@ public class SearchActivity extends BaseActivity {
                 });
     }
 
-    /** 影片与影人均结束后统一裁决页面状态；影人失败绝不覆盖影片状态。 */
-    private void applyPinSearchState() {
-        if (isFinishing() || personStrip == null) return;
-        if (!pinMovieDone || !personStrip.isDone()) return;
-        if (pinHasMovies) {
+    /**
+     * v3.1.3 统一状态机：影片与影人均结束后裁决页面状态；影人失败绝不覆盖影片状态。
+     * 1) 影片有结果 → 网格可见；2) 影片空但影人有 → 只展示影人区（不显空态）；3) 全空 → 空态。
+     */
+    private void applySearchState() {
+        if (isFinishing()) return;
+        // 审查 O-SRCH-02：无影人条（布局缺失）时视为影人已结束，避免页面永久停在加载态
+        boolean personDone = personStrip == null || personStrip.isDone();
+        if (!moviesDone || !personDone) return;
+        if (hasMovies) {
+            emptyShown = false;
             showSuccess();
             mGridView.setVisibility(View.VISIBLE);
-        } else if (personStrip.hasPersons()) {
+        } else if (personStrip != null && personStrip.hasPersons()) {
+            emptyShown = false;
             showSuccess();
             mGridView.setVisibility(View.INVISIBLE);
         } else {
-            showEmpty();
+            mGridView.setVisibility(View.INVISIBLE);
+            // 审查 O-SRCH-01：两路都结束时可能各触发一次，空态只展示一次
+            if (!emptyShown) {
+                emptyShown = true;
+                showEmpty();
+            }
         }
     }
 
@@ -883,17 +899,23 @@ public class SearchActivity extends BaseActivity {
 
         this.searchTitle = title;
         mGridView.setVisibility(View.INVISIBLE);
-        if (!com.github.tvbox.osc.pin.PinConfig.legacySiteSearch()) {
-            // v3.1.0：默认走片库搜索（旧逐站点搜索停用，PIN_LEGACY_SEARCH=true 可一键回滚）
+        if (com.github.tvbox.osc.pin.PinConfig.pinLibrarySearch()) {
+            // v3.1.3：片库搜索仅作为调试/离线开关（pin_library_search=true），默认走全部片源
             searchByPin(title);
             return;
         }
-        // I6：回滚态取消影人条与在途回调，避免残留覆盖逐站点搜索状态
-        if (personStrip != null) personStrip.cancel();
-        pinMovieDone = true;
-        pinHasMovies = false;
-        // 回滚态：恢复旧的「指定搜索源」按钮
+        // v3.1.3：默认全部片源搜索；影人搜索与影片搜索并行，失败静默降级
+        moviesDone = false;
+        hasMovies = false;
+        emptyShown = false;
+        final int seq = ++searchSeq;
+        if (personStrip != null) {
+            personStrip.cancel();
+            personStrip.submit(title, seq);
+        }
+        // 恢复原版「指定搜索源」入口与全源卡片适配器
         if (tvSearchCheckboxBtn != null) tvSearchCheckboxBtn.setVisibility(View.VISIBLE);
+        if (mGridView.getAdapter() != searchAdapter) mGridView.setAdapter(searchAdapter);
         searchAdapter.setNewData(new ArrayList<>());
         searchResult();
     }
@@ -958,7 +980,8 @@ public class SearchActivity extends BaseActivity {
         }
         if (searchTasks.size() <= 0) {
             Toast.makeText(mContext, "没有指定搜索源", Toast.LENGTH_SHORT).show();
-            showEmpty();
+            moviesDone = true;
+            applySearchState();
             return;
         }
         for (SearchTask task : searchTasks) {
@@ -973,6 +996,7 @@ public class SearchActivity extends BaseActivity {
 
     private void addSearchResults(List<Movie.Video> data) {
         if (data == null || data.isEmpty()) return;
+        hasMovies = true;
         if (searchAdapter.getData().size() > 0) {
             searchAdapter.addData(data);
         } else {
@@ -1207,9 +1231,8 @@ public class SearchActivity extends BaseActivity {
     private void finishSearchIfDone() {
         if (allRunCount.get() > 0) return;
         searchPaused = false;
-        if (searchAdapter.getData().size() <= 0) {
-            showEmpty();
-        }
+        moviesDone = true;
+        applySearchState();
         cancel();
         if (searchTimeoutExecutor != null) {
             searchTimeoutExecutor.shutdownNow();

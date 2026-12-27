@@ -112,7 +112,7 @@ public final class PinChannelMatcher {
                 seed.sourceName = bean == null ? seedSourceKey : bean.getName();
                 seed.badge = SourceManager.badge(bean);
                 seed.seed = true;
-                seed.note = "已绑定片源";
+                seed.note = "带入片源";
                 matched = 1;
                 cb.onChannel(seed);
                 cb.onProgress(matched, total, false, false);

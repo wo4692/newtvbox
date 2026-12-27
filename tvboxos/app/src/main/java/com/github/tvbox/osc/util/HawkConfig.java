@@ -70,8 +70,6 @@ public class HawkConfig {
     // ===== v3.1.0 片库 / 元数据（Settings 可覆盖）=====
     /** 片库 API Base（默认 https://api.truegrid.cc.cd） */
     public static final String PIN_API_BASE = "pin_api_base";
-    /** 回滚开关：true 时恢复旧「逐站点搜索」 */
-    public static final String PIN_LEGACY_SEARCH = "pin_legacy_search";
     /** 题材字典缓存：channel -> {ts, items:[{id,name}]}（7 天 TTL） */
     public static final String PIN_GENRE_CACHE_V1 = "pin_genre_cache_v1";
     /** 上次所选频道：movie / series / variety / anime */
@@ -84,6 +82,8 @@ public class HawkConfig {
     public static final String TMDB_ENABLED = "tmdb_enabled";
     /** v3.1.1 内置本地片库开关（默认 true；false 时回滚列表/搜索到旧路径） */
     public static final String PIN_LOCAL_LIB = "pin_local_lib";
+    /** v3.1.3 搜索默认全部片源；true 时切回片库调试搜索（默认 false） */
+    public static final String PIN_LIBRARY_SEARCH = "pin_library_search";
 
     public static boolean hotVodDelete;
 }

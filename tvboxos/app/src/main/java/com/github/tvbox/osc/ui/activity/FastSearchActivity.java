@@ -91,7 +91,6 @@ public class FastSearchActivity extends BaseActivity {
     private FastListAdapter spListAdapter;
     private String searchTitle = "";
     private HashMap<String, String> spNames;
-    private boolean isFilterMode = false;
     private String searchFilterKey = "";    // 过滤的key
     private HashMap<String, ArrayList<Movie.Video>> resultVods; // 搜索结果
     private final List<String> quickSearchWord = new ArrayList<>();
@@ -138,7 +137,7 @@ public class FastSearchActivity extends BaseActivity {
                 mGridView, new com.github.tvbox.osc.pin.person.PinPersonStripController.Callback() {
                     @Override
                     public void onPersonState(boolean hasPersons, boolean finished) {
-                        applyPinSearchState();
+                        applySearchUiState();
                     }
                 });
 
@@ -556,16 +555,17 @@ public class FastSearchActivity extends BaseActivity {
         showLoading();
         this.searchTitle = title;
         fenci();
-        mGridView.setVisibility(View.INVISIBLE);
-        mGridViewFilter.setVisibility(View.GONE);
         searchAdapter.setNewData(new ArrayList<>());
         searchAdapterFilter.setNewData(new ArrayList<>());
 
         selectedWordName = "";
         filterResult(SEARCH_ALL_NAME);
+        // 审查 G6：先重置站点筛选（filterResult 会置 VISIBLE），再在加载期隐藏网格，避免空网格闪现
+        mGridView.setVisibility(View.INVISIBLE);
+        mGridViewFilter.setVisibility(View.GONE);
         resultVods.clear();
         searchFilterKey = "";
-        isFilterMode = false;
+        emptyShown = false;
         spNames.clear();
         totalSearchCount.set(0);
         timedOutSearchCount.set(0);
@@ -574,16 +574,22 @@ public class FastSearchActivity extends BaseActivity {
         //写入历史记录
         HistoryHelper.setSearchHistory(title);
 
-        if (!com.github.tvbox.osc.pin.PinConfig.legacySiteSearch()) {
-            // v3.1.0：默认走片库搜索（保留分词，隐藏站点筛选 chip 行）
+        if (com.github.tvbox.osc.pin.PinConfig.pinLibrarySearch()) {
+            // v3.1.3：片库搜索仅作为调试/离线开关（pin_library_search=true），默认走全部片源
             searchByPin(title);
             return;
         }
-        // I6：回滚态取消影人条与在途回调，避免残留覆盖逐站点搜索状态
-        if (personStrip != null) personStrip.cancel();
-        pinMovieDone = true;
-        pinHasMovies = false;
+        // v3.1.3：默认全部片源搜索；影人搜索与影片搜索并行，失败静默降级
+        moviesDone = false;
+        hasMovies = false;
         pinMode = false;
+        final int seq = ++searchSeq;
+        if (personStrip != null) {
+            personStrip.cancel();
+            personStrip.submit(title, seq);
+        }
+        // 撤掉片库模式隐藏：恢复站点筛选 chip / 分词条 / 左侧词列与全源卡片适配器
+        if (mGridView.getAdapter() != searchAdapter) mGridView.setAdapter(searchAdapter);
         if (mGridViewWord != null) mGridViewWord.setVisibility(View.VISIBLE);
         if (mGridViewWordFenci != null) mGridViewWordFenci.setVisibility(View.VISIBLE);
         if (llWord != null) llWord.setVisibility(View.VISIBLE);
@@ -593,11 +599,14 @@ public class FastSearchActivity extends BaseActivity {
     // ---------------- v3.1.0 片库搜索 ----------------
 
     private com.github.tvbox.osc.pin.ui.adapter.PinSearchAdapter pinSearchAdapter;
-    private int pinSearchSeq = 0;
+    private int searchSeq = 0;
     private boolean pinMode = false;
     private com.github.tvbox.osc.pin.person.PinPersonStripController personStrip;
-    private boolean pinMovieDone = true;
-    private boolean pinHasMovies = false;
+    /** v3.1.3 统一状态机：影片结果结束标记 / 是否有影片结果（全源与片库调试共用）。 */
+    private boolean moviesDone = true;
+    private boolean hasMovies = false;
+    /** 审查 O-SRCH-01：空态只展示一次。 */
+    private boolean emptyShown = false;
 
     private void ensurePinAdapter() {
         if (pinSearchAdapter != null) return;
@@ -615,10 +624,11 @@ public class FastSearchActivity extends BaseActivity {
     }
 
     private void searchByPin(String title) {
-        final int seq = ++pinSearchSeq;
+        final int seq = ++searchSeq;
         pinMode = true;
-        pinMovieDone = false;
-        pinHasMovies = false;
+        moviesDone = false;
+        hasMovies = false;
+        emptyShown = false;
         ensurePinAdapter();
         // 隐藏站点筛选 chip 行、左侧词列与顶部旧分词条（审查 I6：片库模式不留固定宽空白）
         mGridViewWord.setVisibility(View.GONE);
@@ -646,27 +656,27 @@ public class FastSearchActivity extends BaseActivity {
                     @Override
                     public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result,
                                          com.github.tvbox.osc.pin.api.PinException error) {
-                        if (isFinishing() || seq != pinSearchSeq) return;
-                        pinMovieDone = true;
-                        pinHasMovies = result != null && error == null
+                        if (isFinishing() || seq != searchSeq) return;
+                        moviesDone = true;
+                        hasMovies = result != null && error == null
                                 && result.works != null && !result.works.isEmpty();
                         // 审查 N2：失败（有 error）与「无结果」区分开，失败给出友好文案提示
                         if (error != null || result == null) {
                             String msg = com.github.tvbox.osc.pin.PinText.friendlyError(
                                     error == null ? "" : error.getMessage(),
                                     "网络或服务异常，请重试");
-                            applyPinSearchState();
+                            applySearchUiState();
                             setSearchStatusText("\u641c\u7d22\u5931\u8d25", msg);
                             Toast.makeText(mContext, "搜索失败：" + msg, Toast.LENGTH_LONG).show();
                             return;
                         }
-                        if (!pinHasMovies) {
-                            applyPinSearchState();
+                        if (!hasMovies) {
+                            applySearchUiState();
                             setSearchStatusText("\u7247\u5e93", "\u7ed3\u679c 0");
                             return;
                         }
                         pinSearchAdapter.setNewData(new ArrayList<>(result.works));
-                        applyPinSearchState();
+                        applySearchUiState();
                         setSearchStatusText("\u7247\u5e93", "\u7ed3\u679c " + result.works.size());
                     }
                 };
@@ -677,7 +687,7 @@ public class FastSearchActivity extends BaseActivity {
                 new com.github.tvbox.osc.pin.local.LocalLibrary.SearchCallback() {
                     @Override
                     public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result, Throwable error) {
-                        if (isFinishing() || seq != pinSearchSeq) return;
+                        if (isFinishing() || seq != searchSeq) return;
                         if (error != null || result == null) {
                             com.github.tvbox.osc.pin.api.PinRepository.search(title, 20, 0, legacyCb);
                             return;
@@ -687,18 +697,40 @@ public class FastSearchActivity extends BaseActivity {
                 });
     }
 
-    /** 影片与影人均结束后统一裁决页面状态；影人失败绝不覆盖影片状态。 */
-    private void applyPinSearchState() {
-        if (isFinishing() || personStrip == null) return;
-        if (!pinMovieDone || !personStrip.isDone()) return;
-        if (pinHasMovies) {
+    /**
+     * v3.1.3 统一状态机：影片与影人均结束后裁决页面状态；影人失败绝不覆盖影片状态。
+     * 1) 影片有结果 → 按当前站点筛选恢复网格；2) 仅影人 → 两列表 INVISIBLE 只显影人条；3) 全空 → 空态。
+     */
+    private void applySearchUiState() {
+        if (isFinishing()) return;
+        // 审查 I3：用户已进入文件夹视图时，影人/影片回调不得覆盖文件夹加载态与返回栈
+        if (folderLoading || !folderHistory.isEmpty()) return;
+        // 审查 O-SRCH-02：无影人条时视为影人已结束，避免页面永久停在加载态
+        boolean personDone = personStrip == null || personStrip.isDone();
+        if (!moviesDone || !personDone) return;
+        if (hasMovies) {
+            emptyShown = false;
             showSuccess();
-            mGridView.setVisibility(View.VISIBLE);
-        } else if (personStrip.hasPersons()) {
+            if (TextUtils.equals(selectedWordName, SEARCH_ALL_NAME)) {
+                mGridView.setVisibility(View.VISIBLE);
+                mGridViewFilter.setVisibility(View.GONE);
+            } else {
+                mGridView.setVisibility(View.GONE);
+                mGridViewFilter.setVisibility(View.VISIBLE);
+            }
+        } else if (personStrip != null && personStrip.hasPersons()) {
+            emptyShown = false;
             showSuccess();
             mGridView.setVisibility(View.INVISIBLE);
+            mGridViewFilter.setVisibility(View.INVISIBLE);
         } else {
-            showEmpty();
+            mGridView.setVisibility(View.INVISIBLE);
+            mGridViewFilter.setVisibility(View.INVISIBLE);
+            // 审查 O-SRCH-01：影片/影人两路各裁决一次，空态只展示一次
+            if (!emptyShown) {
+                emptyShown = true;
+                showEmpty();
+            }
         }
     }
 
@@ -781,7 +813,8 @@ public class FastSearchActivity extends BaseActivity {
         }
 
         if (searchTasks.size() <= 0) {
-            showEmpty();
+            moviesDone = true;
+            applySearchUiState();
             setSearchStatusText("\u65e0\u641c\u7d22\u6e90", "\u7ed3\u679c 0");
             return;
         }
@@ -819,11 +852,12 @@ public class FastSearchActivity extends BaseActivity {
 
     private void addMainSearchResults(List<Movie.Video> data) {
         if (data == null || data.isEmpty()) return;
+        hasMovies = true;
         if (searchAdapter.getData().size() > 0) {
             searchAdapter.addData(data);
         } else {
             showSuccess();
-            if (!isFilterMode) mGridView.setVisibility(View.VISIBLE);
+            mGridView.setVisibility(View.VISIBLE);
             searchAdapter.setNewData(data);
         }
     }
@@ -1105,9 +1139,8 @@ public class FastSearchActivity extends BaseActivity {
         if (allRunCount.get() > 0) return;
         searchPaused = false;
         updateSearchStatus();
-        if (searchAdapter.getData().size() == 0 && resultVods.isEmpty()) {
-            showEmpty();
-        }
+        moviesDone = true;
+        applySearchUiState();
         cancel();
         if (searchTimeoutExecutor != null) {
             searchTimeoutExecutor.shutdownNow();

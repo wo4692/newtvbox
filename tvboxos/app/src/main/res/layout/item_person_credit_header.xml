@@ -9,5 +9,5 @@
     android:focusableInTouchMode="false"
     android:paddingLeft="@dimen/vs_10"
     android:textColor="@color/color_02F8E1"
-    android:textSize="@dimen/ts_20"
+    android:textSize="@dimen/ts_22"
     android:textStyle="bold" />

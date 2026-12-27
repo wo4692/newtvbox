@@ -71,16 +71,25 @@ public final class TmdbClient {
      * @param tv true 表示用 /search/tv + /tv/{id}，false 用 movie
      */
     public static TmdbMeta searchAndFetch(String title, int year, boolean tv) throws PinException {
+        return searchAndFetchQuery(title, year, tv);
+    }
+
+    /**
+     * v3.1.3：检索入口（缓存 key 统一使用 {@link PinText#norm(String)} 归一化片名 + 年份 + 类型，
+     * 避免源标题带画质/语言后缀时对同一影片重复请求）。
+     */
+    public static TmdbMeta searchAndFetchQuery(String query, int year, boolean tv) throws PinException {
         if (!available()) throw new PinException("TMDB 未启用", false, 0);
-        if (TextUtils.isEmpty(title)) throw new PinException("片名为空", false, 0);
+        if (TextUtils.isEmpty(query)) throw new PinException("片名为空", false, 0);
         String path = tv ? "/search/tv" : "/search/movie";
         HttpUrl.Builder url = base(path);
-        url.addQueryParameter("query", title);
+        url.addQueryParameter("query", query);
         url.addQueryParameter("language", "zh-CN");
         url.addQueryParameter("include_adult", "false");
         if (year > 0) url.addQueryParameter(tv ? "first_air_date_year" : "year", String.valueOf(year));
-        JSONObject searchJson = getJson(url.build().toString(), "search:" + tv + ":" + title + ":" + year);
-        JSONObject picked = pickBest(searchJson.optJSONArray("results"), title, year, tv);
+        String cacheKey = "search:" + tv + ":" + year + ":" + PinText.norm(query);
+        JSONObject searchJson = getJson(url.build().toString(), cacheKey);
+        JSONObject picked = pickBest(searchJson.optJSONArray("results"), query, year, tv);
         if (picked == null) throw new PinException("TMDB 未找到匹配结果", false, 0);
         long id = picked.optLong("id", 0L);
         if (id <= 0) throw new PinException("TMDB 结果缺少 id", false, 0);

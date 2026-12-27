@@ -12,6 +12,8 @@ import com.github.tvbox.osc.util.ImgUtil;
 import java.util.ArrayList;
 import java.util.List;
 
+import me.jessyan.autosize.utils.AutoSizeUtils;
+
 /**
  * v3.1.2 搜索页顶部「影人」横条适配器。
  */
@@ -30,6 +32,8 @@ public class TmdbPersonAdapter extends BaseQuickAdapter<TmdbPerson.Item, BaseVie
         helper.setText(R.id.tvPersonDept, item.departmentLabel());
         ImageView avatar = helper.getView(R.id.ivPersonAvatar);
         String url = TextUtils.isEmpty(item.profilePath) ? "" : (PinConfig.IMG_POSTER + item.profilePath);
-        ImgUtil.load(url, avatar, 6, 0, 0, item.pickName());
+        ImgUtil.load(url, avatar, 6,
+                AutoSizeUtils.mm2px(avatar.getContext(), 50),
+                AutoSizeUtils.mm2px(avatar.getContext(), 50), item.pickName());
     }
 }

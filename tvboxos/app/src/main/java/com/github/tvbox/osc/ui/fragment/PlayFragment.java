@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -54,6 +55,7 @@ import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.cache.CacheManager;
 import com.github.tvbox.osc.dlna.CastVideo;
 import com.github.tvbox.osc.event.RefreshEvent;
+import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.player.ExoPlayer;
 import com.github.tvbox.osc.player.IjkMediaPlayer;
 import com.github.tvbox.osc.player.MyVideoView;
@@ -139,8 +141,19 @@ public class PlayFragment extends BaseLazyFragment {
     private static final int MSG_PARSE_TIMEOUT = 100;
     private static final int MSG_RESOLVE_PLAY_URL_TIMEOUT = 101;
     private static final int MSG_SWITCH_LINE_PLAY_TIMEOUT = 102;
+    private static final int MSG_PLAYBACK_STALL_WATCH = 103;
     private static final long RESOLVE_PLAY_URL_TIMEOUT_MS = 15 * 1000L;
     private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 20 * 1000L;
+    /** v3.1.3：起播后无进展看门狗（18s 无进展判定卡顿，3s 轮询一次）。 */
+    private static final long STALL_TIMEOUT_MS = 18 * 1000L;
+    private static final long STALL_TICK_MS = 3 * 1000L;
+    /** v3.1.3：同一线路连续稳定播放 60s 后清零该线路失败计数。 */
+    private static final long STABLE_PLAY_MS = 60 * 1000L;
+    /** v3.1.3：每线路最多失败 2 次、整个播放会话最多自动切换 8 次。 */
+    private static final int MAX_ATTEMPTS_PER_LINE = 2;
+    private static final int MAX_MID_SWITCHES = 8;
+    /** v3.1.3 审查 I4：同一次失败的多路回调（ERROR + 解析错误 + 看门狗）在 1.5s 内只处理一次。 */
+    private static final long MID_FAILURE_DEBOUNCE_MS = 1500L;
     private MyVideoView mVideoView;
     private TextView mPlayLoadTip;
     private ImageView mPlayLoadErr;
@@ -156,6 +169,23 @@ public class PlayFragment extends BaseLazyFragment {
     private boolean reusePlayerOnSwitch;
     private boolean releasePlayerOnSwitch;
     private boolean previewMode;
+    /** v3.1.3：来自简介页右栏直接起播（看门狗/换线上限/终端失败返回）。 */
+    private boolean fromWorkDetail = false;
+    private boolean playbackStartedOnce = false;
+    private final LinkedHashMap<String, Integer> lineFailCounts = new LinkedHashMap<>();
+    private int midSwitchTotal = 0;
+    private long stallAnchorPos = -1L;
+    private long stallStartAt = 0L;
+    private long stableStartAt = 0L;
+    private boolean switchingLine = false;
+    private boolean allLinesFailedHandled = false;
+    /** v3.1.3 审查 I4：失败防抖时间戳（毫秒，uptimeMillis）。 */
+    private long lastMidFailureAt = 0L;
+    /**
+     * v3.1.3 审查 I7：因超时（解析/起播超时）被判失败的线路，直接视为不可用不再回环重试；
+     * 超时不计入"同线重试 1 次"配额（{@link #lineFailCounts}），以缩短全失败耗时。
+     */
+    private final java.util.HashSet<String> timeoutLines = new java.util.HashSet<>();
     private String playLyric;
     private String lyricCacheKey;
     private String playArtwork;
@@ -266,6 +296,9 @@ public class PlayFragment extends BaseLazyFragment {
                     case MSG_SWITCH_LINE_PLAY_TIMEOUT:
                         handleSwitchLinePlayTimeout();
                         break;
+                    case MSG_PLAYBACK_STALL_WATCH:
+                        tickStallWatch();
+                        break;
                 }
                 return false;
             }
@@ -327,6 +360,10 @@ public class PlayFragment extends BaseLazyFragment {
                 }
                 if (!switchingPlayback) updateMusicSession();
                 startDanmuIfReady();
+                if (fromWorkDetail && playState == VideoView.STATE_ERROR && playbackStartedOnce) {
+                    stopStallWatch();
+                    handleMidPlaybackFailure("播放出错");
+                }
             }
         });
         mController.setListener(new VodController.VodControlListener() {
@@ -402,6 +439,7 @@ public class PlayFragment extends BaseLazyFragment {
                 hasAutoSwitchedPlayer = false;
                 triedLineFlags.clear();
                 if(replay){
+                    resetSwitchTracking();
                     play(true);
                 }else {
                     reloadDanmuForPlayback();
@@ -927,6 +965,20 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void errorWithRetry(String err, boolean finish) {
+        if (fromWorkDetail) {
+            // 审查 I4：已起播改用本入口明确标志（playbackStartedOnce），不再依赖旧播放器位置/状态兜底
+            if (playbackStartedOnce) {
+                handleMidPlaybackFailure(TextUtils.isEmpty(err) ? "播放出错" : err);
+                return;
+            }
+            // 审查 G4：本入口不做「换播放器内核重播」（避免同一线路实际尝试 3 次），直接换线
+            if (loadFoundVideoUrls != null && loadFoundVideoUrls.size() > 0) {
+                autoRetryFromLoadFoundVideoUrls();
+                return;
+            }
+            handleMidPlaybackFailure(TextUtils.isEmpty(err) ? "播放失败" : err);
+            return;
+        }
         if (isPlaybackStarted()) {
             cancelPlayTimeout();
             hideTipOnUiThread();
@@ -1357,6 +1409,8 @@ public class PlayFragment extends BaseLazyFragment {
 //        mVodInfo = (VodInfo) bundle.getSerializable("VodInfo");
         mVodInfo = App.getInstance().getVodInfo();
         sourceKey = bundle.getString("sourceKey");
+        fromWorkDetail = bundle != null && bundle.getBoolean(DetailActivity.EXTRA_FROM_WORK_DETAIL, false);
+        resetSwitchTracking();
         sourceBean = ApiConfig.get().getSource(sourceKey);
         ApiConfig.get().setCurrentPlaySourceKey(sourceKey);
         initPlayerCfg();
@@ -1523,6 +1577,7 @@ public class PlayFragment extends BaseLazyFragment {
     @Override
     public void onPause() {
         super.onPause();
+        stopStallWatch();
         if (mVideoView != null && !exitingPreview && !hasAudioOnlyPlayback()) {
             mVideoView.pause();
         }
@@ -1535,11 +1590,23 @@ public class PlayFragment extends BaseLazyFragment {
         if (mVideoView != null) {
             mVideoView.resume();
         }
+        if (fromWorkDetail && playbackStartedOnce && isAdded()) {
+            long pos = -1L;
+            try {
+                if (mVideoView != null) pos = mVideoView.getCurrentPosition();
+            } catch (Throwable ignored) {
+            }
+            stallAnchorPos = pos;
+            stallStartAt = SystemClock.uptimeMillis();
+            stableStartAt = 0L;
+            startStallWatch();
+        }
     }
 
     @Override
     public void onHiddenChanged(boolean hidden) {
         if (hidden) {
+            stopStallWatch();
             if (mVideoView != null) {
                 mVideoView.pause();
             }
@@ -1547,12 +1614,24 @@ public class PlayFragment extends BaseLazyFragment {
             if (mVideoView != null) {
                 mVideoView.resume();
             }
+            if (fromWorkDetail && playbackStartedOnce && isAdded()) {
+                long pos = -1L;
+                try {
+                    if (mVideoView != null) pos = mVideoView.getCurrentPosition();
+                } catch (Throwable ignored) {
+                }
+                stallAnchorPos = pos;
+                stallStartAt = SystemClock.uptimeMillis();
+                stableStartAt = 0L;
+                startStallWatch();
+            }
         }
         super.onHiddenChanged(hidden);
     }
 
     @Override
     public void onDestroyView() {
+        stopStallWatch();
         audioPlayback = false;
         switchingPlayback = false;
         MusicPlaybackService.stop(getContext(), this);
@@ -1596,6 +1675,7 @@ public class PlayFragment extends BaseLazyFragment {
         }else {
             mVodInfo.playIndex++;
         }
+        resetSwitchTracking();
         reusePlayerOnSwitch = true;
         play(false);
     }
@@ -1613,6 +1693,7 @@ public class PlayFragment extends BaseLazyFragment {
             return;
         }
         mVodInfo.playIndex--;
+        resetSwitchTracking();
         reusePlayerOnSwitch = true;
         play(false);
     }
@@ -1637,6 +1718,7 @@ public class PlayFragment extends BaseLazyFragment {
                         || actualPosition >= episodes.size() || actualPosition == mVodInfo.playIndex) return;
                 triedLineFlags.clear();
                 mVodInfo.playIndex = actualPosition;
+                resetSwitchTracking();
                 reusePlayerOnSwitch = true;
                 play(false);
             }
@@ -1688,18 +1770,25 @@ public class PlayFragment extends BaseLazyFragment {
         }
         if (webPlayUrl != null) {
             if (allowSwitchPlayer && !hasAutoSwitchedPlayer) {
-                LOG.i("echo-autoRetry switch player and replay current url");
-                int playerType = mVodPlayerCfg.optInt("pl", -1);
-                boolean switchSkipped = mController.switchPlayer();
-                hasAutoSwitchedPlayer = true;
-                allowSwitchPlayer = false;
-                if (!switchSkipped) {
-                    autoSwitchedPlayerType = playerType;
-                    stopParse();
-                    initParseLoadFound();
-                    if(mVideoView!=null) mVideoView.release();
-                    playUrl(webPlayUrl, webHeaderMap);
-                    return true;
+                if (fromWorkDetail) {
+                    // 审查 G4：fromWorkDetail 入口禁用「换播放器内核重播」——同一线路只允许解析/换线重试，
+                    // 避免叠加内核切换导致每线实际尝试 3 次、绕开「每线 ≤2 次」上限
+                    allowSwitchPlayer = false;
+                    hasAutoSwitchedPlayer = true;
+                } else {
+                    LOG.i("echo-autoRetry switch player and replay current url");
+                    int playerType = mVodPlayerCfg.optInt("pl", -1);
+                    boolean switchSkipped = mController.switchPlayer();
+                    hasAutoSwitchedPlayer = true;
+                    allowSwitchPlayer = false;
+                    if (!switchSkipped) {
+                        autoSwitchedPlayerType = playerType;
+                        stopParse();
+                        initParseLoadFound();
+                        if(mVideoView!=null) mVideoView.release();
+                        playUrl(webPlayUrl, webHeaderMap);
+                        return true;
+                    }
                 }
             }
             LOG.i("echo-autoRetry current url failed after player switch, try next line");
@@ -1710,6 +1799,13 @@ public class PlayFragment extends BaseLazyFragment {
 
     boolean tryNextLineIfEnabled() {
         restoreAutoSwitchedPlayer();
+        if (fromWorkDetail) {
+            if (Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true)) {
+                return switchNextLine("播放失败", true);
+            }
+            handleAllLinesFailed("播放失败");
+            return false;
+        }
         if (allowAutoSwitchLine && Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true)) return tryNextLine();
         LOG.i("echo-autoRetry line switching disabled");
         autoRetryCount = 0;
@@ -1717,6 +1813,193 @@ public class PlayFragment extends BaseLazyFragment {
         hasAutoSwitchedPlayer = false;
         triedLineFlags.clear();
         return false;
+    }
+
+    /** v3.1.3：重置本入口的换线计数（换集/换源/重播时调用）。 */
+    private void resetSwitchTracking() {
+        lineFailCounts.clear();
+        timeoutLines.clear();
+        midSwitchTotal = 0;
+        allLinesFailedHandled = false;
+        switchingLine = false;
+        playbackStartedOnce = false;
+        lastMidFailureAt = 0L;
+        stallAnchorPos = -1L;
+        stallStartAt = 0L;
+        stableStartAt = 0L;
+    }
+
+    /**
+     * v3.1.3：起播后/换线时失败收口——按用户「自动换线」设置决定切下一条线路或终端失败返回。
+     * 默认（错误/卡顿）失败计入该线路的失败次数。
+     */
+    private void handleMidPlaybackFailure(String reason) {
+        handleMidPlaybackFailure(reason, true);
+    }
+
+    /**
+     * @param countFailure true = 计入当前线路失败次数（错误/卡顿）；
+     *                     false = 超时类失败（审查 I7），不占用「同线可重试 1 次」配额，
+     *                     把当前线路标记为超时不可用后直接换线，缩短全失败耗时。
+     */
+    private void handleMidPlaybackFailure(String reason, boolean countFailure) {
+        if (!fromWorkDetail) return;
+        // 审查 I4：同一次失败的多路回调（STATE_ERROR / 解析错误 / 卡顿看门狗）防抖，避免误伤新线路
+        long now = SystemClock.uptimeMillis();
+        if (now - lastMidFailureAt < MID_FAILURE_DEBOUNCE_MS) {
+            LOG.i("echo-workSwitch ignore duplicated failure: " + reason);
+            return;
+        }
+        lastMidFailureAt = now;
+        stopStallWatch();
+        if (!Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true)) {
+            handleAllLinesFailed(reason);
+            return;
+        }
+        switchNextLine(reason, countFailure);
+    }
+
+    /**
+     * v3.1.3：按 {@code seriesFlags}（vod_play_from）原顺序环形查找下一条线路（每线最多失败 2 次，
+     * 整个播放会话最多自动切换 8 次），切换时继承进度并 Toast 提示。
+     *
+     * @param countFailure 是否把当前线路计入失败次数（超时类失败传 false，见 {@link #timeoutLines}）
+     * @return true 已切换；false 无可用线路或超上限（已触发终端失败）
+     */
+    private boolean switchNextLine(String reason, boolean countFailure) {
+        if (!fromWorkDetail) return false;
+        // 审查 O-PLAY-01：终态已处理则不再切换
+        if (allLinesFailedHandled) return false;
+        if (mVodInfo == null || mVodInfo.seriesMap == null || mVodInfo.seriesMap.isEmpty()) {
+            handleAllLinesFailed(reason);
+            return false;
+        }
+        if (midSwitchTotal >= MAX_MID_SWITCHES) {
+            LOG.i("echo-workSwitch mid switches limit reached: " + midSwitchTotal);
+            handleAllLinesFailed(reason);
+            return false;
+        }
+        String currentFlag = mVodInfo.playFlag;
+        int currentIndex = Math.max(mVodInfo.playIndex, 0);
+        VodInfo.VodSeries currentSeries = getCurrentSeries(currentFlag, currentIndex);
+        if (!TextUtils.isEmpty(currentFlag)) {
+            if (countFailure) {
+                Integer count = lineFailCounts.get(currentFlag);
+                lineFailCounts.put(currentFlag, (count == null ? 0 : count.intValue()) + 1);
+            } else {
+                timeoutLines.add(currentFlag);
+            }
+        }
+        List<String> lineFlags = getLineFlagsInDisplayOrder();
+        int currentLineIndex = findLineFlagIndex(lineFlags, currentFlag);
+        int startLineIndex = currentLineIndex >= 0 ? currentLineIndex + 1 : 0;
+        String nextFlag = null;
+        int nextIndex = 0;
+        for (int step = 0; step < lineFlags.size(); step++) {
+            String flag = lineFlags.get((startLineIndex + step) % lineFlags.size());
+            if (TextUtils.isEmpty(flag)) continue;
+            List<VodInfo.VodSeries> seriesList = mVodInfo.seriesMap.get(flag);
+            if (seriesList == null || seriesList.isEmpty()) continue;
+            if (timeoutLines.contains(flag)) continue;
+            Integer count = lineFailCounts.get(flag);
+            int failed = count == null ? 0 : count.intValue();
+            if (failed >= MAX_ATTEMPTS_PER_LINE) continue;
+            nextFlag = flag;
+            nextIndex = findSameEpisodeIndex(currentSeries, seriesList, currentIndex);
+            break;
+        }
+        if (nextFlag == null) {
+            LOG.i("echo-workSwitch no candidate line, failed=" + lineFailCounts);
+            handleAllLinesFailed(reason);
+            return false;
+        }
+        midSwitchTotal++;
+        stopStallWatch();
+        final String flagToSwitch = nextFlag;
+        final String preProgressKey = progressKey;
+        final long savedProgress = TextUtils.isEmpty(preProgressKey) ? 0 : getSavedProgress(preProgressKey);
+        long currentPos = 0;
+        try {
+            if (mVideoView != null) currentPos = mVideoView.getCurrentPosition();
+        } catch (Throwable ignored) {
+        }
+        final long preProgress = Math.max(savedProgress, currentPos);
+        LOG.i("echo-workSwitch line: " + currentFlag + " -> " + flagToSwitch
+                + ", reason=" + reason + ", midTotal=" + midSwitchTotal);
+        switchingLine = true;
+        playbackStartedOnce = false;
+        stallAnchorPos = -1L;
+        stallStartAt = 0L;
+        stableStartAt = 0L;
+        if (isAdded()) {
+            final String toastReason = PinText.friendlyError(reason, "播放失败");
+            final boolean sameLine = TextUtils.equals(flagToSwitch, currentFlag);
+            requireActivity().runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    // 审查 O-PLAY-02：单线路源不再提示「切换线路至同一线路」
+                    String tip = sameLine
+                            ? toastReason + "，重试当前线路"
+                            : toastReason + "，切换线路至" + flagToSwitch;
+                    Toast.makeText(mContext, tip, Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        mVodInfo.playFlag = nextFlag;
+        mVodInfo.playIndex = nextIndex;
+        autoRetryCount = 0;
+        allowSwitchPlayer = true;
+        hasAutoSwitchedPlayer = false;
+        inheritProgressKey = preProgressKey;
+        inheritProgress = preProgress;
+        reusePlayerOnSwitch = true;
+        play(false);
+        return true;
+    }
+
+    /** v3.1.3：本入口所有线路均失败（或用户关闭自动换线时失败）→ Toast 并返回简介页。 */
+    private void handleAllLinesFailed(String reason) {
+        if (!fromWorkDetail) {
+            requestDetailFallbackAfterLinesExhausted();
+            return;
+        }
+        if (allLinesFailedHandled) return;
+        allLinesFailedHandled = true;
+        stopStallWatch();
+        cancelPlayTimeout();
+        stopParse();
+        if (sourceViewModel != null) sourceViewModel.cancelPlayRequest();
+        stopMusicSessionForFailedPlayback();
+        final String msg = buildAllLinesFailedMessage(reason);
+        Runnable deliver = new Runnable() {
+            @Override
+            public void run() {
+                Activity activity = getActivity();
+                boolean handled = activity instanceof DetailActivity
+                        && ((DetailActivity) activity).handlePlaybackTerminalFailure(msg);
+                if (!handled && isAdded() && getContext() != null) {
+                    Toast.makeText(mContext, msg, Toast.LENGTH_LONG).show();
+                }
+            }
+        };
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            deliver.run();
+        } else if (mHandler != null) {
+            mHandler.post(deliver);
+        }
+    }
+
+    /** 审查 G5：终端失败文案带可读原因；自动换线关闭时不再误报「所有线路都无法播放」。 */
+    private String buildAllLinesFailedMessage(String reason) {
+        String detail = PinText.friendlyError(reason, "");
+        if (!Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true)) {
+            return TextUtils.isEmpty(detail)
+                    ? "自动换线已关闭，当前片源无法播放，请返回重选其它片源"
+                    : "自动换线已关闭，" + detail + "，请返回重选其它片源";
+        }
+        return TextUtils.isEmpty(detail)
+                ? "该片源所有线路都无法播放，请返回重选其它片源"
+                : "该片源所有线路都无法播放，" + detail + "，请返回重选其它片源";
     }
 
     boolean tryNextLine() {
@@ -1752,6 +2035,10 @@ public class PlayFragment extends BaseLazyFragment {
             LOG.i("echo-autoRetry all lines exhausted");
             triedLineFlags.clear();
             autoRetryCount = 0;
+            if (fromWorkDetail) {
+                handleAllLinesFailed("播放失败");
+                return false;
+            }
             return requestDetailFallbackAfterLinesExhausted();
         }
         final String flagToSwitch = nextFlag;
@@ -1929,6 +2216,12 @@ public class PlayFragment extends BaseLazyFragment {
 
     public void play(boolean reset) {
         if(mVodInfo==null)return;
+        stopStallWatch();
+        switchingLine = false;
+        playbackStartedOnce = false;
+        stallAnchorPos = -1L;
+        stallStartAt = 0L;
+        stableStartAt = 0L;
         boolean reusePlayer = reusePlayerOnSwitch && !releasePlayerOnSwitch;
         reusePlayerOnSwitch = false;
         releasePlayerOnSwitch = false;
@@ -2189,7 +2482,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void startSwitchLinePlayTimeout() {
-        if (!allowAutoSwitchLine) {
+        if (!allowAutoSwitchLine && !fromWorkDetail) {
             cancelPlayTimeout();
             return;
         }
@@ -2209,7 +2502,8 @@ public class PlayFragment extends BaseLazyFragment {
 
     public void setAutoSwitchLineEnabled(boolean enabled) {
         allowAutoSwitchLine = enabled;
-        if (!enabled) {
+        // v3.1.3 审查 M3：fromWorkDetail 进入全屏时不得取消解析/换线超时，否则 getPlay 丢失会永久停在加载态
+        if (!enabled && !fromWorkDetail) {
             cancelPlayTimeout();
             triedLineFlags.clear();
         }
@@ -2224,6 +2518,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     public void pauseForHidden() {
+        stopStallWatch();
         cancelPlayTimeout();
         stopParse();
         playbackStarted = false;
@@ -2241,6 +2536,94 @@ public class PlayFragment extends BaseLazyFragment {
     void markPlaybackStarted() {
         playbackStarted = true;
         cancelPlayTimeout();
+        if (!fromWorkDetail) return;
+        if (!playbackStartedOnce) {
+            playbackStartedOnce = true;
+            // 审查 I4：新线路真正起播后进入新的失败统计「纪元」，重置换线防抖时间戳
+            lastMidFailureAt = 0L;
+            stallAnchorPos = -1L;
+            stallStartAt = 0L;
+            stableStartAt = 0L;
+            startStallWatch();
+        }
+    }
+
+    // ---------------- v3.1.3：起播后卡顿看门狗（仅 fromWorkDetail 入口启用） ----------------
+
+    private void startStallWatch() {
+        if (!fromWorkDetail || mHandler == null) return;
+        mHandler.removeMessages(MSG_PLAYBACK_STALL_WATCH);
+        mHandler.sendEmptyMessageDelayed(MSG_PLAYBACK_STALL_WATCH, STALL_TICK_MS);
+    }
+
+    private void stopStallWatch() {
+        if (mHandler != null) mHandler.removeMessages(MSG_PLAYBACK_STALL_WATCH);
+    }
+
+    private void scheduleNextStallTick() {
+        if (!fromWorkDetail || mHandler == null) return;
+        mHandler.removeMessages(MSG_PLAYBACK_STALL_WATCH);
+        mHandler.sendEmptyMessageDelayed(MSG_PLAYBACK_STALL_WATCH, STALL_TICK_MS);
+    }
+
+    private void tickStallWatch() {
+        // 审查 G8：看门狗回调首行判 isAdded，页面已 detach 时立即停表不再继续尝试换线/提示
+        if (!isAdded()) {
+            stopStallWatch();
+            return;
+        }
+        if (!fromWorkDetail || switchingLine || !playbackStartedOnce || mVideoView == null) {
+            stopStallWatch();
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        int state = mVideoView.getCurrentPlayState();
+        if (state == VideoView.STATE_ERROR) {
+            stopStallWatch();
+            return;
+        }
+        if (state == VideoView.STATE_PAUSED || state == VideoView.STATE_IDLE
+                || state == VideoView.STATE_PLAYBACK_COMPLETED) {
+            stallAnchorPos = -1L;
+            stallStartAt = 0L;
+            stableStartAt = 0L;
+            scheduleNextStallTick();
+            return;
+        }
+        long pos = mVideoView.getCurrentPosition();
+        boolean firstAnchor = stallAnchorPos < 0;
+        boolean advanced = !firstAnchor && Math.abs(pos - stallAnchorPos) >= 500L;
+        if (firstAnchor || advanced) {
+            stallAnchorPos = pos;
+            if (firstAnchor) {
+                if (stallStartAt == 0L) stallStartAt = now;
+            } else {
+                stallStartAt = now;
+                if (stableStartAt == 0L) stableStartAt = now;
+                if (now - stableStartAt >= STABLE_PLAY_MS && mVodInfo != null
+                        && !TextUtils.isEmpty(mVodInfo.playFlag)) {
+                    // 同一线路连续稳定播放 ≥60s：清零该线路失败计数（不重置全局切换上限）
+                    lineFailCounts.remove(mVodInfo.playFlag);
+                    timeoutLines.remove(mVodInfo.playFlag);
+                    stableStartAt = now;
+                }
+            }
+        } else {
+            stableStartAt = 0L;
+            boolean stalledState = state == VideoView.STATE_BUFFERING || !mVideoView.isPlaying();
+            if (stalledState) {
+                if (stallStartAt == 0L) stallStartAt = now;
+                if (now - stallStartAt >= STALL_TIMEOUT_MS) {
+                    stopStallWatch();
+                    handleMidPlaybackFailure("播放卡顿");
+                    return;
+                }
+            } else {
+                // 仍在播放（如关键帧抖动）暂不判卡顿
+                stallStartAt = now;
+            }
+        }
+        scheduleNextStallTick();
     }
 
     boolean isPlaybackStarted() {
@@ -2262,6 +2645,11 @@ public class PlayFragment extends BaseLazyFragment {
         LOG.i("echo-resolvePlayUrl timeout, try next line");
         if (sourceViewModel != null) sourceViewModel.cancelPlayRequest();
         stopParse();
+        if (fromWorkDetail) {
+            // 审查 I7：超时类失败不消耗「同线可重试 1 次」配额，标记该线为超时不可用后直接换线
+            handleMidPlaybackFailure("获取播放地址超时", false);
+            return;
+        }
         if (!tryNextLineIfEnabled()) {
             stopMusicSessionForFailedPlayback();
             setTip("获取播放地址超时", false, true);
@@ -2272,6 +2660,10 @@ public class PlayFragment extends BaseLazyFragment {
         LOG.i("echo-resolvePlayUrl failed, try next line: " + err);
         if (sourceViewModel != null) sourceViewModel.cancelPlayRequest();
         stopParse();
+        if (fromWorkDetail) {
+            handleMidPlaybackFailure(TextUtils.isEmpty(err) ? "获取播放地址失败" : err);
+            return;
+        }
         if (tryNextLineIfEnabled()) return;
         cancelPlayTimeout();
         stopMusicSessionForFailedPlayback();
@@ -2288,6 +2680,11 @@ public class PlayFragment extends BaseLazyFragment {
         }
         LOG.i("echo-switchLinePlay timeout, try next line");
         stopParse();
+        if (fromWorkDetail) {
+            // 审查 I7：起播超时同样不消耗「同线可重试 1 次」配额，直接换线
+            handleMidPlaybackFailure("播放超时", false);
+            return;
+        }
         if (hasAutoSwitchedPlayer) {
             if (!tryNextLineIfEnabled()) {
                 stopMusicSessionForFailedPlayback();

@@ -10,6 +10,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.lifecycle.ViewModelProvider;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
@@ -26,8 +27,6 @@ import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
-import com.github.tvbox.osc.ui.dialog.TipDialog;
-import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.ImgUtil;
 import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
@@ -35,6 +34,7 @@ import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 import me.jessyan.autosize.utils.AutoSizeUtils;
@@ -43,11 +43,12 @@ import me.jessyan.autosize.utils.AutoSizeUtils;
  * v3.1.0 统一影片详情页（Stremio 风格）：左栏元数据 + 右栏显示中频道的播放源列表。
  *
  * <p>所有影片点击入口（首页片单/首页推荐/搜索/快搜/片库筛选/收藏/历史）都进入本页；
- * 旧 {@code DetailActivity} 仅作为「预检通过后的自动起播/选集承载页」。</p>
+ * 旧 {@code DetailActivity} 仅作为「自动起播/选集承载页」。</p>
  *
  * <p>元数据自动判定（无手动按钮）：片库详情 → 片库搜索命中 → TMDB → 原接口数据，异步不阻塞右栏。
- * v3.1.2：右栏点击片源直接起播（仅在需绑定账号且未标记已绑定时弹一次温和提醒），
- * 绝不因播放失败从右栏移除片源，播放器原生错误原样展示。</p>
+ * v3.1.2：右栏点击片源直接起播，绝不因播放失败从右栏移除片源。
+ * v3.1.3：取消绑定提醒（云盘仅作标签）；右栏 seed 置顶唯一，其余按频道管理显示源顺序稳定插入；
+ * 点击片源带 {@code EXTRA_FROM_WORK_DETAIL=true} 起播，返回键直接回本页。</p>
  */
 public class WorkDetailActivity extends BaseActivity {
 
@@ -82,10 +83,10 @@ public class WorkDetailActivity extends BaseActivity {
     private int matchGeneration;
     /** I5：由 onProgress 缓存的可见频道总数，避免增量回调重复构造列表。 */
     private int channelTotal = 0;
-    /** I9：账号绑定提醒弹窗引用，onDestroy 时 dismiss 防泄漏。 */
-    private TipDialog bindRemindDialog;
     /** 审查 G4：记住已加载的封面 URL，避免同一图重复 load。 */
     private String lastImageUrl = "";
+    /** v3.1.3：上次从本页起播的源，返回时优先聚焦该条目。 */
+    private String lastPlayedSourceKey = "";
 
     @Override
     protected int getLayoutResID() {
@@ -181,30 +182,10 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     /**
-     * 原接口 type → 片库频道枚举（审查 S5：明确规则，未知返回空串，不再默认电影）。
-     * <ul>
-     *   <li>动画 / 动漫 / 番剧 → anime</li>
-     *   <li>综艺 / 真人秀 / 脱口秀 / 晚会 / 纪录 → variety</li>
-     *   <li>电视剧 / 连续剧 / 剧集 / 国产剧 / 美剧 / 韩剧 / 日剧 / 港剧 / 台剧（及 "剧" 结尾）→ series</li>
-     *   <li>电影 / 电影片 / 以「片」结尾（喜剧片 / 剧情片 / 动作片 / 科幻片 / 恐怖片 / 爱情片 / 战争片 / 动画片…）→ movie</li>
-     * </ul>
+     * 原接口 type → 片库频道枚举：统一委托 {@link PinText#channelFromType(String)}，保证单点维护。
      */
     static String mapSeedType(String seedType) {
-        String t = seedType == null ? "" : seedType.trim().toLowerCase(java.util.Locale.ROOT);
-        if (t.isEmpty()) return "";
-        if (t.contains("动画") || t.contains("动漫") || t.contains("番剧")) return PinConfig.CH_ANIME;
-        if (t.contains("综艺") || t.contains("真人秀") || t.contains("脱口秀")
-                || t.contains("晚会") || t.contains("纪录")) {
-            return PinConfig.CH_VARIETY;
-        }
-        if (t.contains("电视剧") || t.contains("连续剧") || t.contains("剧集")
-                || t.contains("国产剧") || t.contains("美剧") || t.contains("韩剧")
-                || t.contains("日剧") || t.contains("港剧") || t.contains("台剧")
-                || t.endsWith("剧")) {
-            return PinConfig.CH_SERIES;
-        }
-        if (t.contains("电影") || t.endsWith("片")) return PinConfig.CH_MOVIE;
-        return "";
+        return PinText.channelFromType(seedType);
     }
 
     private static List<String> splitNames(String raw) {
@@ -370,27 +351,74 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     private void addChannelEntry(ChannelEntry entry) {
+        if (entry == null) return;
         List<ChannelEntry> data = channelAdapter.getData();
+        // seed 唯一置顶：已有 seed（无论 sourceKey 是否相同）一律原位替换 index 0，不重复插入
+        if (entry.seed) {
+            int seedIdx = -1;
+            for (int i = 0; i < data.size(); i++) {
+                ChannelEntry old = data.get(i);
+                if (old != null && old.seed) {
+                    seedIdx = i;
+                    break;
+                }
+            }
+            if (seedIdx >= 0) {
+                data.set(seedIdx, entry);
+                channelAdapter.notifyItemChanged(seedIdx);
+                updateChannelEmpty(false, null);
+                return;
+            }
+            data.add(0, entry);
+            channelAdapter.notifyItemInserted(0);
+            updateChannelEmpty(false, null);
+            if (!currentFocusValid()) focusFirstChannel();
+            return;
+        }
+        // 同 sourceKey 非 seed 条目原位替换（不移动、不抢焦、不动 header）
         for (int i = 0; i < data.size(); i++) {
             ChannelEntry old = data.get(i);
-            if (old == null) continue;
-            if (old.seed == entry.seed && TextUtils.equals(old.sourceKey, entry.sourceKey)) {
+            if (old == null || old.seed) continue;
+            if (TextUtils.equals(old.sourceKey, entry.sourceKey)) {
                 data.set(i, entry);
                 channelAdapter.notifyItemChanged(i);
                 updateChannelEmpty(false, null);
                 return;
             }
         }
-        if (entry.seed) {
-            data.add(0, entry);
-            channelAdapter.notifyItemInserted(0);
-        } else {
-            data.add(entry);
-            channelAdapter.notifyItemInserted(data.size() - 1);
+        // 其余按 SourceManager.getVisibleSources() 用户顺序稳定插入（未知源视为末尾，保持到达顺序）
+        LinkedHashMap<String, Integer> rank = new LinkedHashMap<>();
+        List<SourceBean> visible = SourceManager.getVisibleSources();
+        if (visible != null) {
+            for (int i = 0; i < visible.size(); i++) {
+                SourceBean b = visible.get(i);
+                if (b != null && !TextUtils.isEmpty(b.getKey())) {
+                    rank.put(b.getKey(), Integer.valueOf(i));
+                }
+            }
         }
+        int newRank = sourceRank(rank, entry.sourceKey);
+        int insertAt = data.size();
+        int start = (!data.isEmpty() && data.get(0) != null && data.get(0).seed) ? 1 : 0;
+        for (int i = start; i < data.size(); i++) {
+            ChannelEntry old = data.get(i);
+            int oldRank = old == null ? Integer.MAX_VALUE : sourceRank(rank, old.sourceKey);
+            if (oldRank > newRank) {
+                insertAt = i;
+                break;
+            }
+        }
+        data.add(insertAt, entry);
+        channelAdapter.notifyItemInserted(insertAt);
         updateChannelEmpty(false, null);
         // I4/I5：增量刷新不覆盖进度 header、不抢已有焦点
         if (!currentFocusValid()) focusFirstChannel();
+    }
+
+    private static int sourceRank(LinkedHashMap<String, Integer> rank, String sourceKey) {
+        if (rank == null || TextUtils.isEmpty(sourceKey)) return Integer.MAX_VALUE;
+        Integer idx = rank.get(sourceKey);
+        return idx == null ? Integer.MAX_VALUE : idx.intValue();
     }
 
     private void showChannelLoading(boolean show) {
@@ -480,55 +508,19 @@ public class WorkDetailActivity extends BaseActivity {
             Toast.makeText(mContext, "该数据源已失效", Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean remind = FilterEngine.isAccountRequired(bean)
-                && !SourceManager.isBound(entry.sourceKey);
-        if (remind) showBindRemind(entry);
-        else playDirect(entry);
+        playDirect(entry);
     }
 
-    /** 仅对「需绑定账号且未标记已绑定」的源弹一次温和提醒；确认后照常起播。 */
-    private void showBindRemind(final ChannelEntry entry) {
-        if (bindRemindDialog != null) {
-            try {
-                bindRemindDialog.dismiss();
-            } catch (Throwable ignored) {
-            }
-            bindRemindDialog = null;
-        }
-        final TipDialog[] holder = new TipDialog[1];
-        holder[0] = new TipDialog(mContext,
-                "该频道可能需要网盘/账号授权，若无法播放请到「设置 - 频道管理」标记为已绑定账号",
-                "继续播放", "取消", new TipDialog.OnListener() {
-                    @Override
-                    public void left() {
-                        if (holder[0] != null) holder[0].dismiss();
-                        if (bindRemindDialog == holder[0]) bindRemindDialog = null;
-                        if (!destroyed && !isFinishing()) playDirect(entry);
-                    }
-
-                    @Override
-                    public void right() {
-                        if (holder[0] != null) holder[0].dismiss();
-                        if (bindRemindDialog == holder[0]) bindRemindDialog = null;
-                    }
-
-                    @Override
-                    public void cancel() {
-                        if (bindRemindDialog == holder[0]) bindRemindDialog = null;
-                    }
-                });
-        bindRemindDialog = holder[0];
-        bindRemindDialog.show();
-    }
-
-    /** 直接起播：不传 flag/index，沿用 DetailActivity 的续播与选集逻辑。 */
+    /** 直接起播：不传 flag/index，沿用 DetailActivity 的续播与选集逻辑；标记来源供返回直退。 */
     private void playDirect(ChannelEntry entry) {
+        lastPlayedSourceKey = entry.sourceKey == null ? "" : entry.sourceKey;
         Intent intent = new Intent(mContext, DetailActivity.class);
         intent.putExtra("id", entry.vodId);
         intent.putExtra("sourceKey", entry.sourceKey);
         intent.putExtra("title", TextUtils.isEmpty(meta.title) ? entry.vodName : meta.title);
         intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
         intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY, true);
+        intent.putExtra(DetailActivity.EXTRA_FROM_WORK_DETAIL, true);
         startActivity(intent);
     }
 
@@ -540,14 +532,6 @@ public class WorkDetailActivity extends BaseActivity {
             currentMatch.cancel();
             currentMatch = null;
         }
-        // I9：弹窗期间销毁 Activity 时主动关闭，防 WindowLeaked
-        if (bindRemindDialog != null) {
-            try {
-                bindRemindDialog.dismiss();
-            } catch (Throwable ignored) {
-            }
-            bindRemindDialog = null;
-        }
         matchGeneration++;
         super.onDestroy();
     }
@@ -557,8 +541,48 @@ public class WorkDetailActivity extends BaseActivity {
         super.onResume();
         // I4/I10：仅当页面确实没有有效焦点时才补焦，不打断用户当前焦点
         if (!channelAdapter.getData().isEmpty() && !currentFocusValid()) {
-            focusFirstChannel();
+            if (!focusChannelBySourceKey(lastPlayedSourceKey)) {
+                focusFirstChannel();
+            }
         }
+    }
+
+    /** v3.1.3：返回本页时优先聚焦上次起播的片源条目，找不到返回 false 由调用方回退首项。 */
+    private boolean focusChannelBySourceKey(String sourceKey) {
+        if (TextUtils.isEmpty(sourceKey) || channelAdapter.getData().isEmpty()) return false;
+        List<ChannelEntry> data = channelAdapter.getData();
+        int pos = -1;
+        for (int i = 0; i < data.size(); i++) {
+            ChannelEntry e = data.get(i);
+            if (e != null && sourceKey.equals(e.sourceKey)) {
+                pos = i;
+                break;
+            }
+        }
+        if (pos < 0) return false;
+        final int target = pos;
+        rvChannels.post(new Runnable() {
+            @Override
+            public void run() {
+                if (destroyed || isFinishing()) return;
+                if (focusInChannelList()) return;
+                // 审查 I8：先滚动到目标条目，下一帧再取 ViewHolder 聚焦（目标离屏时也能命中）
+                rvChannels.setSelectedPosition(target);
+                rvChannels.scrollToPosition(target);
+                rvChannels.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || isFinishing()) return;
+                        RecyclerView.ViewHolder vh = rvChannels.findViewHolderForAdapterPosition(target);
+                        View child = vh == null ? null : vh.itemView;
+                        if (child != null && child.requestFocus()) return;
+                        // 取不到（条目不存在/被替换）→ 回退首项
+                        focusFirstChannel();
+                    }
+                });
+            }
+        });
+        return true;
     }
 
     private static String safe(String s) {

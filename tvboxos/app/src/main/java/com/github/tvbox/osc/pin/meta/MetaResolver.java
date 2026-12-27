@@ -1,8 +1,10 @@
 package com.github.tvbox.osc.pin.meta;
 
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.local.LocalLibrary;
 import com.github.tvbox.osc.pin.local.LocalWork;
@@ -11,7 +13,9 @@ import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbMeta;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -19,7 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <pre>
  * ① 本地库命中（pinId，或片名+年份）→ 立即回调（题材/评分/标题/海报，不等网络）
  * ② 命中后若 TMDB 可用 → 按 tmdbId 或 标题+年份 查 TMDB，用官方 genres（中文）整体覆盖，
- *    并覆盖 backdrop/overview/导演/主演/英文名 → 第二次回调（{@code originNote()="元数据来源 片库·TMDB"}）
+ *    并覆盖 backdrop/overview/导演/主演/英文名 → 第二次回调（{@code origin=TMDB}，
+ *    {@code originNote()="元数据来源 TMDB"}）
  * ③ 库外影片（本地未命中）→ TMDB 实时取 → 再退 seed 原接口字段
  * </pre>
  * 回调在主线程，可被调用 1~2 次（单调变好）；首次回调受 8s 预算约束，第二次不再受超时约束。
@@ -32,6 +37,9 @@ public final class MetaResolver {
     }
 
     private static final long BUDGET_MS = 8000L;
+    private static final int MAX_TMDB_SEARCHES = 4;
+    /** v3.1.3 审查 I2：TMDB 多候选查询整体墙钟预算（到点停止发起新查询，避免占满 IO 线程）。 */
+    private static final long TMDB_FETCH_BUDGET_MS = 6000L;
 
     private MetaResolver() {
     }
@@ -112,8 +120,10 @@ public final class MetaResolver {
                 TmdbMeta t = fetchTmdb(meta);
                 if (t != null) {
                     WorkMeta refined = meta.copy();
-                    refined.origin = WorkMeta.ORIGIN_PIN_LIB;
-                    mergeTmdb(refined, t, false);
+                    // v3.1.3：TMDB 为主，标题/简介/类型/导演/主演/题材/年份/海报/backdrop 全覆盖
+                    mergeTmdb(refined, t, true);
+                    refined.origin = WorkMeta.ORIGIN_TMDB;
+                    refined.tmdbRefined = true;
                     deliverAgain(refined, cb);
                 }
             }
@@ -134,32 +144,78 @@ public final class MetaResolver {
         deliverOnce(local, cb, delivered);
     }
 
-    /** 按类型顺序尝试 TMDB：已知类型只查对应端点；未知类型先 movie 后 tv。 */
+    /**
+     * 按类型顺序尝试 TMDB。
+     * <p>v3.1.3 审查 I2：按媒体类型分配查询配额 —— 未知类型 movie/tv 各 2 次（保证两类端点都能轮到，
+     * 不再被 movie 的 2 候选 × 2 年份吃光 4 次）；已知类型主端点优先 3 次 + 另一端点 1 次兜底
+     * （审查 O-META-01：源站错标类型时仍有一次纠偏机会）；整体受 {@link #TMDB_FETCH_BUDGET_MS} 墙钟预算约束，
+     * 超时立即停止发起新查询并返回 null（由调用方按序回退本地/seed）。</p>
+     */
     private static TmdbMeta fetchTmdb(WorkMeta m) {
         if (m == null) return null;
-        boolean[] tvOrder;
-        if (m.hasWorkType()) {
-            tvOrder = new boolean[]{!m.isMovie()};
-        } else {
-            tvOrder = new boolean[]{false, true};
-        }
-        for (boolean tv : tvOrder) {
-            try {
-                TmdbMeta t;
-                if (m.tmdbId > 0) {
-                    t = TmdbClient.fetchById(m.tmdbId, tv);
-                } else {
-                    String q = !TextUtils.isEmpty(m.titleOrig) ? m.titleOrig : m.title;
-                    if (TextUtils.isEmpty(q)) q = m.title;
-                    if (TextUtils.isEmpty(q)) continue;
-                    t = TmdbClient.searchAndFetch(q, m.year, tv);
+        boolean known = m.hasWorkType();
+        boolean primaryTv = known && !m.isMovie();
+        // 已知类型：主端点优先，另一端点最后兜底；未知类型：先 movie 后 tv
+        boolean[] tvOrder = known
+                ? new boolean[]{primaryTv, !primaryTv}
+                : new boolean[]{false, true};
+        if (m.tmdbId > 0) {
+            boolean[] idOrder = known ? new boolean[]{primaryTv} : tvOrder;
+            for (boolean tv : idOrder) {
+                try {
+                    TmdbMeta t = TmdbClient.fetchById(m.tmdbId, tv);
+                    if (t != null) return t;
+                } catch (PinException ignored) {
+                } catch (Throwable ignored) {
                 }
-                if (t != null) return t;
-            } catch (PinException ignored) {
-            } catch (Throwable ignored) {
+            }
+            return null;
+        }
+        List<String> queries = buildTmdbQueries(m);
+        if (queries.isEmpty()) return null;
+        int[] years = m.year > 0 ? new int[]{m.year, 0} : new int[]{0};
+        int[] quotas = known ? new int[]{3, 1} : new int[]{2, 2};
+        int searches = 0;
+        long deadline = SystemClock.uptimeMillis() + TMDB_FETCH_BUDGET_MS;
+        for (int ti = 0; ti < tvOrder.length; ti++) {
+            boolean tv = tvOrder[ti];
+            int used = 0;
+            for (String q : queries) {
+                for (int year : years) {
+                    if (used >= quotas[ti] || searches >= MAX_TMDB_SEARCHES) break;
+                    if (SystemClock.uptimeMillis() >= deadline) return null;
+                    searches++;
+                    used++;
+                    try {
+                        TmdbMeta t = TmdbClient.searchAndFetchQuery(q, year, tv);
+                        if (t != null) return t;
+                    } catch (PinException ignored) {
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (used >= quotas[ti] || searches >= MAX_TMDB_SEARCHES) break;
             }
         }
         return null;
+    }
+
+    /** 候选片名按优先级：clean(titleOrig) → clean(title) → titleOrig → title（norm 去重、非空）。 */
+    private static List<String> buildTmdbQueries(WorkMeta m) {
+        List<String> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        addQuery(out, seen, PinText.cleanTitleForTmdb(m.titleOrig));
+        addQuery(out, seen, PinText.cleanTitleForTmdb(m.title));
+        addQuery(out, seen, m.titleOrig);
+        addQuery(out, seen, m.title);
+        return out;
+    }
+
+    private static void addQuery(List<String> out, Set<String> seen, String q) {
+        String s = PinText.safe(q);
+        if (s.isEmpty()) return;
+        String n = PinText.norm(s);
+        if (n.isEmpty() || !seen.add(n)) return;
+        out.add(s);
     }
 
     private static WorkMeta fromLocal(LocalWork w, WorkMeta seed) {

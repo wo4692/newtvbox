@@ -17,7 +17,7 @@ import java.util.Set;
  * - 显示 / 不显示（收纳进「不常用频道」，可恢复）
  * - 显示源自定义排序
  * - 精选：自动推荐 + 手动指定
- * - 网盘等需绑定账号源的失效风险诊断与绑定标记
+ * - 网盘/账号类源标记（仅作标签与诊断，个人记录）
  */
 public final class SourceManager {
 
@@ -258,7 +258,7 @@ public final class SourceManager {
         return getFeaturedKeysInternal(map).contains(key);
     }
 
-    // ---------- 网盘/账号绑定诊断 ----------
+    // ---------- 云盘/账号类源标签 ----------
 
     public static boolean isAccountRequired(SourceBean bean) {
         return FilterEngine.isAccountRequired(bean);
@@ -279,14 +279,13 @@ public final class SourceManager {
         putLocalKeys(KEY_BOUND, list);
     }
 
+    /** v3.1.3：徽标只输出 ★精选 / 云盘（账号类源仅作标签，不再提示绑定状态）。 */
     public static String badge(SourceBean bean) {
         if (bean == null) return "";
         StringBuilder sb = new StringBuilder();
         if (isFeatured(bean.getKey())) sb.append("★精选 ");
-        if (isAccountRequired(bean)) {
-            sb.append(isBound(bean.getKey()) ? "✔已绑定 " : "⚠需绑定账号 ");
-        }
-        return sb.toString();
+        if (isAccountRequired(bean)) sb.append("云盘 ");
+        return sb.toString().trim();
     }
 
     public static String summary() {

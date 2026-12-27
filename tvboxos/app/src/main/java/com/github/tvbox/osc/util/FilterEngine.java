@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
  * 1) 片名关键词搜索（片名包含关键词，过滤解说/预告等衍生内容）
  * 2) 类型（genre）多选取交集
  * 3) 评分下限 6+ / 7+ / 8+ / 9+
- * 4) 数据源「需绑定账号/可能失效」诊断与低价值源识别
+ * 4) 数据源「云盘/账号类源」标签诊断与低价值源识别
  */
 public final class FilterEngine {
 
@@ -34,7 +34,7 @@ public final class FilterEngine {
             "(更新至第?\\d+集|第?\\d+集全|全\\d+集|\\d+集全|完结|\\d{4}年?|4k|1080p|720p|蓝光|超清|高清|国语|粤语|中字|hd|tc)$";
     private static final Pattern SCORE_PATTERN = Pattern.compile("(\\d+(?:\\.\\d+)?)");
 
-    /** 需绑定网盘/账号或授权的源（可能失效）。 */
+    /** 云盘/账号类源启发式识别（仅作标签与诊断，不影响播放）。 */
     private static final String[] ACCOUNT_HINTS = {
             "网盘", "云盘", "云播", "盘搜", "盘她", "盘他", "四盘", "磁力", "种子",
             "授权", "登录", "绑定", "账号", "夸克", "百度", "阿里", "天翼", "迅雷", "115",

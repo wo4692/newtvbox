@@ -13,7 +13,6 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 
-import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.bean.MovieSort;
 import com.github.tvbox.osc.ui.adapter.GridFilterKVAdapter;
@@ -75,18 +74,18 @@ public class GridFilterDialog extends BaseDialog {
             // v3.1.1 审查 M1：高亮改由适配器选中态驱动（setSelectedValue → notifyDataSetChanged），
             // 不再手动维护 item view 引用，彻底消除「取消已选项时 pre==null」的 NPE；
             // 同时回显已生效的筛选项（再次打开面板能看出上次选了什么）。
-            filterKVAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+            filterKVAdapter.setOnConfirmListener(new GridFilterKVAdapter.OnConfirmListener() {
                 @Override
-                public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                public void onConfirm(int position) {
                     if (position < 0 || position >= keys.size()) return;
                     selectChange = true;
                     String filterSelect = sortData.filterSelect.get(key);
                     if (filterSelect == null || !filterSelect.equals(keys.get(position))) {
                         sortData.filterSelect.put(key, keys.get(position));
-                        filterKVAdapter.setSelectedValue(values.get(position));
+                        filterKVAdapter.setSelectedValueKeepFocus(values.get(position), gridView);
                     } else {
                         sortData.filterSelect.remove(key);
-                        filterKVAdapter.setSelectedValue(null);
+                        filterKVAdapter.setSelectedValueKeepFocus(null, gridView);
                     }
                 }
             });

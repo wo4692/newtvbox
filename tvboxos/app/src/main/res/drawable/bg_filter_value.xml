@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1.3 筛选值状态机（优先级：选中+聚焦 > 仅选中 > 仅聚焦 > 默认） -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 选中 + 聚焦（审查 M2）：实心蓝底 + 白色描边，与“仅选中”“仅聚焦”均可区分 -->
+    <item android:state_selected="true" android:state_activated="true">
+        <shape>
+            <corners android:radius="@dimen/vs_5" />
+            <solid android:color="@color/color_1890FF" />
+            <stroke android:width="2mm" android:color="@color/color_FFFFFF" />
+        </shape>
+    </item>
+    <!-- 仅选中：实心蓝底 -->
+    <item android:state_selected="true">
+        <shape>
+            <corners android:radius="@dimen/vs_5" />
+            <solid android:color="@color/color_1890FF" />
+        </shape>
+    </item>
+    <!-- 仅聚焦：蓝色描边 -->
+    <item android:state_activated="true">
+        <shape>
+            <corners android:radius="@dimen/vs_5" />
+            <stroke android:width="2mm" android:color="@color/color_1890FF" />
+            <solid android:color="@android:color/transparent" />
+        </shape>
+    </item>
+    <!-- 默认：圆角灰 -->
+    <item>
+        <shape>
+            <corners android:radius="@dimen/vs_5" />
+            <solid android:color="@color/color_CC353744" />
+        </shape>
+    </item>
+</selector>

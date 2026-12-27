@@ -27,7 +27,7 @@ public final class PinConfig {
 
     /** 必须显式带浏览器型 UA：Cloudflare bot fight mode 会 403 拦截裸 okhttp / Python-urllib。 */
     public static final String UA = "Mozilla/5.0 (Linux; Android 9; TV) AppleWebKit/537.36 "
-            + "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 tvbox-osc/3.1.2";
+            + "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 tvbox-osc/3.1.3";
 
     public static final String DEF_PIN_BASE = "https://api.truegrid.cc.cd";
     /** 实测 api.themoviedb.org 在部分网络不可达，默认用 api.tmdb.org。 */
@@ -135,13 +135,23 @@ public final class PinConfig {
         return !TextUtils.isEmpty(tmdbToken()) || !TextUtils.isEmpty(tmdbApiKey());
     }
 
-    /** 回滚开关：true 时恢复旧「逐站点搜索」。 */
-    public static boolean legacySiteSearch() {
+    /**
+     * v3.1.3：搜索是否走片库调试路径（默认 false = 全部片源全源搜索）。
+     * <p>仅为调试开关（无设置页 UI，需通过 Hawk 键 {@code pin_library_search} 或改默认值开启）；
+     * 旧键 {@code pin_legacy_search}（v3.1.0「逐站点搜索回滚」）已在 v3.1.3 移除，不再读取，
+     * 曾设置过该键的用户升级后统一按「默认全源搜索」行为。</p>
+     */
+    public static boolean pinLibrarySearch() {
         try {
-            return Hawk.get(HawkConfig.PIN_LEGACY_SEARCH, false);
+            return Hawk.get(HawkConfig.PIN_LIBRARY_SEARCH, false);
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** 逐站点搜索开关：v3.1.3 起默认走全源（{@code !pinLibrarySearch()}）。 */
+    public static boolean legacySiteSearch() {
+        return !pinLibrarySearch();
     }
 
     /** v3.1.1 回滚开关：false 时禁用内置本地片库（列表/搜索退回原站点路径与片库接口兜底）。 */

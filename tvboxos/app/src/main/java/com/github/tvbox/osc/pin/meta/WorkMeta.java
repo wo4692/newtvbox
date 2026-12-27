@@ -46,12 +46,12 @@ public final class WorkMeta implements Serializable {
     public boolean tmdbRefined = false;
 
     public String originNote() {
+        // v3.1.3：TMDB 为主元数据来源统一标注
+        if (origin == ORIGIN_TMDB || tmdbRefined) return "元数据来源 TMDB";
         switch (origin) {
             case ORIGIN_PIN_LIB:
             case ORIGIN_PIN_SEARCH:
-                return tmdbRefined ? "元数据来源 片库·TMDB" : "元数据来源 片库";
-            case ORIGIN_TMDB:
-                return "元数据来源 TMDB";
+                return "元数据来源 片库";
             default:
                 return "元数据来源 原接口";
         }

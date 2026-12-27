@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="@dimen/vs_70"
+    android:layout_width="@dimen/vs_80"
     android:layout_height="@dimen/vs_90"
     android:layout_marginRight="@dimen/vs_10"
     android:background="@drawable/shape_user_focus"
@@ -12,7 +12,7 @@
 
     <ImageView
         android:id="@+id/ivPersonAvatar"
-        android:layout_width="@dimen/vs_45"
+        android:layout_width="@dimen/vs_50"
         android:layout_height="@dimen/vs_50"
         android:background="@color/color_32364E"
         android:contentDescription="@null"
@@ -28,7 +28,7 @@
         android:gravity="center"
         android:singleLine="true"
         android:textColor="@color/color_FFFFFF"
-        android:textSize="@dimen/ts_16" />
+        android:textSize="@dimen/ts_18" />
 
     <TextView
         android:id="@+id/tvPersonSub"
@@ -39,7 +39,7 @@
         android:gravity="center"
         android:singleLine="true"
         android:textColor="@color/color_BBFFFFFF"
-        android:textSize="@dimen/ts_10" />
+        android:textSize="@dimen/ts_12" />
 
     <TextView
         android:id="@+id/tvPersonDept"
@@ -50,5 +50,5 @@
         android:gravity="center"
         android:singleLine="true"
         android:textColor="@color/color_02F8E1"
-        android:textSize="@dimen/ts_10" />
+        android:textSize="@dimen/ts_12" />
 </LinearLayout>

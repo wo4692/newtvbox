@@ -10,6 +10,7 @@ import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.cache.VodCollect;
 import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.local.LocalLibrary;
 import com.github.tvbox.osc.pin.local.LocalWork;
 import com.github.tvbox.osc.pin.model.PinWork;
@@ -24,7 +25,7 @@ import com.github.tvbox.osc.pin.ui.WorkDetailActivity;
  * {@code wd_seed_source_key wd_seed_vod_id wd_seed_pic wd_seed_note wd_seed_type wd_seed_area
  * wd_seed_lang wd_seed_actor wd_seed_director wd_seed_des wd_seed_year(int)}</p>
  *
- * <p>约束：{@code wd_seed_source_key + wd_seed_vod_id} 非空 → 右栏无条件置顶该「已绑定」条目
+ * <p>约束：{@code wd_seed_source_key + wd_seed_vod_id} 非空 → 右栏无条件置顶该「带入片源」条目
  * （片库/TMDB 都未命中也能播）；seed 缺源（源被删）→ 只带 wd_title，右栏按标题匹配可见源；
  * 两者皆无 → 右栏空态。</p>
  */
@@ -64,15 +65,19 @@ public final class WorkEntry {
     private WorkEntry() {
     }
 
-    /** 首页片单卡片：Video 字段最全（year/type/des/actor/director/note）。 */
+    /** 首页片单卡片：Video 字段最全（year/type/des/actor/director/note）；标题按 TMDB 检索口径清洗。 */
     public static void openFromVideo(Context c, Movie.Video v, String from) {
         if (c == null || v == null) return;
+        String raw = safe(v.name);
+        String title = cleanedTitleForEntry(raw);
+        int year = entryYear(raw, v.year);
+        String workType = entryWorkType(raw, v.type);
         Bundle b = new Bundle();
         b.putLong(WD_PIN_ID, 0L);
-        b.putString(WD_TITLE, safe(v.name));
-        b.putInt(WD_YEAR, v.year);
+        b.putString(WD_TITLE, title);
+        b.putInt(WD_YEAR, year);
         b.putString(WD_POSTER, safe(v.pic));
-        b.putString(WD_WORK_TYPE, "");
+        b.putString(WD_WORK_TYPE, workType);
         b.putString(WD_FROM, from == null ? "" : from);
         putSeed(b, v);
         start(c, b);
@@ -81,15 +86,17 @@ public final class WorkEntry {
     /**
      * 收藏：{@code VodCollect} 只有 name/pic/sourceKey/vodId 四个业务字段，
      * 因此 seed 元数据（title/pic）无论源是否存活都要带；seed 源只在存活时带。
+     * 审查 G3：标题清洗 / 年份提取 / 类型推断与首页/搜索入口统一（共用 helper）。
      */
     public static void openFromCollect(Context c, VodCollect v, boolean sourceAlive) {
         if (c == null || v == null) return;
+        String raw = safe(v.name);
         Bundle b = new Bundle();
         b.putLong(WD_PIN_ID, 0L);
-        b.putString(WD_TITLE, safe(v.name));
-        b.putInt(WD_YEAR, 0);
+        b.putString(WD_TITLE, cleanedTitleForEntry(raw));
+        b.putInt(WD_YEAR, entryYear(raw, 0));
         b.putString(WD_POSTER, safe(v.pic));
-        b.putString(WD_WORK_TYPE, "");
+        b.putString(WD_WORK_TYPE, entryWorkType(raw, ""));
         b.putString(WD_FROM, FROM_COLLECT);
         b.putString(WD_SEED_PIC, safe(v.pic));
         if (sourceAlive && !TextUtils.isEmpty(v.sourceKey) && !TextUtils.isEmpty(v.vodId)) {
@@ -99,15 +106,16 @@ public final class WorkEntry {
         start(c, b);
     }
 
-    /** 历史：VodInfo 字段最全。 */
+    /** 历史：VodInfo 字段最全；审查 G3：标题/年份/类型同样走统一 helper。 */
     public static void openFromHistory(Context c, VodInfo v, boolean sourceAlive) {
         if (c == null || v == null) return;
+        String raw = safe(v.name);
         Bundle b = new Bundle();
         b.putLong(WD_PIN_ID, 0L);
-        b.putString(WD_TITLE, safe(v.name));
-        b.putInt(WD_YEAR, v.year);
+        b.putString(WD_TITLE, cleanedTitleForEntry(raw));
+        b.putInt(WD_YEAR, entryYear(raw, v.year));
         b.putString(WD_POSTER, safe(v.pic));
-        b.putString(WD_WORK_TYPE, "");
+        b.putString(WD_WORK_TYPE, entryWorkType(raw, v.type));
         b.putString(WD_FROM, FROM_HISTORY);
         b.putString(WD_SEED_PIC, safe(v.pic));
         b.putString(WD_SEED_NOTE, safe(v.note));
@@ -175,6 +183,32 @@ public final class WorkEntry {
                 });
             }
         });
+    }
+
+    // ---------------- v3.1.3 审查 G3：简介页入口统一的标题清洗 / 年份提取 / 类型推断 ----------------
+
+    /** 片名按 TMDB 检索口径清洗；清洗为空时回退原文（去首尾空白）。 */
+    private static String cleanedTitleForEntry(String raw) {
+        String clean = PinText.cleanTitleForTmdb(raw);
+        return clean.isEmpty() ? safe(raw) : clean;
+    }
+
+    /** 已有年份优先，否则从片名提取。 */
+    private static int entryYear(String raw, int providedYear) {
+        return providedYear > 0 ? providedYear : PinText.extractYear(raw);
+    }
+
+    /** 类型提示优先（{@code channelFromType}），为空时按片名关键词推测。 */
+    private static String entryWorkType(String raw, String typeHint) {
+        String workType = PinText.channelFromType(typeHint);
+        if (!TextUtils.isEmpty(workType)) return workType;
+        String lower = safe(raw).toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("电视剧") || lower.contains("连续剧") || lower.contains("剧集")
+                || lower.contains("全集") || lower.matches(".*第\\s*\\d+\\s*集.*")) {
+            return PinConfig.CH_SERIES;
+        }
+        if (lower.contains("电影")) return PinConfig.CH_MOVIE;
+        return "";
     }
 
     private static boolean activityAlive(Context c) {

@@ -13,6 +13,8 @@ import com.github.tvbox.osc.util.ImgUtil;
 import java.util.ArrayList;
 import java.util.List;
 
+import me.jessyan.autosize.utils.AutoSizeUtils;
+
 /**
  * v3.1.2 人物页右栏作品分组列表适配器：分区标题不可聚焦，作品行线性 TV 焦点。
  */
@@ -51,7 +53,9 @@ public class TmdbCreditAdapter extends BaseQuickAdapter<Object, BaseViewHolder> 
         helper.setText(R.id.tvCreditYear, c.year > 0 ? String.valueOf(c.year) : "");
         ImageView poster = helper.getView(R.id.ivCreditPoster);
         String url = TextUtils.isEmpty(c.posterPath) ? "" : (PinConfig.IMG_POSTER + c.posterPath);
-        ImgUtil.load(url, poster, 6, 0, 0, title);
+        ImgUtil.load(url, poster, 6,
+                AutoSizeUtils.mm2px(poster.getContext(), 60),
+                AutoSizeUtils.mm2px(poster.getContext(), 90), title);
     }
 
     /** 把「参演电影（N）」+ 电影列表 + 「参演电视剧（N）」+ 剧集列表拼为扁平列表。 */

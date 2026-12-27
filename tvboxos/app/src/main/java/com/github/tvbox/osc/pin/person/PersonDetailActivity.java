@@ -25,6 +25,8 @@ import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
 import java.util.List;
 
+import me.jessyan.autosize.utils.AutoSizeUtils;
+
 /**
  * v3.1.2 TMDB 影人详情页：中文名 → 英文名 → 原文名、简介（中文空取 en-US）、
  * 生日 / 出生地 / 已知领域与参演电影 / 电视剧（区分演员 / 导演）。
@@ -177,7 +179,15 @@ public class PersonDetailActivity extends BaseActivity {
         tvPersonBio.setText(TextUtils.isEmpty(bio) ? "暂无简介" : bio);
 
         String url = TextUtils.isEmpty(d.profilePath) ? "" : (PinConfig.IMG_POSTER_HD + d.profilePath);
-        ImgUtil.load(url, ivProfile, 8, 0, 0, d.pickName());
+        int w = profileWidthPx();
+        int h = Math.max(1, Math.round(w * 9f / 16f));
+        if (TextUtils.isEmpty(url)) {
+            ivProfile.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            ivProfile.setImageDrawable(ImgUtil.createTextDrawable(d.pickName()));
+        } else {
+            ImgUtil.load(url, ivProfile, AutoSizeUtils.mm2px(mContext, 10), w, h,
+                    d.pickName(), ImageView.ScaleType.FIT_CENTER);
+        }
 
         creditAdapter.setNewData(TmdbCreditAdapter.buildRows(d.movieCredits, d.tvCredits));
         tvCreditsHeader.setText("参演作品 · 电影 " + d.movieCredits.size()
@@ -196,6 +206,15 @@ public class PersonDetailActivity extends BaseActivity {
                 }
             }
         });
+    }
+
+    /** 左栏（weight 42）16:9 头像区可用宽度，与影片简介页口径一致。 */
+    private int profileWidthPx() {
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int leftW = Math.round(screenW * 0.42f);
+        int padding = AutoSizeUtils.mm2px(mContext, 40) + AutoSizeUtils.mm2px(mContext, 20);
+        int w = leftW - padding;
+        return w < 1 ? 1 : w;
     }
 
     private static void appendInfo(StringBuilder sb, String label, String value) {

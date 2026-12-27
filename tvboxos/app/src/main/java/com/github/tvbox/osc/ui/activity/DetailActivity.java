@@ -56,6 +56,7 @@ import com.github.tvbox.osc.util.SearchHelper;
 import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.util.SubtitleHelper;
+import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.lzy.okgo.OkGo;
 import com.orhanobut.hawk.Hawk;
@@ -99,6 +100,11 @@ public class DetailActivity extends BaseActivity {
     public static final String EXTRA_AUTO_PLAY = "autoPlay";
     public static final String EXTRA_AUTO_PLAY_FLAG = "autoPlayFlag";
     public static final String EXTRA_AUTO_PLAY_INDEX = "autoPlayIndex";
+    /** v3.1.3：来自 WorkDetailActivity 右栏的直接起播（返回直达简介页、禁自动换源、失败提示并返回）。 */
+    public static final String EXTRA_FROM_WORK_DETAIL = "fromWorkDetail";
+    private static final long DETAIL_LOAD_TIMEOUT_MS = 25000L;
+    private boolean fromWorkDetail = false;
+    private boolean terminalFailureHandled = false;
     private boolean autoPlayPending = false;
     private String autoPlayFlag = "";
     private int autoPlayIndex = 0;
@@ -682,6 +688,7 @@ public class DetailActivity extends BaseActivity {
             //更新播放地址
             setTextShow(tvPlayUrl, "播放地址：", vodInfo.seriesMap.get(vodInfo.playFlag).get(vodInfo.playIndex).url);
             Bundle bundle = new Bundle();
+            bundle.putBoolean(EXTRA_FROM_WORK_DETAIL, fromWorkDetail);
             //保存历史
             insertVod(firstsourceKey, vodInfo);
         //   insertVod(sourceKey, vodInfo);
@@ -904,6 +911,9 @@ public class DetailActivity extends BaseActivity {
                         && !("push_fallback".equals(absXml.sourceKey) && "push_agent".equals(sourceKey))) {
                     return;
                 }
+                if (!detailFallbackLoadingCandidate) {
+                    llLayout.removeCallbacks(detailLoadTimeout);
+                }
                 if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
                     boolean fallbackResult = detailFallbackLoadingCandidate;
                     if (detailFallbackLoadingCandidate) {
@@ -917,6 +927,7 @@ public class DetailActivity extends BaseActivity {
                     }
                     showSuccess();
                     if(!TextUtils.isEmpty(absXml.msg) && !absXml.msg.equals("数据列表")){
+                        if (failAndFinish(absXml.msg)) return;
                         resetDetailFallback();
                         Toast.makeText(DetailActivity.this, absXml.msg, Toast.LENGTH_SHORT).show();
                         showEmpty();
@@ -1068,10 +1079,11 @@ public class DetailActivity extends BaseActivity {
             if (fallbackCandidates instanceof ArrayList) {
                 cacheDetailFallbackCandidates(vod_name, (ArrayList<Movie.Video>) fallbackCandidates);
             }
-            // v3.1.0：预检通过后自动起播（可选指定线路/集数）
+            // v3.1.0：自动起播（可选指定线路/集数）；v3.1.3：来自简介页右栏的直接起播标记
             autoPlayPending = bundle.getBoolean(EXTRA_AUTO_PLAY, false);
             autoPlayFlag = bundle.getString(EXTRA_AUTO_PLAY_FLAG, "");
             autoPlayIndex = bundle.getInt(EXTRA_AUTO_PLAY_INDEX, 0);
+            fromWorkDetail = bundle.getBoolean(EXTRA_FROM_WORK_DETAIL, false);
             loadDetail(bundle.getString("id", null), bundle.getString("sourceKey", ""));
         }
     }
@@ -1094,6 +1106,10 @@ public class DetailActivity extends BaseActivity {
         if (!fallback) {
             showLoading();
         }
+        if (fromWorkDetail && !fallback) {
+            llLayout.removeCallbacks(detailLoadTimeout);
+            llLayout.postDelayed(detailLoadTimeout, DETAIL_LOAD_TIMEOUT_MS);
+        }
         if (fallback && detailFallbackActive) {
             llLayout.removeCallbacks(detailFallbackDetailTimeout);
             llLayout.postDelayed(detailFallbackDetailTimeout, DETAIL_FALLBACK_DETAIL_TIMEOUT_MS);
@@ -1107,7 +1123,40 @@ public class DetailActivity extends BaseActivity {
         }
     }
 
+    private final Runnable detailLoadTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (fromWorkDetail && vodInfo == null) {
+                failAndFinish("获取详情超时");
+            }
+        }
+    };
+
+    /**
+     * v3.1.3：简介页右栏直接起播入口的统一失败出口：Toast 可读原因并结束本页（返回简介页重选片源）。
+     * 其它入口返回 false，保持原逻辑零变化。
+     */
+    private boolean failAndFinish(String reason) {
+        if (!fromWorkDetail || isFinishing()) return false;
+        if (terminalFailureHandled) return true;
+        terminalFailureHandled = true;
+        if (llLayout != null) llLayout.removeCallbacks(detailLoadTimeout);
+        // 审查 I5：失败原因统一走 friendlyError，避免把 HTML/JSON/超长原文直接 Toast 给用户
+        String msg = PinText.friendlyError(reason, "该片源无法播放");
+        Toast.makeText(DetailActivity.this, msg, Toast.LENGTH_SHORT).show();
+        finish();
+        return true;
+    }
+
+    /** v3.1.3：PlayFragment 在所有线路均失败时回调；仅本入口生效（Toast 并结束回简介页）。 */
+    public boolean handlePlaybackTerminalFailure(String reason) {
+        if (!fromWorkDetail) return false;
+        failAndFinish(TextUtils.isEmpty(reason) ? "该片源所有线路都无法播放" : reason);
+        return true;
+    }
+
     private void handleEmptyDetail(AbsXml data) {
+        if (failAndFinish(TextUtils.isEmpty(data == null ? null : data.msg) ? "获取详情失败" : data.msg)) return;
         boolean shouldFinish = data != null && !TextUtils.isEmpty(data.msg);
         if (shouldFinish || fromCollect) {
             resetDetailFallback();
@@ -1121,6 +1170,7 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void handleNoPlayableDetail() {
+        if (failAndFinish("该片源暂无播放列表")) return;
         if (detailFallbackActive) {
             detailFallbackLoadingCandidate = false;
             loadNextDetailFallbackSource();
@@ -1130,16 +1180,25 @@ public class DetailActivity extends BaseActivity {
     }
 
     public boolean startDetailFallbackAfterLinesExhausted() {
+        if (fromWorkDetail) return false;
         return startDetailFallback(false);
     }
 
     private void startDetailFallbackFromMenu() {
+        if (fromWorkDetail) {
+            Toast.makeText(this, "当前片源不可切换", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (!startDetailFallback(true)) {
             Toast.makeText(this, "暂无可切换的片源", Toast.LENGTH_SHORT).show();
         }
     }
 
     private boolean startDetailFallback(boolean manual) {
+        if (fromWorkDetail) {
+            if (!manual) failAndFinish("该片源无法播放");
+            return false;
+        }
         SourceBean currentSource = ApiConfig.get().getSource(sourceKey);
         if (isFinishing() || currentSource == null || !currentSource.isChangeable()) {
             return false;
@@ -1928,6 +1987,7 @@ public class DetailActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        if (llLayout != null) llLayout.removeCallbacks(detailLoadTimeout);
         resetDetailFallback();
         super.onDestroy();
         try {
@@ -1953,6 +2013,12 @@ public class DetailActivity extends BaseActivity {
 
     @Override
     public void onBackPressed() {
+        // 审查 O-DTL-01：右栏直接起播入口的返回分支提到最前（非全屏/加载中同样直达简介页，不露原版详情页）
+        if (fromWorkDetail) {
+            if (playFragment != null && playFragment.onBackPressed()) return;
+            finish();
+            return;
+        }
         if (fullWindows) {
             if (playFragment.onBackPressed())
                 return;

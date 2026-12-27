@@ -31,7 +31,7 @@ public class PinChannelAdapter extends BaseQuickAdapter<ChannelEntry, BaseViewHo
             if (note.length() > 0) note.append("  ·  ");
             note.append(item.note);
         }
-        if (TextUtils.isEmpty(note.toString())) note.append(item.seed ? "已绑定片源" : "已匹配");
+        if (TextUtils.isEmpty(note.toString())) note.append(item.seed ? "带入片源" : "已匹配");
         helper.setText(R.id.tvChannelNote, note.toString());
         String badge = item.badge == null ? "" : item.badge.trim();
         helper.setText(R.id.tvChannelBadge, badge);

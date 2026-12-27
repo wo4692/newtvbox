@@ -80,7 +80,9 @@ public final class PinPersonStripController {
         personDone = false;
         hasPersons = false;
         setPersons(null);
-        final String q = PinText.safe(query);
+        final String rawQuery = PinText.safe(query);
+        String cleaned = PinText.cleanTitleForTmdb(rawQuery);
+        final String q = TextUtils.isEmpty(cleaned) ? rawQuery : cleaned;
         if (TextUtils.isEmpty(q) || !TmdbClient.available()) {
             personDone = true;
             notifyState();

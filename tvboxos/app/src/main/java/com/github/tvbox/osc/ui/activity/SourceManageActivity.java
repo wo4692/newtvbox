@@ -31,7 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 频道管理（左栏数据源）：显示/移出到「不常用频道」/恢复/自定义排序/精选/网盘绑定标记。
+ * 频道管理（左栏数据源）：显示/移出到「不常用频道」/恢复/自定义排序/精选/网盘标记（个人记录）。
  * 全程遥控器方向键+确定键可操作。
  */
 public class SourceManageActivity extends BaseActivity {
@@ -252,9 +252,8 @@ public class SourceManageActivity extends BaseActivity {
                 }
                 if (account) {
                     int start = sb.length();
-                    boolean bound = SourceManager.isBound(item.getKey());
-                    sb.append(bound ? "✔已绑定 " : "⚠需绑定账号 ");
-                    sb.setSpan(new ForegroundColorSpan(Color.parseColor(bound ? "#7AE582" : "#FF8A65")), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sb.append("云盘 ");
+                    sb.setSpan(new ForegroundColorSpan(0xFF02F8E1), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
                 sb.append(item.getName());
                 if (item.getKey().equals(ApiConfig.get().getHomeSourceBean().getKey())) {

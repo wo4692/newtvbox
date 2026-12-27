@@ -10,7 +10,6 @@ import android.widget.Toast;
 
 import androidx.recyclerview.widget.LinearLayoutManager;
 
-import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.bean.MovieSort;
 import com.github.tvbox.osc.ui.adapter.GridFilterKVAdapter;
@@ -91,24 +90,11 @@ public final class LocalFilterPanel {
         rv.setLayoutManager(new V7LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false));
         final GridFilterKVAdapter adapter = new GridFilterKVAdapter();
         rv.setAdapter(adapter);
-        adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+        // v3.1.3：遥控器/鼠标两步确认由适配器统一判定，确认回调内只改状态并局部刷新选中态/焦点
+        adapter.setOnConfirmListener(new GridFilterKVAdapter.OnConfirmListener() {
             @Override
-            public void onItemClick(BaseQuickAdapter a, View view, int position) {
-                // v3.1.2：记录当前选中位置与焦点子项，刷新高亮后按原位置恢复，连续多选不抢焦点
-                final int selectedPos = rv.getSelectedPosition();
-                final View focused = rv.getFocusedChild() != null ? rv.getFocusedChild()
-                        : (view != null && view.hasFocus() ? view : null);
+            public void onConfirm(int position) {
                 picker.onPick(position, adapter, rv);
-                rv.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (selectedPos >= 0 && selectedPos < adapter.getData().size()) {
-                            rv.setSelectedPosition(selectedPos);
-                        }
-                        if (focused != null && focused.hasFocus()) return;
-                        if (focused != null) focused.requestFocus();
-                    }
-                });
             }
         });
         adapter.setNewData(labels);
