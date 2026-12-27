@@ -42,6 +42,7 @@ import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.person.PersonEntry;
 import com.github.tvbox.osc.pin.person.TmdbPerson;
 import com.github.tvbox.osc.pin.person.TmdbPersonClient;
+import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
 import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
@@ -95,6 +96,8 @@ public class WorkDetailActivity extends BaseActivity {
     private String seedVodName = "";
 
     private String matchedTitle = "";
+    /** v3.1.9：元数据解析是否已全部结束（用于简介加载态占位，避免先闪「暂无简介」）。 */
+    private boolean metaResolveDone;
     private boolean channelLoading;
     private boolean destroyed;
     /** 审查 S3：当前右栏匹配会话与代际号（取消旧会话 + 屏蔽旧回调）。 */
@@ -238,8 +241,14 @@ public class WorkDetailActivity extends BaseActivity {
         tvMetaLine.setText(metaLine);
         tvMetaLine.setVisibility(TextUtils.isEmpty(metaLine) ? View.GONE : View.VISIBLE);
 
-        String overview = TextUtils.isEmpty(m.overview) ? "暂无简介" : m.overview;
-        tvOverview.setText(overview);
+        // v3.1.9：TMDB 元数据异步返回前先显示加载占位，解析彻底结束且仍无简介时才显示「暂无简介」
+        if (!TextUtils.isEmpty(m.overview)) {
+            tvOverview.setText(m.overview);
+        } else if (!metaResolveDone && TmdbClient.available()) {
+            tvOverview.setText("简介加载中…");
+        } else {
+            tvOverview.setText("暂无简介");
+        }
 
         bindPersonLine(tvDirectors, "导演：", m.directorPersons, m.directors, 5);
         bindPersonLine(tvCast, "主演：", m.castPersons, m.cast, 8);
@@ -524,6 +533,14 @@ public class WorkDetailActivity extends BaseActivity {
                         && !hasNonSeedChannel()) {
                     startChannelMatch();
                 }
+            }
+        }, new MetaResolver.Done() {
+            @Override
+            public void onDone() {
+                if (destroyed || isFinishing()) return;
+                metaResolveDone = true;
+                // 解析结束仍无简介 → 由「简介加载中…」切换为「暂无简介」
+                renderMeta(meta);
             }
         });
     }

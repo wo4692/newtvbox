@@ -15,7 +15,7 @@ public final class ChannelEntry implements Serializable {
     public String note = "";
     public String pic = "";
     public int year;
-    /** ★精选 / 云盘 等徽标。 */
+    /** 云盘 等徽标（v3.1.9 起不再输出 ★精选）。 */
     public String badge = "";
     /** true = 上一页带入的片源（置顶）。 */
     public boolean seed;

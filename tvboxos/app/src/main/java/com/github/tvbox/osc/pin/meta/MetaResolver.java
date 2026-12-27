@@ -36,6 +36,11 @@ public final class MetaResolver {
         void onMeta(WorkMeta meta);
     }
 
+    /** v3.1.9：元数据解析全部结束（含 TMDB 二次覆盖尝试完成或超时兜底）后的完成通知。 */
+    public interface Done {
+        void onDone();
+    }
+
     private static final long BUDGET_MS = 8000L;
     private static final int MAX_TMDB_SEARCHES = 4;
     /** v3.1.3 审查 I2：TMDB 多候选查询整体墙钟预算（到点停止发起新查询，避免占满 IO 线程）。 */
@@ -49,14 +54,27 @@ public final class MetaResolver {
     }
 
     public static void resolve(final WorkMeta seed, final Callback cb) {
+        resolve(seed, cb, null);
+    }
+
+    public static void resolve(final WorkMeta seed, final Callback cb, final Done done) {
         final WorkMeta base = seed == null ? new WorkMeta() : seed.copy();
         final WorkMeta fallback = base.copy();
         fallback.origin = WorkMeta.ORIGIN_LOCAL;
         final AtomicBoolean delivered = new AtomicBoolean(false);
+        final AtomicBoolean doneFired = new AtomicBoolean(false);
+        final Runnable finish = new Runnable() {
+            @Override
+            public void run() {
+                if (doneFired.compareAndSet(false, true) && done != null) done.onDone();
+            }
+        };
         final Runnable timeout = new Runnable() {
             @Override
             public void run() {
                 deliverOnce(fallback, cb, delivered);
+                // 排在兜底 onMeta 之后执行，保证页面先拿到 meta 再收到解析结束通知
+                PinConfig.MAIN.post(finish);
             }
         };
         PinConfig.MAIN.postDelayed(timeout, BUDGET_MS);
@@ -69,6 +87,7 @@ public final class MetaResolver {
                     deliverOnce(fallback, cb, delivered);
                 } finally {
                     PinConfig.MAIN.removeCallbacks(timeout);
+                    PinConfig.MAIN.post(finish);
                 }
             }
         });

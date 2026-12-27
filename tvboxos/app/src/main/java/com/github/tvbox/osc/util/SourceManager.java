@@ -15,9 +15,8 @@ import java.util.Set;
 /**
  * 左栏数据源定制管理（按配置地址维度持久化）：
  * - 显示 / 不显示（收纳进「不常用频道」，可恢复）
- * - 显示源自定义排序
- * - 精选：自动推荐 + 手动指定
- * - 网盘/账号类源标记（仅作标签与诊断，个人记录）
+ * - 显示源自定义排序（未自定义时严格按配置原始顺序，不做任何「精选」重排）
+ * - 云盘/账号类源标记（仅作标签，不做推荐）
  */
 public final class SourceManager {
 
@@ -26,11 +25,8 @@ public final class SourceManager {
 
     private static final String KEY_HIDDEN = "src_mgr_hidden_v1";
     private static final String KEY_ORDER = "src_mgr_order_v1";
-    private static final String KEY_FEATURED = "src_mgr_featured_v1";
     private static final String KEY_BOUND = "src_mgr_bound_v1";
     private static final String SEP = "\u0001";
-    private static final int AUTO_FEATURED_LIMIT = 6;
-    private static final int FEATURED_LIMIT = 8;
 
     private static String api() {
         String api = Hawk.get(HawkConfig.API_URL, "");
@@ -147,7 +143,7 @@ public final class SourceManager {
 
     // ---------- 显示源与排序 ----------
 
-    /** 当前显示（非不常用）的数据源，按用户自定义顺序，未排序时自动精选靠前。 */
+    /** 当前显示（非不常用）的数据源：按用户自定义顺序，未自定义时严格保持配置原始顺序。 */
     public static List<SourceBean> getVisibleSources() {
         List<SourceBean> result = new ArrayList<>();
         try {
@@ -162,13 +158,8 @@ public final class SourceManager {
             }
             List<String> order = keysFor(read(KEY_ORDER), api());
             if (order.isEmpty()) {
-                Set<String> featured = new HashSet<>(getFeaturedKeysInternal(visibleMap));
-                for (String key : visibleMap.keySet()) {
-                    if (featured.contains(key)) result.add(visibleMap.get(key));
-                }
-                for (String key : visibleMap.keySet()) {
-                    if (!featured.contains(key)) result.add(visibleMap.get(key));
-                }
+                // v3.1.9：取消「精选」置顶，按配置原始顺序展示，用户可用上移/下移自行排序
+                result.addAll(visibleMap.values());
             } else {
                 LinkedHashMap<String, SourceBean> rest = new LinkedHashMap<>(visibleMap);
                 for (String key : order) {
@@ -207,57 +198,6 @@ public final class SourceManager {
         return true;
     }
 
-    // ---------- 精选（自动 + 手动） ----------
-
-    public static boolean isManualFeatured(String key) {
-        return key != null && !key.isEmpty() && keysFor(read(KEY_FEATURED), api()).contains(key);
-    }
-
-    public static void setManualFeatured(String key, boolean featured) {
-        if (key == null || key.isEmpty()) return;
-        List<String> list = keysFor(read(KEY_FEATURED), api());
-        if (featured) {
-            if (!list.contains(key)) list.add(key);
-        } else {
-            list.remove(key);
-        }
-        putLocalKeys(KEY_FEATURED, list);
-    }
-
-    public static boolean toggleManualFeatured(String key) {
-        boolean next = !isManualFeatured(key);
-        setManualFeatured(key, next);
-        return next;
-    }
-
-    private static List<String> getFeaturedKeysInternal(LinkedHashMap<String, SourceBean> visibleMap) {
-        List<String> manual = keysFor(read(KEY_FEATURED), api());
-        List<String> result = new ArrayList<>();
-        for (String k : manual) {
-            if (visibleMap.containsKey(k) && !result.contains(k) && result.size() < FEATURED_LIMIT) {
-                result.add(k);
-            }
-        }
-        int autoCount = 0;
-        for (SourceBean bean : visibleMap.values()) {
-            if (result.contains(bean.getKey())) continue;
-            if (FilterEngine.isAutoFeaturedCandidate(bean)) {
-                result.add(bean.getKey());
-                autoCount++;
-                if (autoCount >= AUTO_FEATURED_LIMIT || result.size() >= FEATURED_LIMIT) break;
-            }
-        }
-        return result;
-    }
-
-    public static boolean isFeatured(String key) {
-        if (key == null || key.isEmpty()) return false;
-        List<SourceBean> visible = getVisibleSources();
-        LinkedHashMap<String, SourceBean> map = new LinkedHashMap<>();
-        for (SourceBean b : visible) map.put(b.getKey(), b);
-        return getFeaturedKeysInternal(map).contains(key);
-    }
-
     // ---------- 云盘/账号类源标签 ----------
 
     public static boolean isAccountRequired(SourceBean bean) {
@@ -279,13 +219,10 @@ public final class SourceManager {
         putLocalKeys(KEY_BOUND, list);
     }
 
-    /** v3.1.3：徽标只输出 ★精选 / 云盘（账号类源仅作标签，不再提示绑定状态）。 */
+    /** v3.1.9：徽标仅保留「云盘」（去掉 ★精选：不做片源推荐，也不做准确性判断）。 */
     public static String badge(SourceBean bean) {
         if (bean == null) return "";
-        StringBuilder sb = new StringBuilder();
-        if (isFeatured(bean.getKey())) sb.append("★精选 ");
-        if (isAccountRequired(bean)) sb.append("云盘 ");
-        return sb.toString().trim();
+        return isAccountRequired(bean) ? "云盘" : "";
     }
 
     public static String summary() {

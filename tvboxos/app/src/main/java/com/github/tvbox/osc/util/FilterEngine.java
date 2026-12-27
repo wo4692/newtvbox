@@ -49,11 +49,6 @@ public final class FilterEngine {
             "一直播", "回放", "盘"
     };
 
-    /** 自动精选候选的正向词（仅作启发式，不内置任何具体站点）。 */
-    private static final String[] FEATURED_HINTS = {
-            "影视", "电影", "剧集", "点播", "精选", "热门", "高清", "在线", "4k", "不卡", "秒播", "多线"
-    };
-
     private static final String[] GENRE_NAMES = {"类型", "题材", "分类", "类别", "genre"};
     private static final String[] GENRE_KEYS = {"class", "type", "genre", "category", "cate", "tid"};
 
@@ -159,17 +154,6 @@ public final class FilterEngine {
             if (text.contains(hint)) return true;
         }
         return false;
-    }
-
-    public static boolean isAutoFeaturedCandidate(SourceBean bean) {
-        if (bean == null || bean.getKey().isEmpty() || bean.getName().isEmpty()) return false;
-        if (isLowValueSource(bean) || isAccountRequired(bean)) return false;
-        if (!bean.isSearchable()) return false;
-        String text = (bean.getName() + " " + bean.getKey()).toLowerCase(Locale.ROOT);
-        for (String hint : FEATURED_HINTS) {
-            if (text.contains(hint)) return true;
-        }
-        return true;
     }
 
     /** 视频交集：按站点内 id 匹配（id 缺失时用归一化片名）。保持 base 顺序。 */

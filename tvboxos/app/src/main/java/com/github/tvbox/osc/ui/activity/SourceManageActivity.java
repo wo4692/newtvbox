@@ -1,12 +1,9 @@
 package com.github.tvbox.osc.ui.activity;
 
-import android.graphics.Color;
-import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -31,12 +28,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 频道管理（左栏数据源）：显示/移出到「不常用频道」/恢复/自定义排序/精选/网盘标记（个人记录）。
+ * 频道管理（左栏数据源）：显示/移出到「不常用频道」/恢复/自定义排序/云盘标记。
  * 全程遥控器方向键+确定键可操作。
  */
 public class SourceManageActivity extends BaseActivity {
 
-    /** 操作项下标：0 设为首页 / 1 上移 / 2 下移 / 3 移出 / 4 精选 / 5 绑定（可选）。 */
+    /** 操作项下标：0 设为首页 / 1 上移 / 2 下移 / 3 移出 / 4 绑定（可选）。 */
     private static final int OP_MOVE_UP = 1;
     private static final int OP_MOVE_DOWN = 2;
 
@@ -168,15 +165,6 @@ public class SourceManageActivity extends BaseActivity {
                 }
             }
         });
-        final boolean manual = SourceManager.isManualFeatured(bean.getKey());
-        ops.add(manual ? "取消手动精选" : "设为手动精选");
-        actions.add(new Runnable() {
-            @Override
-            public void run() {
-                boolean next = SourceManager.toggleManualFeatured(bean.getKey());
-                Toast.makeText(SourceManageActivity.this, next ? "已设为手动精选" : "已取消手动精选", Toast.LENGTH_SHORT).show();
-            }
-        });
         if (SourceManager.isAccountRequired(bean)) {
             final boolean bound = SourceManager.isBound(bean.getKey());
             ops.add(bound ? "取消已绑定标记" : "标记为已绑定账号");
@@ -242,14 +230,7 @@ public class SourceManageActivity extends BaseActivity {
                 sb.setSpan(new ForegroundColorSpan(0xFF02F8E1), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             } else {
                 sb.append((pos + 1) + ". ");
-                boolean featured = SourceManager.isFeatured(item.getKey());
                 boolean account = SourceManager.isAccountRequired(item);
-                if (featured) {
-                    int start = sb.length();
-                    sb.append("★精选 ");
-                    sb.setSpan(new ForegroundColorSpan(Color.parseColor("#FFD54F")), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    sb.setSpan(new StyleSpan(Typeface.BOLD), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                }
                 if (account) {
                     int start = sb.length();
                     sb.append("云盘 ");
