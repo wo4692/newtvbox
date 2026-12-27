@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- v3.1.6 影人卡片：头像图与影视海报同尺寸（列宽满铺、2:3 竖版 vs_240 高），与影视卡片共用同一 7 列网格 -->
+<!-- v3.1.8 影人卡片：头像与影视海报同宽同高（2:3 竖版 vs_240 高），图片下只写人名 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -26,48 +26,9 @@
         android:focusable="false"
         android:gravity="center"
         android:includeFontPadding="false"
-        android:maxLines="2"
-        android:minLines="1"
+        android:maxLines="1"
+        android:singleLine="true"
         android:textColor="@color/color_FFFFFF"
         android:textSize="@dimen/ts_20"
         android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/tvPersonSub"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="@dimen/vs_2"
-        android:ellipsize="end"
-        android:focusable="false"
-        android:gravity="center"
-        android:includeFontPadding="false"
-        android:maxLines="1"
-        android:textColor="@color/color_BBFFFFFF"
-        android:textSize="@dimen/ts_14" />
-
-    <TextView
-        android:id="@+id/tvPersonDept"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="@dimen/vs_2"
-        android:ellipsize="end"
-        android:focusable="false"
-        android:gravity="center"
-        android:includeFontPadding="false"
-        android:maxLines="1"
-        android:textColor="@color/color_02F8E1"
-        android:textSize="@dimen/ts_14" />
-
-    <TextView
-        android:id="@+id/tvPersonKnown"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="@dimen/vs_2"
-        android:ellipsize="end"
-        android:focusable="false"
-        android:gravity="center"
-        android:includeFontPadding="false"
-        android:maxLines="2"
-        android:textColor="@color/color_6CFFFFFF"
-        android:textSize="@dimen/ts_14" />
 </LinearLayout>

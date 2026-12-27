@@ -2,6 +2,9 @@ package com.github.tvbox.osc.pin;
 
 import android.text.TextUtils;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -37,6 +40,26 @@ public final class PinText {
 
     public static String safe(String s) {
         return s == null ? "" : s.trim();
+    }
+
+    /**
+     * 读取 JSON 字符串字段并清理 Android {@code JSONObject.optString} 对 JSON null 返回 "null"
+     * 字符串的坑：字段缺失 / 显式 null / 字面量 "null" 统一返回空串。
+     */
+    public static String jsonStr(JSONObject o, String key) {
+        if (o == null || key == null || !o.has(key) || o.isNull(key)) return "";
+        String s = o.optString(key, "");
+        if (s == null) return "";
+        s = s.trim();
+        return "null".equalsIgnoreCase(s) ? "" : s;
+    }
+
+    public static String jsonStr(JSONArray a, int index) {
+        if (a == null || index < 0 || index >= a.length() || a.isNull(index)) return "";
+        String s = a.optString(index, "");
+        if (s == null) return "";
+        s = s.trim();
+        return "null".equalsIgnoreCase(s) ? "" : s;
     }
 
     // ---------------- v3.1.3：源标题清洗 / 年份提取 / 类型推断 ----------------

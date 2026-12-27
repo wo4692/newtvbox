@@ -2,15 +2,15 @@ package com.github.tvbox.osc.pin.search;
 
 import android.app.Activity;
 import android.text.TextUtils;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
@@ -20,32 +20,32 @@ import com.github.tvbox.osc.pin.person.TmdbPerson;
 import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
+import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
-import com.owen.tvrecyclerview.widget.V7GridLayoutManager;
+import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * v3.1.6 TMDB 直搜共用控制器：{@code FastSearchActivity}（整页）与
- * {@code SearchActivity}（{@code FAST_SEARCH_MODE=false} 原地模式）复用同一套渲染/交互。
- *
- * <p>v3.1.6 改版要点（针对遥控器反馈）：</p>
+ * v3.1.8 TMDB 直搜共用控制器（{@code FastSearchActivity} 整页 / {@code SearchActivity} 原地模式）：
  * <ul>
- *   <li>影人 + 影视合并为<b>单个 7 列网格列表</b>（{@link TmdbSearchAdapter}），搜索摘要与
- *   「影人 / 影视」分区标题作为占满整行的普通列表项，随整页一起滚动；</li>
- *   <li>方向键在同一个 GridLayoutManager 中移动：左右按列、上下按行，从影视第一行按上自然回到
- *   影人区，页面上移时内容整体上移，不再出现两个 RecyclerView 之间的跳焦/丢焦；</li>
- *   <li>影人头像与影视海报同尺寸（列宽满铺 × vs_240 高、2:3 竖版），影视海报左右间隔缩小到
- *   卡片内边距；分区标题与卡片之间有列表间距，焦点框不会盖住「影视」二字；</li>
- *   <li>分区标题作为列表项后，焦点框只存在卡片上，屏幕空态/加载/失败态与默认焦点逻辑保持不变。</li>
+ *   <li>结果页 = 垂直行列表：首行搜索摘要单独一行；上半「影人」分区（标题 + 一行头像卡，图片下只写人名）；
+ *   下半「影视」分区（标题 + 每行 7 张海报）；整页上下滚动；</li>
+ *   <li>方向键：行内左右移动，首列/末列表边界吞掉不跳走；上下按行/列对齐移动，影人 ↔ 影视分区准确切换；</li>
+ *   <li>唯一结果直达：仅 1 部影视且无影人、标题与搜索词匹配时，不展示结果列表，直接打开影片简介，
+ *   并在详情页启动成功后关闭搜索页（{@link WorkEntry#openFromTmdbResult(android.content.Context,
+ *   TmdbVideoItem, String, Runnable)}）；</li>
+ *   <li>空态 / 加载 / 失败 / 重试 / 历史记录等行为沿用既有逻辑。</li>
  * </ul>
  */
-public final class TmdbSearchController {
+public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
 
-    /** 搜索结果网格列数：1280 设计宽下每列约 171mm，卡片内海报约 159×239（2:3）。 */
-    private static final int SPAN_COUNT = 7;
+    /** 搜索摘要中搜索词最大展示字符数（超出截断，保证统计信息在同一行内可见）。 */
+    private static final int QUERY_MAX_CHARS = 16;
+    /** 跨行聚焦未挂载时的最大重试次数。 */
+    private static final int FOCUS_RETRY = 3;
 
     private Activity activity;
     private View root;
@@ -62,6 +62,8 @@ public final class TmdbSearchController {
     private int seq;
     private String lastQuery = "";
     private boolean hasResult;
+    /** FastSearchActivity 传入的退出动作（关闭搜索页）；原地搜索模式为 null。 */
+    private Runnable onExitBack;
 
     public void bind(final Activity a, final View resultRoot, final Runnable onExitBack) {
         unbindViews();
@@ -71,6 +73,7 @@ public final class TmdbSearchController {
         this.lastQuery = "";
         this.hasResult = false;
         this.root = resultRoot;
+        this.onExitBack = onExitBack;
         this.bound = a != null && resultRoot != null;
         if (!bound) return;
 
@@ -80,37 +83,10 @@ public final class TmdbSearchController {
         rvResult = resultRoot.findViewById(R.id.rvTmdbResult);
 
         if (rvResult != null) {
-            rvResult.setHasFixedSize(true);
-            GridLayoutManager glm = new V7GridLayoutManager(a, SPAN_COUNT);
-            glm.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
-                @Override
-                public int getSpanSize(int position) {
-                    if (adapter == null || position < 0 || position >= adapter.getData().size()) return 1;
-                    int t = adapter.getData().get(position).getItemType();
-                    return (t == TmdbSearchAdapter.TYPE_HEADER || t == TmdbSearchAdapter.TYPE_SECTION)
-                            ? SPAN_COUNT : 1;
-                }
-            });
-            rvResult.setLayoutManager(glm);
-            adapter = new TmdbSearchAdapter();
+            rvResult.setHasFixedSize(false);
+            rvResult.setLayoutManager(new V7LinearLayoutManager(a, V7LinearLayoutManager.VERTICAL, false));
+            adapter = new TmdbSearchAdapter(this);
             rvResult.setAdapter(adapter);
-            adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
-                @Override
-                public void onItemClick(BaseQuickAdapter a2, View view, int position) {
-                    FastClickCheckUtil.check(view);
-                    if (destroyed || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-                    if (adapter == null || position < 0 || position >= adapter.getData().size()) return;
-                    TmdbSearchAdapter.Row row = adapter.getData().get(position);
-                    if (row == null) return;
-                    if (row.type == TmdbSearchAdapter.TYPE_PERSON && row.person != null) {
-                        PersonEntry.open(activity, row.person.id, row.person.pickName());
-                    } else if (row.type == TmdbSearchAdapter.TYPE_VIDEO && row.video != null) {
-                        String from = activity instanceof FastSearchActivity
-                                ? WorkEntry.FROM_FAST_SEARCH : WorkEntry.FROM_SEARCH;
-                        WorkEntry.openFromTmdbResult(activity, row.video, from);
-                    }
-                }
-            });
         }
 
         if (btnRetry != null) {
@@ -225,6 +201,7 @@ public final class TmdbSearchController {
         btnRetry = null;
         pbLoading = null;
         root = null;
+        onExitBack = null;
         bound = false;
         hasResult = false;
     }
@@ -235,7 +212,7 @@ public final class TmdbSearchController {
         if (!bound) return;
         if (adapter != null) {
             List<TmdbSearchAdapter.Row> rows = new ArrayList<TmdbSearchAdapter.Row>();
-            rows.add(TmdbSearchAdapter.Row.header("搜索“" + query + "” · 正在搜索…"));
+            rows.add(TmdbSearchAdapter.Row.header("搜索“" + shortQuery(query) + "” · 正在搜索…"));
             adapter.setNewData(rows);
         }
         if (tvEmpty != null) {
@@ -254,7 +231,7 @@ public final class TmdbSearchController {
         if (result == null || result.isEmpty()) {
             if (adapter != null) {
                 List<TmdbSearchAdapter.Row> rows = new ArrayList<TmdbSearchAdapter.Row>();
-                rows.add(TmdbSearchAdapter.Row.header("搜索“" + query + "”"));
+                rows.add(TmdbSearchAdapter.Row.header("搜索“" + shortQuery(query) + "”"));
                 adapter.setNewData(rows);
             }
             if (tvEmpty != null) {
@@ -264,9 +241,34 @@ public final class TmdbSearchController {
             return;
         }
 
+        // v3.1.8：只有 1 部影视、没有影人，且标题与搜索词匹配 → 不显示结果列表，直接进影片简介
+        final TmdbVideoItem only = directOpenVideo(query, result);
+        if (only != null && activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+            String from = activity instanceof FastSearchActivity
+                    ? WorkEntry.FROM_FAST_SEARCH : WorkEntry.FROM_SEARCH;
+            if (onExitBack != null) {
+                // 整页搜索：页面随后会关闭，不渲染单卡片结果，避免跳转前闪一下多余列表
+                if (adapter != null) {
+                    List<TmdbSearchAdapter.Row> rows = new ArrayList<TmdbSearchAdapter.Row>();
+                    rows.add(TmdbSearchAdapter.Row.header("搜索“" + shortQuery(query) + "” · 正在打开…"));
+                    adapter.setNewData(rows);
+                }
+                if (tvEmpty != null) tvEmpty.setVisibility(View.GONE);
+            } else {
+                // 原地搜索模式页面不会关闭，先渲染列表，详情页返回后仍可看到结果
+                renderList(query, result);
+            }
+            // 详情页启动成功后由 onExitBack 关闭搜索页（先 finish 会导致 WorkEntry 的 activityAlive 检查失败）
+            WorkEntry.openFromTmdbResult(activity, only, from, onExitBack);
+            return;
+        }
+        renderList(query, result);
+    }
+
+    private void renderList(String query, TmdbSearchResult result) {
         int movieCount = result.movies == null ? 0 : result.movies.size();
         int tvCount = result.tvs == null ? 0 : result.tvs.size();
-        String header = "搜索“" + query + "” · 影人 " + result.personCount()
+        String header = "搜索“" + shortQuery(query) + "” · 影人 " + result.personCount()
                 + " · 电影 " + movieCount + " · 剧集 " + tvCount;
         List<TmdbSearchAdapter.Row> rows =
                 TmdbSearchAdapter.buildRows(header, result.persons, result.videos);
@@ -283,7 +285,7 @@ public final class TmdbSearchController {
         if (pbLoading != null) pbLoading.setVisibility(View.GONE);
         if (adapter != null) {
             List<TmdbSearchAdapter.Row> rows = new ArrayList<TmdbSearchAdapter.Row>();
-            rows.add(TmdbSearchAdapter.Row.header("搜索“" + query + "”"));
+            rows.add(TmdbSearchAdapter.Row.header("搜索“" + shortQuery(query) + "”"));
             adapter.setNewData(rows);
         }
         if (tvEmpty != null) {
@@ -309,33 +311,167 @@ public final class TmdbSearchController {
         }
     }
 
-    // ---------------- 焦点 ----------------
+    /** 搜索词展示裁剪：过长时截断，保证同一行内统计数字可见。 */
+    private static String shortQuery(String query) {
+        String q = query == null ? "" : query.trim();
+        if (q.length() <= QUERY_MAX_CHARS) return q;
+        return q.substring(0, QUERY_MAX_CHARS) + "…";
+    }
 
     /**
-     * 结果落地且结果区当前无焦点时补默认焦点：定位到列表中第一个可聚焦卡片（影人第一项，
-     * 无影人则影视第一项）。列表尚未完成布局时 post 一次重试。
+     * 唯一结果直达判定：无影人 + 恰好 1 部影视 + 归一化标题与搜索词互相包含（防空搜索误跳）。
+     *
+     * @return 可直达的影视条目；不满足返回 null
      */
+    private static TmdbVideoItem directOpenVideo(String query, TmdbSearchResult result) {
+        if (result == null) return null;
+        if (result.persons != null && !result.persons.isEmpty()) return null;
+        if (result.videos == null || result.videos.size() != 1) return null;
+        TmdbVideoItem v = result.videos.get(0);
+        if (v == null) return null;
+        String q = FilterEngine.normalizeTitle(query);
+        if (q.isEmpty()) return null;
+        return (titleMatches(q, v.title) || titleMatches(q, v.originalTitle)) ? v : null;
+    }
+
+    private static boolean titleMatches(String qNorm, String rawTitle) {
+        String t = FilterEngine.normalizeTitle(rawTitle);
+        if (t.isEmpty()) return false;
+        if (t.equals(qNorm)) return true;
+        return t.length() >= 2 && (t.contains(qNorm) || qNorm.contains(t));
+    }
+
+    // ---------------- 卡片回调 ----------------
+
+    @Override
+    public void onPersonClick(TmdbPerson.Item person) {
+        if (destroyed || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        if (person == null || person.id <= 0) return;
+        PersonEntry.open(activity, person.id, person.pickName());
+    }
+
+    @Override
+    public void onVideoClick(TmdbVideoItem video) {
+        if (destroyed || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        if (video == null) return;
+        String from = activity instanceof FastSearchActivity
+                ? WorkEntry.FROM_FAST_SEARCH : WorkEntry.FROM_SEARCH;
+        WorkEntry.openFromTmdbResult(activity, video, from);
+    }
+
+    @Override
+    public boolean onCardKey(View card, int keyCode, KeyEvent event, int column, boolean personCard, int rowCount) {
+        if (!bound || destroyed || activity == null || adapter == null || rvResult == null || card == null) return false;
+        if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) return false;
+        int rowPos = rowPositionOf(card);
+        if (rowPos < 0) return false;
+
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                // 行首向左吞掉，避免焦点跳离本区
+                return column <= 0;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                // 行尾向右吞掉
+                return column >= rowCount - 1;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (personCard) return true;
+                int firstVideo = adapter.firstVideoRowPosition();
+                if (rowPos == firstVideo) {
+                    int personPos = adapter.personRowPosition();
+                    if (personPos >= 0) focusRowCell(personPos, column);
+                    return true;
+                }
+                focusRowCell(rowPos - 1, column);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (personCard) {
+                    int firstVideoRow = adapter.firstVideoRowPosition();
+                    if (firstVideoRow >= 0) focusRowCell(firstVideoRow, column);
+                    return true;
+                }
+                int next = rowPos + 1;
+                if (next < adapter.getItemCount()
+                        && adapter.getData().get(next).type == TmdbSearchAdapter.TYPE_VIDEO_ROW) {
+                    focusRowCell(next, column);
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** 从卡片向上找到所属行 item 在适配器中的位置。 */
+    private int rowPositionOf(View card) {
+        if (rvResult == null || card == null) return -1;
+        View cur = card;
+        for (int depth = 0; depth < 4 && cur != null; depth++) {
+            int pos = rvResult.getChildAdapterPosition(cur);
+            if (pos != RecyclerView.NO_POSITION && pos >= 0) return pos;
+            if (!(cur.getParent() instanceof View)) break;
+            cur = (View) cur.getParent();
+        }
+        return -1;
+    }
+
+    // ---------------- 焦点 ----------------
+
+    /** 结果落地且结果区当前无焦点时补默认焦点：影人行第一张，无影人则影视第一行第一张。 */
     private void focusDefaultResult() {
         if (root == null || rvResult == null || adapter == null) return;
-        final int first = adapter.firstFocusablePosition();
-        if (first < 0) return;
+        final int firstRow = adapter.firstFocusableRowPosition();
+        if (firstRow < 0) return;
         root.post(new Runnable() {
             @Override
             public void run() {
                 if (!canFocusDefault()) return;
                 if (focusInResult()) return;
-                if (focusItem(rvResult, first)) return;
-                rvResult.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!canFocusDefault()) return;
-                        if (focusInResult()) return;
-                        int idx = adapter == null ? -1 : adapter.firstFocusablePosition();
-                        if (idx >= 0) focusItem(rvResult, idx);
-                    }
-                });
+                if (tryFocusInRow(firstRow, 0)) return;
+                focusRowCell(firstRow, 0);
             }
         });
+    }
+
+    /** 聚焦指定行的指定列卡片：未挂载时先 scrollToPosition 再 post 重试（最多 FOCUS_RETRY 次）。 */
+    private void focusRowCell(final int rowPos, final int column) {
+        focusRowCell(rowPos, column, 0);
+    }
+
+    private void focusRowCell(final int rowPos, final int column, final int attempt) {
+        if (!bound || destroyed || rvResult == null || adapter == null) return;
+        if (rowPos < 0 || rowPos >= adapter.getItemCount()) return;
+        if (tryFocusInRow(rowPos, column)) return;
+        if (attempt >= FOCUS_RETRY) return;
+        rvResult.scrollToPosition(rowPos);
+        rvResult.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!canFocusDefault()) return;
+                focusRowCell(rowPos, column, attempt + 1);
+            }
+        });
+    }
+
+    /** 在已挂载的行 item 中聚焦第 column 列卡片；该列无卡（最后一行不足 7 张）时回退到左侧最近一张。 */
+    private boolean tryFocusInRow(int rowPos, int column) {
+        if (rvResult == null || rvResult.getAdapter() == null) return false;
+        if (rowPos < 0 || rowPos >= rvResult.getAdapter().getItemCount()) return false;
+        RecyclerView.ViewHolder vh = rvResult.findViewHolderForAdapterPosition(rowPos);
+        if (vh == null) return false;
+        View rowView = vh.itemView;
+        if (!(rowView instanceof ViewGroup)) return false;
+        ViewGroup slots = (ViewGroup) rowView;
+        int n = slots.getChildCount();
+        if (n <= 0) return false;
+        int start = Math.min(Math.max(column, 0), n - 1);
+        for (int i = start; i >= 0; i--) {
+            View slot = slots.getChildAt(i);
+            if (!(slot instanceof ViewGroup)) continue;
+            ViewGroup slotGroup = (ViewGroup) slot;
+            if (slotGroup.getChildCount() <= 0) continue;
+            View card = slotGroup.getChildAt(0);
+            if (card != null && card.getVisibility() == View.VISIBLE && card.requestFocus()) return true;
+        }
+        return false;
     }
 
     private boolean canFocusDefault() {
@@ -352,22 +488,6 @@ public final class TmdbSearchController {
             if (cur == root) return true;
             if (!(cur.getParent() instanceof View)) break;
             cur = (View) cur.getParent();
-        }
-        return false;
-    }
-
-    private static boolean focusItem(TvRecyclerView rv, int position) {
-        if (rv == null || rv.getAdapter() == null || position < 0
-                || position >= rv.getAdapter().getItemCount()) return false;
-        rv.setSelectedPosition(position);
-        RecyclerView.ViewHolder vh = rv.findViewHolderForAdapterPosition(position);
-        View child = vh == null ? null : vh.itemView;
-        if (child != null && child.requestFocus()) return true;
-        // TvRecyclerView.setSelection 会触发其聚焦子项逻辑；返回 false 交由调用方重试，
-        // 不调用 rv.requestFocus() 以免把焦点落在容器自身。
-        try {
-            rv.setSelection(position);
-        } catch (Throwable ignored) {
         }
         return false;
     }

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- v3.1.6 TMDB 直搜结果区：影人 / 影视合并为单一网格列表（7 列），分区标题为列表普通项，焦点上下左右在同一网格内移动、整页一起滚动 -->
+<!-- v3.1.8 TMDB 直搜结果区：垂直整页列表，自上而下依次为 搜索摘要行 / 影人分区（一行横向卡片） / 影视分区（每行 7 张海报）；上下分区由行项实现，焦点与滚动统一由列表管理 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -17,9 +17,7 @@
         android:paddingTop="@dimen/vs_8"
         android:paddingRight="@dimen/vs_45"
         android:paddingBottom="@dimen/vs_24"
-        app:tv_horizontalSpacingWithMargins="@dimen/vs_8"
-        app:tv_selectedItemIsCentered="false"
-        app:tv_verticalSpacingWithMargins="@dimen/vs_8" />
+        app:tv_selectedItemIsCentered="false" />
 
     <TextView
         android:id="@+id/tvTmdbEmpty"

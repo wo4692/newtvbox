@@ -44,7 +44,7 @@ public final class TmdbSearchParser {
         for (int i = 0; i < results.length(); i++) {
             JSONObject o = results.optJSONObject(i);
             if (o == null) continue;
-            String mediaType = PinText.safe(o.optString("media_type", ""));
+            String mediaType = PinText.jsonStr(o, "media_type");
             if ("person".equals(mediaType)) {
                 TmdbPerson.Item item = parsePerson(o);
                 if (item == null || personMap.containsKey(item.id)) continue;
@@ -135,11 +135,11 @@ public final class TmdbSearchParser {
         if (id <= 0) return null;
         TmdbPerson.Item item = new TmdbPerson.Item();
         item.id = id;
-        item.name = PinText.safe(o.optString("name", ""));
-        item.originalName = PinText.safe(o.optString("original_name", ""));
+        item.name = PinText.jsonStr(o, "name");
+        item.originalName = PinText.jsonStr(o, "original_name");
         item.enName = TmdbPerson.firstAlsoKnownAs(o.optJSONArray("also_known_as"));
-        item.profilePath = PinText.safe(o.optString("profile_path", ""));
-        item.knownForDepartment = PinText.safe(o.optString("known_for_department", ""));
+        item.profilePath = PinText.jsonStr(o, "profile_path");
+        item.knownForDepartment = PinText.jsonStr(o, "known_for_department");
         item.popularity = o.optDouble("popularity", 0d);
         item.knownFor = TmdbPerson.parseKnownFor(o.optJSONArray("known_for"), 2);
         return item;
@@ -152,13 +152,13 @@ public final class TmdbSearchParser {
         TmdbVideoItem v = new TmdbVideoItem();
         v.tmdbId = id;
         v.mediaType = mediaType;
-        v.title = PinText.safe(o.optString(tv ? "name" : "title", ""));
-        v.originalTitle = PinText.safe(o.optString(tv ? "original_name" : "original_title", ""));
+        v.title = PinText.jsonStr(o, tv ? "name" : "title");
+        v.originalTitle = PinText.jsonStr(o, tv ? "original_name" : "original_title");
         if (v.title.isEmpty()) v.title = v.originalTitle;
         if (v.title.isEmpty()) return null;
-        v.posterPath = PinText.safe(o.optString("poster_path", ""));
-        v.year = parseYear(o.optString(tv ? "first_air_date" : "release_date", ""));
-        v.overview = PinText.safe(o.optString("overview", ""));
+        v.posterPath = PinText.jsonStr(o, "poster_path");
+        v.year = parseYear(PinText.jsonStr(o, tv ? "first_air_date" : "release_date"));
+        v.overview = PinText.jsonStr(o, "overview");
         v.voteAvg = o.optDouble("vote_average", 0d);
         return v;
     }

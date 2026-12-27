@@ -74,11 +74,11 @@ public final class TmdbPersonClient {
                 if (id <= 0) continue;
                 TmdbPerson.Item item = new TmdbPerson.Item();
                 item.id = id;
-                item.name = PinText.safe(o.optString("name", ""));
-                item.originalName = PinText.safe(o.optString("original_name", ""));
+                item.name = PinText.jsonStr(o, "name");
+                item.originalName = PinText.jsonStr(o, "original_name");
                 item.enName = TmdbPerson.firstAlsoKnownAs(o.optJSONArray("also_known_as"));
-                item.profilePath = PinText.safe(o.optString("profile_path", ""));
-                item.knownForDepartment = PinText.safe(o.optString("known_for_department", ""));
+                item.profilePath = PinText.jsonStr(o, "profile_path");
+                item.knownForDepartment = PinText.jsonStr(o, "known_for_department");
                 item.popularity = o.optDouble("popularity", 0d);
                 item.knownFor = TmdbPerson.parseKnownFor(o.optJSONArray("known_for"), 2);
                 out.add(item);
@@ -103,13 +103,13 @@ public final class TmdbPersonClient {
 
         TmdbPerson.Detail d = new TmdbPerson.Detail();
         d.id = detail.optLong("id", personId);
-        d.name = PinText.safe(detail.optString("name", ""));
-        d.originalName = PinText.safe(detail.optString("original_name", ""));
-        d.biography = PinText.safe(detail.optString("biography", ""));
-        d.birthday = PinText.safe(detail.optString("birthday", ""));
-        d.placeOfBirth = PinText.safe(detail.optString("place_of_birth", ""));
-        d.knownForDepartment = PinText.safe(detail.optString("known_for_department", ""));
-        d.profilePath = PinText.safe(detail.optString("profile_path", ""));
+        d.name = PinText.jsonStr(detail, "name");
+        d.originalName = PinText.jsonStr(detail, "original_name");
+        d.biography = PinText.jsonStr(detail, "biography");
+        d.birthday = PinText.jsonStr(detail, "birthday");
+        d.placeOfBirth = PinText.jsonStr(detail, "place_of_birth");
+        d.knownForDepartment = PinText.jsonStr(detail, "known_for_department");
+        d.profilePath = PinText.jsonStr(detail, "profile_path");
         d.movieCredits = parseCredits(detail.optJSONObject("movie_credits"), "movie");
         d.tvCredits = parseCredits(detail.optJSONObject("tv_credits"), "tv");
 
@@ -125,8 +125,8 @@ public final class TmdbPersonClient {
                 JSONObject enJson = TmdbClient.getJson(en.build(),
                         "person:detail:" + personId + ":en-US");
                 if (enJson != null) {
-                    d.biographyEn = PinText.safe(enJson.optString("biography", ""));
-                    d.enName = PinText.safe(enJson.optString("name", ""));
+                    d.biographyEn = PinText.jsonStr(enJson, "biography");
+                    d.enName = PinText.jsonStr(enJson, "name");
                     enOk = true;
                 }
             } catch (PinException ignored) {
@@ -161,11 +161,11 @@ public final class TmdbPersonClient {
                 TmdbCredit c = new TmdbCredit();
                 c.tmdbId = id;
                 c.mediaType = mediaType;
-                c.title = PinText.safe(o.optString(titleKey, ""));
-                c.titleOrig = PinText.safe(o.optString(origKey, ""));
-                c.year = parseYear(o.optString(dateKey, ""));
-                c.posterPath = PinText.safe(o.optString("poster_path", ""));
-                c.character = PinText.safe(o.optString("character", ""));
+                c.title = PinText.jsonStr(o, titleKey);
+                c.titleOrig = PinText.jsonStr(o, origKey);
+                c.year = parseYear(PinText.jsonStr(o, dateKey));
+                c.posterPath = PinText.jsonStr(o, "poster_path");
+                c.character = PinText.jsonStr(o, "character");
                 c.job = "Actor";
                 c.popularity = o.optDouble("popularity", 0d);
                 out.add(c);
@@ -176,7 +176,7 @@ public final class TmdbPersonClient {
             for (int i = 0; i < crew.length(); i++) {
                 JSONObject o = crew.optJSONObject(i);
                 if (o == null) continue;
-                String job = PinText.safe(o.optString("job", ""));
+                String job = PinText.jsonStr(o, "job");
                 if (!"Director".equalsIgnoreCase(job)) continue;
                 long id = o.optLong("id", 0L);
                 if (id <= 0) continue;
@@ -185,10 +185,10 @@ public final class TmdbPersonClient {
                 TmdbCredit c = new TmdbCredit();
                 c.tmdbId = id;
                 c.mediaType = mediaType;
-                c.title = PinText.safe(o.optString(titleKey, ""));
-                c.titleOrig = PinText.safe(o.optString(origKey, ""));
-                c.year = parseYear(o.optString(dateKey, ""));
-                c.posterPath = PinText.safe(o.optString("poster_path", ""));
+                c.title = PinText.jsonStr(o, titleKey);
+                c.titleOrig = PinText.jsonStr(o, origKey);
+                c.year = parseYear(PinText.jsonStr(o, dateKey));
+                c.posterPath = PinText.jsonStr(o, "poster_path");
                 c.job = "Director";
                 c.popularity = o.optDouble("popularity", 0d);
                 out.add(c);

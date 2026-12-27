@@ -118,8 +118,8 @@ public final class TmdbPerson {
         for (int i = 0; i < array.length() && out.size() < max; i++) {
             org.json.JSONObject o = array.optJSONObject(i);
             if (o == null) continue;
-            String t = PinText.safe(o.optString("title", ""));
-            if (t.isEmpty()) t = PinText.safe(o.optString("name", ""));
+            String t = PinText.jsonStr(o, "title");
+            if (t.isEmpty()) t = PinText.jsonStr(o, "name");
             if (!t.isEmpty() && !out.contains(t)) out.add(t);
         }
         return out;
@@ -129,7 +129,7 @@ public final class TmdbPerson {
     public static String firstAlsoKnownAs(org.json.JSONArray array) {
         if (array == null) return "";
         for (int i = 0; i < array.length(); i++) {
-            String s = PinText.safe(array.optString(i, ""));
+            String s = PinText.jsonStr(array, i);
             if (!s.isEmpty()) return s;
         }
         return "";

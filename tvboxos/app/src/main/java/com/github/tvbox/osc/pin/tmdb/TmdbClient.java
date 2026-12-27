@@ -142,9 +142,9 @@ public final class TmdbClient {
                 HttpUrl.Builder en = base(path);
                 en.addQueryParameter("language", "en-US");
                 JSONObject enJson = getJson(en.build().toString(), (tv ? "tv:" : "movie:") + id + ":en-US");
-                String enOverview = enJson.optString("overview", "");
+                String enOverview = PinText.jsonStr(enJson, "overview");
                 if (!TextUtils.isEmpty(enOverview)) meta.overviewEn = enOverview;
-                String enTitle = enJson.optString(tv ? "name" : "title", "");
+                String enTitle = PinText.jsonStr(enJson, tv ? "name" : "title");
                 if (TextUtils.isEmpty(meta.titleEn)) meta.titleEn = enTitle;
             } catch (PinException ignored) {
             }
@@ -163,12 +163,12 @@ public final class TmdbClient {
         }
         m.tmdbId = o.optLong("id", fallbackId);
         m.mediaType = tv ? "tv" : "movie";
-        m.titleZh = PinText.safe(o.optString(tv ? "name" : "title", ""));
-        m.originalTitle = PinText.safe(o.optString(tv ? "original_name" : "original_title", ""));
-        m.overview = PinText.safe(o.optString("overview", ""));
-        m.posterPath = PinText.safe(o.optString("poster_path", ""));
-        m.backdropPath = PinText.safe(o.optString("backdrop_path", ""));
-        m.year = parseYear(o.optString(tv ? "first_air_date" : "release_date", ""));
+        m.titleZh = PinText.jsonStr(o, tv ? "name" : "title");
+        m.originalTitle = PinText.jsonStr(o, tv ? "original_name" : "original_title");
+        m.overview = PinText.jsonStr(o, "overview");
+        m.posterPath = PinText.jsonStr(o, "poster_path");
+        m.backdropPath = PinText.jsonStr(o, "backdrop_path");
+        m.year = parseYear(PinText.jsonStr(o, tv ? "first_air_date" : "release_date"));
         m.voteAvg = o.optDouble("vote_average", 0d);
         m.voteCount = o.optInt("vote_count", 0);
         if (tv) {
@@ -184,7 +184,7 @@ public final class TmdbClient {
                 JSONObject g = genres.optJSONObject(i);
                 if (g == null) continue;
                 int gid = g.optInt("id", 0);
-                String rawName = PinText.safe(g.optString("name", ""));
+                String rawName = PinText.jsonStr(g, "name");
                 // v3.1.1：zh-CN 对 10765/10768/10762 等会返回英文，统一经 TmdbGenreZh 用 id 兜底成中文名
                 String name = com.github.tvbox.osc.pin.local.TmdbGenreZh.byId(gid, rawName);
                 if (!name.isEmpty() && !m.genres.contains(name)) m.genres.add(name);
@@ -198,12 +198,12 @@ public final class TmdbClient {
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject t = list.optJSONObject(i);
                     if (t == null) continue;
-                    String iso = t.optString("iso_639_1", "");
+                    String iso = PinText.jsonStr(t, "iso_639_1");
                     if (!"en".equals(iso)) continue;
                     JSONObject data = t.optJSONObject("data");
                     if (data == null) continue;
-                    String enTitle = PinText.safe(data.optString(tv ? "name" : "title", ""));
-                    if (TextUtils.isEmpty(enTitle)) enTitle = PinText.safe(data.optString("title", ""));
+                    String enTitle = PinText.jsonStr(data, tv ? "name" : "title");
+                    if (TextUtils.isEmpty(enTitle)) enTitle = PinText.jsonStr(data, "title");
                     if (!TextUtils.isEmpty(enTitle)) {
                         m.titleEn = enTitle;
                         break;
@@ -220,10 +220,10 @@ public final class TmdbClient {
                 for (int i = 0; i < crew.length() && directorRefs.size() < 5; i++) {
                     JSONObject c = crew.optJSONObject(i);
                     if (c == null) continue;
-                    String job = c.optString("job", "");
+                    String job = PinText.jsonStr(c, "job");
                     if (!"Director".equalsIgnoreCase(job)) continue;
                     addPersonRef(directorRefs, directors, c.optLong("id", 0L),
-                            PinText.safe(c.optString("name", "")), "Director");
+                            PinText.jsonStr(c, "name"), "Director");
                 }
             }
         }
@@ -235,7 +235,7 @@ public final class TmdbClient {
                     JSONObject c = createdBy.optJSONObject(i);
                     if (c == null) continue;
                     addPersonRef(directorRefs, directors, c.optLong("id", 0L),
-                            PinText.safe(c.optString("name", "")), "Creator");
+                            PinText.jsonStr(c, "name"), "Creator");
                 }
             }
         }
@@ -250,7 +250,7 @@ public final class TmdbClient {
                     JSONObject c = cast.optJSONObject(i);
                     if (c == null) continue;
                     addPersonRef(castRefs, castNames, c.optLong("id", 0L),
-                            PinText.safe(c.optString("name", "")), "Actor");
+                            PinText.jsonStr(c, "name"), "Actor");
                 }
             }
             m.cast = castNames;
@@ -290,8 +290,8 @@ public final class TmdbClient {
         for (int i = 0; i < results.length(); i++) {
             JSONObject o = results.optJSONObject(i);
             if (o == null) continue;
-            String zh = PinText.norm(PinText.safe(o.optString(tv ? "name" : "title", "")));
-            String orig = PinText.norm(PinText.safe(o.optString(tv ? "original_name" : "original_title", "")));
+            String zh = PinText.norm(PinText.jsonStr(o, tv ? "name" : "title"));
+            String orig = PinText.norm(PinText.jsonStr(o, tv ? "original_name" : "original_title"));
             boolean exact = target.equals(zh) || (!orig.isEmpty() && target.equals(orig));
             boolean partial = !exact && (
                     (!zh.isEmpty() && (zh.contains(target) || target.contains(zh)))
@@ -319,7 +319,7 @@ public final class TmdbClient {
     }
 
     private static int extractYear(JSONObject o, boolean tv) {
-        return parseYear(o.optString(tv ? "first_air_date" : "release_date", ""));
+        return parseYear(PinText.jsonStr(o, tv ? "first_air_date" : "release_date"));
     }
 
     private static int parseYear(String date) {

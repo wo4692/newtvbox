@@ -191,6 +191,15 @@ public final class WorkEntry {
      * {@link WorkDetailActivity}（不写 seed extras，右栏按标题全量匹配可见源）。
      */
     public static void openFromTmdbResult(final Context c, final TmdbVideoItem v, final String from) {
+        openFromTmdbResult(c, v, from, null);
+    }
+
+    /**
+     * v3.1.8 带启动回调重载：{@code onOpened} 在 WorkDetailActivity 已真正 startActivity 后于主线程调用
+     * （搜索页唯一结果直达简介时用于随后关闭搜索页，避免先 finish 导致 activityAlive 检查失败）。
+     */
+    public static void openFromTmdbResult(final Context c, final TmdbVideoItem v, final String from,
+                                          final Runnable onOpened) {
         if (c == null || v == null || v.tmdbId <= 0) return;
         PinConfig.LIB_IO.execute(new Runnable() {
             @Override
@@ -203,6 +212,7 @@ public final class WorkEntry {
                         if (local != null) {
                             openFromPin(c, local.toPinWork(),
                                     from == null ? FROM_SEARCH : from);
+                            if (onOpened != null) onOpened.run();
                             return;
                         }
                         Bundle b = new Bundle();
@@ -218,6 +228,7 @@ public final class WorkEntry {
                                 ? PinConfig.CH_SERIES : PinConfig.CH_MOVIE);
                         b.putString(WD_FROM, from == null ? FROM_SEARCH : from);
                         start(c, b);
+                        if (onOpened != null) onOpened.run();
                     }
                 });
             }
