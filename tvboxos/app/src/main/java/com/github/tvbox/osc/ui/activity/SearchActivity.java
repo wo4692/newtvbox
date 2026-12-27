@@ -209,6 +209,17 @@ public class SearchActivity extends BaseActivity {
             // with preview
         else
             mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, 3));
+        // v3.1.2：影人横条（顶部，GONE 时不占位，不主动抢焦点）
+        personStrip = new com.github.tvbox.osc.pin.person.PinPersonStripController();
+        personStrip.bind(mContext, findViewById(R.id.llPersonSection),
+                (TextView) findViewById(R.id.tvPersonHeader),
+                (com.owen.tvrecyclerview.widget.TvRecyclerView) findViewById(R.id.rvPinPersons),
+                mGridView, new com.github.tvbox.osc.pin.person.PinPersonStripController.Callback() {
+                    @Override
+                    public void onPersonState(boolean hasPersons, boolean finished) {
+                        applyPinSearchState();
+                    }
+                });
         searchAdapter = new SearchAdapter();
         mGridView.setAdapter(searchAdapter);
         searchAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
@@ -569,6 +580,9 @@ public class SearchActivity extends BaseActivity {
     // ---------------- v3.1.0 片库搜索 ----------------
 
     private int pinSearchSeq = 0;
+    private com.github.tvbox.osc.pin.person.PinPersonStripController personStrip;
+    private boolean pinMovieDone = true;
+    private boolean pinHasMovies = false;
 
     /** 切到片库搜索前，停掉可能仍在跑的旧逐站点搜索任务。 */
     private void resetLegacySearchState() {
@@ -595,6 +609,8 @@ public class SearchActivity extends BaseActivity {
 
     private void searchByPin(String title) {
         final int seq = ++pinSearchSeq;
+        pinMovieDone = false;
+        pinHasMovies = false;
         resetLegacySearchState();
         mGridView.setAdapter(pinSearchAdapter);
         pinSearchAdapter.setNewData(new ArrayList<com.github.tvbox.osc.pin.model.PinWork>());
@@ -608,24 +624,28 @@ public class SearchActivity extends BaseActivity {
                     public void onResult(com.github.tvbox.osc.pin.model.PinSearchResult result,
                                          com.github.tvbox.osc.pin.api.PinException error) {
                         if (isFinishing() || seq != pinSearchSeq) return;
+                        pinMovieDone = true;
+                        pinHasMovies = result != null && error == null
+                                && result.works != null && !result.works.isEmpty();
                         // 审查 N2：失败（有 error）与「无结果」区分开，失败给出友好文案提示
                         if (error != null || result == null) {
                             String msg = com.github.tvbox.osc.pin.PinText.friendlyError(
                                     error == null ? "" : error.getMessage(),
                                     "网络或服务异常，请重试");
-                            showEmpty();
+                            applyPinSearchState();
                             Toast.makeText(mContext, "搜索失败：" + msg, Toast.LENGTH_LONG).show();
                             return;
                         }
-                        if (result.works == null || result.works.isEmpty()) {
-                            showEmpty();
+                        if (!pinHasMovies) {
+                            applyPinSearchState();
                             return;
                         }
-                        showSuccess();
-                        mGridView.setVisibility(View.VISIBLE);
                         pinSearchAdapter.setNewData(new ArrayList<>(result.works));
+                        applyPinSearchState();
                     }
                 };
+        // v3.1.2：影人搜索与影片搜索并行，失败静默降级
+        if (personStrip != null) personStrip.submit(title, seq);
         // v3.1.1：主路径改为内置本地库搜索；本地库不可用时才回落 PinRepository（兜底）
         com.github.tvbox.osc.pin.local.LocalLibrary.searchAsync(title, 20, 0,
                 new com.github.tvbox.osc.pin.local.LocalLibrary.SearchCallback() {
@@ -639,6 +659,21 @@ public class SearchActivity extends BaseActivity {
                         legacyCb.onResult(result, null);
                     }
                 });
+    }
+
+    /** 影片与影人均结束后统一裁决页面状态；影人失败绝不覆盖影片状态。 */
+    private void applyPinSearchState() {
+        if (isFinishing() || personStrip == null) return;
+        if (!pinMovieDone || !personStrip.isDone()) return;
+        if (pinHasMovies) {
+            showSuccess();
+            mGridView.setVisibility(View.VISIBLE);
+        } else if (personStrip.hasPersons()) {
+            showSuccess();
+            mGridView.setVisibility(View.INVISIBLE);
+        } else {
+            showEmpty();
+        }
     }
 
     @Override
@@ -853,6 +888,10 @@ public class SearchActivity extends BaseActivity {
             searchByPin(title);
             return;
         }
+        // I6：回滚态取消影人条与在途回调，避免残留覆盖逐站点搜索状态
+        if (personStrip != null) personStrip.cancel();
+        pinMovieDone = true;
+        pinHasMovies = false;
         // 回滚态：恢复旧的「指定搜索源」按钮
         if (tvSearchCheckboxBtn != null) tvSearchCheckboxBtn.setVisibility(View.VISIBLE);
         searchAdapter.setNewData(new ArrayList<>());
@@ -1215,6 +1254,7 @@ public class SearchActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        if (personStrip != null) personStrip.cancel();
         super.onDestroy();
         cancel();
         try {

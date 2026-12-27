@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.pin.entry;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
@@ -8,7 +9,11 @@ import android.text.TextUtils;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.cache.VodCollect;
+import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.local.LocalLibrary;
+import com.github.tvbox.osc.pin.local.LocalWork;
 import com.github.tvbox.osc.pin.model.PinWork;
+import com.github.tvbox.osc.pin.person.TmdbCredit;
 import com.github.tvbox.osc.pin.ui.WorkDetailActivity;
 
 /**
@@ -54,6 +59,7 @@ public final class WorkEntry {
     public static final String FROM_COLLECT = "collect";
     public static final String FROM_HISTORY = "history";
     public static final String FROM_PIN = "pin";
+    public static final String FROM_PERSON = "person";
 
     private WorkEntry() {
     }
@@ -132,6 +138,49 @@ public final class WorkEntry {
         b.putString(WD_WORK_TYPE, safe(w.workType));
         b.putString(WD_FROM, from == null ? FROM_PIN : from);
         start(c, b);
+    }
+
+    /**
+     * v3.1.2 人物页作品跳转：优先按 tmdbId 命中本地库，未命中则仅带 TMDB 元数据进
+     * {@link WorkDetailActivity}（不写 seed extras，右栏照常全量匹配片源）。
+     */
+    public static void openFromTmdbCredit(final Context c, final TmdbCredit credit, final String from) {
+        if (c == null || credit == null || credit.tmdbId <= 0) return;
+        PinConfig.LIB_IO.execute(new Runnable() {
+            @Override
+            public void run() {
+                final LocalWork local = LocalLibrary.findByTmdbId(credit.tmdbId, credit.mediaType);
+                PinConfig.MAIN.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!activityAlive(c)) return;
+                        if (local != null) {
+                            openFromPin(c, local.toPinWork(), from == null ? FROM_PERSON : from);
+                            return;
+                        }
+                        Bundle b = new Bundle();
+                        b.putLong(WD_PIN_ID, 0L);
+                        b.putLong(WD_TMDB_ID, credit.tmdbId);
+                        String title = TextUtils.isEmpty(credit.title) ? credit.titleOrig : credit.title;
+                        b.putString(WD_TITLE, safe(title));
+                        b.putString(WD_TITLE_ORIG, safe(credit.titleOrig));
+                        b.putInt(WD_YEAR, credit.year);
+                        b.putString(WD_POSTER, TextUtils.isEmpty(credit.posterPath)
+                                ? "" : (PinConfig.IMG_POSTER_HD + credit.posterPath));
+                        b.putString(WD_WORK_TYPE, "tv".equals(credit.mediaType)
+                                ? PinConfig.CH_SERIES : PinConfig.CH_MOVIE);
+                        b.putString(WD_FROM, from == null ? FROM_PERSON : from);
+                        start(c, b);
+                    }
+                });
+            }
+        });
+    }
+
+    private static boolean activityAlive(Context c) {
+        if (!(c instanceof Activity)) return c != null;
+        Activity a = (Activity) c;
+        return !a.isFinishing() && !a.isDestroyed();
     }
 
     private static void putSeed(Bundle b, Movie.Video v) {

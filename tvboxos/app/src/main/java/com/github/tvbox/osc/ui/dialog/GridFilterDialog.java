@@ -41,11 +41,18 @@ public class GridFilterDialog extends BaseDialog {
         void change();
     }
 
+    private boolean dismissRefreshEnabled = true;
+
+    /** v3.1.2：两个本地库接管分类确认键即时生效，关闭面板时不再重复刷新。 */
+    public void setDismissRefreshEnabled(boolean enabled) {
+        dismissRefreshEnabled = enabled;
+    }
+
     public void setOnDismiss(Callback callback) {
         setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface dialogInterface) {
-                if (selectChange) {
+                if (dismissRefreshEnabled && selectChange) {
                     callback.change();
                 }
             }

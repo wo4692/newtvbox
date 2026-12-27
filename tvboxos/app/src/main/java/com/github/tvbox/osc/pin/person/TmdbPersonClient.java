@@ -1,0 +1,260 @@
+package com.github.tvbox.osc.pin.person;
+
+import android.text.TextUtils;
+
+import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.api.PinException;
+import com.github.tvbox.osc.pin.tmdb.TmdbClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * v3.1.2 TMDB 影人搜索与人物详情客户端。
+ *
+ * <p>完全复用 {@link TmdbClient#getJson(String, String)} 的 Bearer / UA / zh-CN / en-US 兜底与
+ * 30 天磁盘缓存（cacheScope 按地址与凭据隔离）；额外加 64 项、10 分钟内存 LRU 避免连按重复读盘。
+ * 日志与异常文案绝不输出 token。</p>
+ */
+public final class TmdbPersonClient {
+
+    private static final int MEM_MAX = 64;
+    private static final long MEM_TTL_MS = TimeUnit.MINUTES.toMillis(10);
+    private static final int SEARCH_LIMIT = 8;
+    private static final LinkedHashMap<String, CacheEntry> MEM_LRU =
+            new LinkedHashMap<String, CacheEntry>(16, 0.75f, true);
+
+    private TmdbPersonClient() {
+    }
+
+    private static final class CacheEntry {
+        final Object value;
+        final long expireAt;
+
+        CacheEntry(Object value, long expireAt) {
+            this.value = value;
+            this.expireAt = expireAt;
+        }
+    }
+
+    public static List<TmdbPerson.Item> searchPerson(String query, int page) throws PinException {
+        final String q = PinText.safe(query);
+        if (TextUtils.isEmpty(q)) return new ArrayList<TmdbPerson.Item>();
+        int p = page < 1 ? 1 : page;
+        final String rawKey = "person:search:" + q + ":" + p;
+        Object mem = memGet(rawKey);
+        if (mem instanceof List) {
+            return new ArrayList<TmdbPerson.Item>((List<TmdbPerson.Item>) mem);
+        }
+        if (!TmdbClient.available()) throw new PinException("TMDB 未启用", false, 0);
+
+        HttpUrlBuilder url = new HttpUrlBuilder(endpoint("/search/person"));
+        url.add("query", q);
+        url.add("language", "zh-CN");
+        url.add("include_adult", "false");
+        url.add("page", String.valueOf(p));
+        JSONObject json = TmdbClient.getJson(url.build(), rawKey);
+        JSONArray results = json == null ? null : json.optJSONArray("results");
+        ArrayList<TmdbPerson.Item> out = new ArrayList<TmdbPerson.Item>();
+        if (results != null) {
+            for (int i = 0; i < results.length() && out.size() < SEARCH_LIMIT; i++) {
+                JSONObject o = results.optJSONObject(i);
+                if (o == null) continue;
+                long id = o.optLong("id", 0L);
+                if (id <= 0) continue;
+                TmdbPerson.Item item = new TmdbPerson.Item();
+                item.id = id;
+                item.name = PinText.safe(o.optString("name", ""));
+                item.originalName = PinText.safe(o.optString("original_name", ""));
+                item.profilePath = PinText.safe(o.optString("profile_path", ""));
+                item.knownForDepartment = PinText.safe(o.optString("known_for_department", ""));
+                item.popularity = o.optDouble("popularity", 0d);
+                out.add(item);
+            }
+        }
+        memPut(rawKey, out);
+        return out;
+    }
+
+    public static TmdbPerson.Detail fetchPerson(long personId) throws PinException {
+        if (personId <= 0) throw new PinException("TMDB 人物 id 非法", false, 0);
+        final String rawKey = "person:detail:" + personId + ":zh-CN";
+        Object mem = memGet(rawKey);
+        if (mem instanceof TmdbPerson.Detail) return (TmdbPerson.Detail) mem;
+        if (!TmdbClient.available()) throw new PinException("TMDB 未启用", false, 0);
+
+        HttpUrlBuilder url = new HttpUrlBuilder(endpoint("/person/" + personId));
+        url.add("language", "zh-CN");
+        url.add("append_to_response", "movie_credits,tv_credits");
+        JSONObject detail = TmdbClient.getJson(url.build(), rawKey);
+        if (detail == null) throw new PinException("TMDB 人物信息为空", false, 0);
+
+        TmdbPerson.Detail d = new TmdbPerson.Detail();
+        d.id = detail.optLong("id", personId);
+        d.name = PinText.safe(detail.optString("name", ""));
+        d.originalName = PinText.safe(detail.optString("original_name", ""));
+        d.biography = PinText.safe(detail.optString("biography", ""));
+        d.birthday = PinText.safe(detail.optString("birthday", ""));
+        d.placeOfBirth = PinText.safe(detail.optString("place_of_birth", ""));
+        d.knownForDepartment = PinText.safe(detail.optString("known_for_department", ""));
+        d.profilePath = PinText.safe(detail.optString("profile_path", ""));
+        d.movieCredits = parseCredits(detail.optJSONObject("movie_credits"), "movie");
+        d.tvCredits = parseCredits(detail.optJSONObject("tv_credits"), "tv");
+
+        // I7：中文简介空白 或 缺少英文名行时补取 en-US（命中磁盘缓存则零额外请求）；
+        // 失败时不写内存 LRU 与空结果，下次访问可重试，且不影响已解析的中文数据。
+        boolean needEn = TextUtils.isEmpty(d.biography.trim())
+                || TmdbPerson.nameLines(d.name, "", d.originalName).size() < 2;
+        boolean enOk = !needEn;
+        if (needEn) {
+            try {
+                HttpUrlBuilder en = new HttpUrlBuilder(endpoint("/person/" + personId));
+                en.add("language", "en-US");
+                JSONObject enJson = TmdbClient.getJson(en.build(),
+                        "person:detail:" + personId + ":en-US");
+                if (enJson != null) {
+                    d.biographyEn = PinText.safe(enJson.optString("biography", ""));
+                    d.enName = PinText.safe(enJson.optString("name", ""));
+                    enOk = true;
+                }
+            } catch (PinException ignored) {
+            }
+        }
+        if (enOk) memPut(rawKey, d);
+        return d;
+    }
+
+    /** 与 {@code TmdbClient.base()} 同一口径：PinConfig.tmdbBase() 已包含 /3。 */
+    private static String endpoint(String path) {
+        return PinConfig.tmdbBase() + path;
+    }
+
+    private static List<TmdbCredit> parseCredits(JSONObject block, String mediaType) {
+        ArrayList<TmdbCredit> out = new ArrayList<TmdbCredit>();
+        if (block == null) return out;
+        HashSet<String> seen = new HashSet<String>();
+        String titleKey = "movie".equals(mediaType) ? "title" : "name";
+        String origKey = "movie".equals(mediaType) ? "original_title" : "original_name";
+        String dateKey = "movie".equals(mediaType) ? "release_date" : "first_air_date";
+
+        JSONArray cast = block.optJSONArray("cast");
+        if (cast != null) {
+            for (int i = 0; i < cast.length(); i++) {
+                JSONObject o = cast.optJSONObject(i);
+                if (o == null) continue;
+                long id = o.optLong("id", 0L);
+                if (id <= 0) continue;
+                String key = mediaType + ":" + id + ":actor";
+                if (!seen.add(key)) continue;
+                TmdbCredit c = new TmdbCredit();
+                c.tmdbId = id;
+                c.mediaType = mediaType;
+                c.title = PinText.safe(o.optString(titleKey, ""));
+                c.titleOrig = PinText.safe(o.optString(origKey, ""));
+                c.year = parseYear(o.optString(dateKey, ""));
+                c.posterPath = PinText.safe(o.optString("poster_path", ""));
+                c.character = PinText.safe(o.optString("character", ""));
+                c.job = "Actor";
+                c.popularity = o.optDouble("popularity", 0d);
+                out.add(c);
+            }
+        }
+        JSONArray crew = block.optJSONArray("crew");
+        if (crew != null) {
+            for (int i = 0; i < crew.length(); i++) {
+                JSONObject o = crew.optJSONObject(i);
+                if (o == null) continue;
+                String job = PinText.safe(o.optString("job", ""));
+                if (!"Director".equalsIgnoreCase(job)) continue;
+                long id = o.optLong("id", 0L);
+                if (id <= 0) continue;
+                String key = mediaType + ":" + id + ":Director";
+                if (!seen.add(key)) continue;
+                TmdbCredit c = new TmdbCredit();
+                c.tmdbId = id;
+                c.mediaType = mediaType;
+                c.title = PinText.safe(o.optString(titleKey, ""));
+                c.titleOrig = PinText.safe(o.optString(origKey, ""));
+                c.year = parseYear(o.optString(dateKey, ""));
+                c.posterPath = PinText.safe(o.optString("poster_path", ""));
+                c.job = "Director";
+                c.popularity = o.optDouble("popularity", 0d);
+                out.add(c);
+            }
+        }
+        Collections.sort(out, new Comparator<TmdbCredit>() {
+            @Override
+            public int compare(TmdbCredit a, TmdbCredit b) {
+                if (a.popularity != b.popularity) {
+                    return a.popularity > b.popularity ? -1 : 1;
+                }
+                if (a.year != b.year) return b.year - a.year;
+                return 0;
+            }
+        });
+        return out;
+    }
+
+    private static int parseYear(String date) {
+        if (TextUtils.isEmpty(date) || date.length() < 4) return 0;
+        try {
+            return Integer.parseInt(date.substring(0, 4));
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static synchronized Object memGet(String key) {
+        CacheEntry e = MEM_LRU.get(key);
+        if (e == null) return null;
+        if (System.currentTimeMillis() > e.expireAt) {
+            MEM_LRU.remove(key);
+            return null;
+        }
+        return e.value;
+    }
+
+    private static synchronized void memPut(String key, Object value) {
+        if (MEM_LRU.size() >= MEM_MAX) {
+            Map.Entry<String, CacheEntry> oldest = MEM_LRU.entrySet().iterator().next();
+            if (oldest != null) MEM_LRU.remove(oldest.getKey());
+        }
+        MEM_LRU.put(key, new CacheEntry(value, System.currentTimeMillis() + MEM_TTL_MS));
+    }
+
+    /** 轻量 HttpUrl 构造器，避免直接暴露 okhttp3 依赖给上层。 */
+    private static final class HttpUrlBuilder {
+        private final StringBuilder sb;
+
+        HttpUrlBuilder(String base) {
+            sb = new StringBuilder(base);
+        }
+
+        void add(String key, String value) {
+            sb.append(sb.indexOf("?") < 0 ? '?' : '&');
+            sb.append(key).append('=').append(encode(value));
+        }
+
+        String build() {
+            return sb.toString();
+        }
+
+        private static String encode(String s) {
+            try {
+                return java.net.URLEncoder.encode(s == null ? "" : s, "UTF-8").replace("+", "%20");
+            } catch (Throwable ignored) {
+                return s == null ? "" : s;
+            }
+        }
+    }
+}

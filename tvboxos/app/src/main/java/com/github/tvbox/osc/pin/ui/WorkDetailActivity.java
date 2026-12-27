@@ -13,19 +13,23 @@ import androidx.lifecycle.ViewModelProvider;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
+import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.BaseActivity;
+import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
 import com.github.tvbox.osc.pin.match.ChannelEntry;
 import com.github.tvbox.osc.pin.match.PinChannelMatcher;
-import com.github.tvbox.osc.pin.match.PinPlayPreflight;
 import com.github.tvbox.osc.pin.meta.MetaResolver;
 import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
+import com.github.tvbox.osc.ui.dialog.TipDialog;
+import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.ImgUtil;
+import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
@@ -42,7 +46,8 @@ import me.jessyan.autosize.utils.AutoSizeUtils;
  * 旧 {@code DetailActivity} 仅作为「预检通过后的自动起播/选集承载页」。</p>
  *
  * <p>元数据自动判定（无手动按钮）：片库详情 → 片库搜索命中 → TMDB → 原接口数据，异步不阻塞右栏。
- * 右栏点击片源 = 预检（getDetail → getPlay），通过 → 全屏播放；失败 → Toast + 从当前列表移除。</p>
+ * v3.1.2：右栏点击片源直接起播（仅在需绑定账号且未标记已绑定时弹一次温和提醒），
+ * 绝不因播放失败从右栏移除片源，播放器原生错误原样展示。</p>
  */
 public class WorkDetailActivity extends BaseActivity {
 
@@ -71,13 +76,14 @@ public class WorkDetailActivity extends BaseActivity {
 
     private String matchedTitle = "";
     private boolean channelLoading;
-    private boolean preflighting;
     private boolean destroyed;
     /** 审查 S3：当前右栏匹配会话与代际号（取消旧会话 + 屏蔽旧回调）。 */
     private PinChannelMatcher.Session currentMatch;
     private int matchGeneration;
-    /** 审查 S2：当前预检会话（onDestroy 取消）。 */
-    private PinPlayPreflight.Session preflightSession;
+    /** I5：由 onProgress 缓存的可见频道总数，避免增量回调重复构造列表。 */
+    private int channelTotal = 0;
+    /** I9：账号绑定提醒弹窗引用，onDestroy 时 dismiss 防泄漏。 */
+    private TipDialog bindRemindDialog;
     /** 审查 G4：记住已加载的封面 URL，避免同一图重复 load。 */
     private String lastImageUrl = "";
 
@@ -320,7 +326,7 @@ public class WorkDetailActivity extends BaseActivity {
         matchedTitle = title;
         channelLoading = true;
         seedVodName = TextUtils.isEmpty(meta.title) ? seedVodName : meta.title;
-        if (channelAdapter.getData().isEmpty()) showChannelLoading(true);
+        showChannelLoading(true);
         currentMatch = PinChannelMatcher.match(this, sourceViewModel, meta, seedSourceKey, seedVodId, seedVodName,
                 new PinChannelMatcher.Callback() {
                     @Override
@@ -330,13 +336,24 @@ public class WorkDetailActivity extends BaseActivity {
                     }
 
                     @Override
-                    public void onDone() {
+                    public void onProgress(int matched, int total, boolean timedOut, boolean failed) {
+                        if (gen != matchGeneration || destroyed || isFinishing()) return;
+                        channelTotal = total;
+                        tvChannelHeader.setText("播放源 · 已匹配 " + matched + " / 共 " + total + " 个频道");
+                    }
+
+                    @Override
+                    public void onDone(boolean timedOut, String failureReason) {
                         if (gen != matchGeneration || destroyed || isFinishing()) return;
                         currentMatch = null;
                         channelLoading = false;
                         showChannelLoading(false);
-                        updateChannelEmpty();
-                        focusFirstChannel();
+                        // R1：早退（无可见源/无片名）时无 onProgress，补写最终 header 防残留「正在检索」
+                        tvChannelHeader.setText("播放源 · 已匹配 " + channelAdapter.getData().size()
+                                + " / 共 " + channelTotal + " 个频道");
+                        updateChannelEmpty(timedOut, failureReason);
+                        // I4：仅当页面确实没有有效焦点时才补焦，绝不抢走左栏简介焦点
+                        if (!currentFocusValid()) focusFirstChannel();
                     }
                 });
         if (currentMatch == null) {
@@ -360,7 +377,7 @@ public class WorkDetailActivity extends BaseActivity {
             if (old.seed == entry.seed && TextUtils.equals(old.sourceKey, entry.sourceKey)) {
                 data.set(i, entry);
                 channelAdapter.notifyItemChanged(i);
-                updateChannelEmpty();
+                updateChannelEmpty(false, null);
                 return;
             }
         }
@@ -371,28 +388,9 @@ public class WorkDetailActivity extends BaseActivity {
             data.add(entry);
             channelAdapter.notifyItemInserted(data.size() - 1);
         }
-        updateChannelEmpty();
-        focusFirstChannel();
-    }
-
-    private void removeChannelEntry(ChannelEntry entry) {
-        List<ChannelEntry> data = channelAdapter.getData();
-        int index = data.indexOf(entry);
-        if (index < 0) {
-            for (int i = 0; i < data.size(); i++) {
-                ChannelEntry e = data.get(i);
-                if (e != null && TextUtils.equals(e.sourceKey, entry.sourceKey)
-                        && TextUtils.equals(e.vodId, entry.vodId)) {
-                    index = i;
-                    break;
-                }
-            }
-        }
-        if (index < 0) return;
-        data.remove(index);
-        channelAdapter.notifyItemRemoved(index);
-        updateChannelEmpty();
-        focusFirstChannel();
+        updateChannelEmpty(false, null);
+        // I4/I5：增量刷新不覆盖进度 header、不抢已有焦点
+        if (!currentFocusValid()) focusFirstChannel();
     }
 
     private void showChannelLoading(boolean show) {
@@ -402,23 +400,23 @@ public class WorkDetailActivity extends BaseActivity {
         }
     }
 
-    private void updateChannelEmpty() {
+    /** 仅管理空态显隐与文案；进度 header 统一由 onProgress 驱动（I5）。 */
+    private void updateChannelEmpty(boolean timedOut, String failureReason) {
         int count = channelAdapter.getData().size();
-        tvChannelHeader.setText("播放源 · " + count + " 个频道");
-        if (count > 0) {
-            tvChannelEmpty.setVisibility(View.GONE);
-            return;
-        }
-        if (channelLoading) {
+        if (count > 0 || channelLoading) {
             tvChannelEmpty.setVisibility(View.GONE);
             return;
         }
         tvChannelEmpty.setVisibility(View.VISIBLE);
         String tip;
-        if (com.github.tvbox.osc.util.SourceManager.getVisibleSources().isEmpty()) {
+        if (channelTotal <= 0) {
             tip = "尚无已启用的频道\n请先在「设置 - 频道管理」中启用数据源";
         } else if (TextUtils.isEmpty(matchedTitle)) {
             tip = "缺少影片名称，无法匹配播放源";
+        } else if (timedOut) {
+            tip = "部分频道响应超时，可返回后重试";
+        } else if (!TextUtils.isEmpty(failureReason)) {
+            tip = "部分频道" + failureReason + "，可返回后重试";
         } else {
             tip = "该影片在已启用频道中暂无播放源";
         }
@@ -476,52 +474,79 @@ public class WorkDetailActivity extends BaseActivity {
     // ---------------- 点源即播 ----------------
 
     private void onChannelClicked(final ChannelEntry entry) {
-        if (entry == null || preflighting) return;
-        preflighting = true;
-        Toast.makeText(mContext, "正在检测「" + entry.displayName() + "」…", Toast.LENGTH_SHORT).show();
-        preflightSession = PinPlayPreflight.check(this, sourceViewModel, entry, new PinPlayPreflight.Callback() {
-            @Override
-            public void onReady(String sourceKey, String vodId, String playFlag, int playIndex) {
-                preflighting = false;
-                preflightSession = null;
-                if (destroyed || isFinishing()) return;
-                playWith(entry, sourceKey, vodId, playFlag, playIndex);
-            }
-
-            @Override
-            public void onFail(String reason) {
-                preflighting = false;
-                preflightSession = null;
-                if (destroyed || isFinishing()) return;
-                Toast.makeText(mContext, "无法播放，已从片源列表移除", Toast.LENGTH_SHORT).show();
-                removeChannelEntry(entry);
-            }
-        });
+        if (entry == null || destroyed || isFinishing()) return;
+        SourceBean bean = ApiConfig.get().getSource(entry.sourceKey);
+        if (bean == null) {
+            Toast.makeText(mContext, "该数据源已失效", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean remind = FilterEngine.isAccountRequired(bean)
+                && !SourceManager.isBound(entry.sourceKey);
+        if (remind) showBindRemind(entry);
+        else playDirect(entry);
     }
 
-    private void playWith(ChannelEntry entry, String sourceKey, String vodId, String playFlag, int playIndex) {
+    /** 仅对「需绑定账号且未标记已绑定」的源弹一次温和提醒；确认后照常起播。 */
+    private void showBindRemind(final ChannelEntry entry) {
+        if (bindRemindDialog != null) {
+            try {
+                bindRemindDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            bindRemindDialog = null;
+        }
+        final TipDialog[] holder = new TipDialog[1];
+        holder[0] = new TipDialog(mContext,
+                "该频道可能需要网盘/账号授权，若无法播放请到「设置 - 频道管理」标记为已绑定账号",
+                "继续播放", "取消", new TipDialog.OnListener() {
+                    @Override
+                    public void left() {
+                        if (holder[0] != null) holder[0].dismiss();
+                        if (bindRemindDialog == holder[0]) bindRemindDialog = null;
+                        if (!destroyed && !isFinishing()) playDirect(entry);
+                    }
+
+                    @Override
+                    public void right() {
+                        if (holder[0] != null) holder[0].dismiss();
+                        if (bindRemindDialog == holder[0]) bindRemindDialog = null;
+                    }
+
+                    @Override
+                    public void cancel() {
+                        if (bindRemindDialog == holder[0]) bindRemindDialog = null;
+                    }
+                });
+        bindRemindDialog = holder[0];
+        bindRemindDialog.show();
+    }
+
+    /** 直接起播：不传 flag/index，沿用 DetailActivity 的续播与选集逻辑。 */
+    private void playDirect(ChannelEntry entry) {
         Intent intent = new Intent(mContext, DetailActivity.class);
-        intent.putExtra("id", vodId);
-        intent.putExtra("sourceKey", sourceKey);
+        intent.putExtra("id", entry.vodId);
+        intent.putExtra("sourceKey", entry.sourceKey);
         intent.putExtra("title", TextUtils.isEmpty(meta.title) ? entry.vodName : meta.title);
         intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
         intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY, true);
-        intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY_FLAG, playFlag == null ? "" : playFlag);
-        intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY_INDEX, playIndex);
         startActivity(intent);
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
-        // 审查 S2/S3：取消正在进行的频道匹配与播放预检，注销观察者并清理超时
+        // 审查 S3：取消正在进行的频道匹配，注销观察者并清理超时
         if (currentMatch != null) {
             currentMatch.cancel();
             currentMatch = null;
         }
-        if (preflightSession != null) {
-            preflightSession.cancel();
-            preflightSession = null;
+        // I9：弹窗期间销毁 Activity 时主动关闭，防 WindowLeaked
+        if (bindRemindDialog != null) {
+            try {
+                bindRemindDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            bindRemindDialog = null;
         }
         matchGeneration++;
         super.onDestroy();
@@ -530,8 +555,8 @@ public class WorkDetailActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        // 审查 I10：从 DetailActivity 返回时若焦点已在右栏列表就不改动
-        if (!channelAdapter.getData().isEmpty() && !focusInChannelList()) {
+        // I4/I10：仅当页面确实没有有效焦点时才补焦，不打断用户当前焦点
+        if (!channelAdapter.getData().isEmpty() && !currentFocusValid()) {
             focusFirstChannel();
         }
     }

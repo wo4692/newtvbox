@@ -27,8 +27,8 @@ import java.util.Map;
  * v3.1.1 两个接管分类（电影筛选 / 电视筛选）的筛选面板：复用原 {@code GridFilterDialog.filterRoot}
  * 与原 {@code item_grid_filter} 行样式 / {@code GridFilterKVAdapter} / TV 焦点行为。
  *
- * <p>交互与原应用一致：点选项只改高亮与状态（回调 {@code onChanged} → dialog.setChanged()），
- * 关闭面板（点外部/返回）时才由 {@code GridFilterDialog} 的 dismiss 回调触发 forceRefresh。</p>
+ * <p>v3.1.2：确认键选中/取消后立即回调 {@code onChanged}（→ GridFragment 本地即时刷新），
+ * 行内仅局部刷新高亮并保持 TV 焦点；不再依赖关闭面板才刷新。</p>
  *
  * <ul>
  *   <li>电影：类型（TMDB 19 位·多选 AND）→ 地区 → 排序 → 年代 → 评分（多选并集）</li>
@@ -42,7 +42,7 @@ public final class LocalFilterPanel {
     }
 
     private interface Picker {
-        void onPick(int position, GridFilterKVAdapter adapter);
+        void onPick(int position, GridFilterKVAdapter adapter, TvRecyclerView rv);
     }
 
     public static void populate(Context context, LinearLayout root, final MovieSort.SortData sortData,
@@ -94,7 +94,21 @@ public final class LocalFilterPanel {
         adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter a, View view, int position) {
-                picker.onPick(position, adapter);
+                // v3.1.2：记录当前选中位置与焦点子项，刷新高亮后按原位置恢复，连续多选不抢焦点
+                final int selectedPos = rv.getSelectedPosition();
+                final View focused = rv.getFocusedChild() != null ? rv.getFocusedChild()
+                        : (view != null && view.hasFocus() ? view : null);
+                picker.onPick(position, adapter, rv);
+                rv.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (selectedPos >= 0 && selectedPos < adapter.getData().size()) {
+                            rv.setSelectedPosition(selectedPos);
+                        }
+                        if (focused != null && focused.hasFocus()) return;
+                        if (focused != null) focused.requestFocus();
+                    }
+                });
             }
         });
         adapter.setNewData(labels);
@@ -119,7 +133,7 @@ public final class LocalFilterPanel {
         addRow(context, root, TextUtils.isEmpty(title) ? "筛选" : title, labels, values,
                 selectedLabels(sortData, row), new Picker() {
                     @Override
-                    public void onPick(int position, GridFilterKVAdapter adapter) {
+                    public void onPick(int position, GridFilterKVAdapter adapter, TvRecyclerView rv) {
                         if (position < 0 || position >= values.size()) return;
                         String pick = values.get(position) == null ? "" : values.get(position);
                         if (sortData.filterSelect == null) sortData.filterSelect = new HashMap<>();
@@ -133,7 +147,7 @@ public final class LocalFilterPanel {
                         } else {
                             sortData.filterSelect.put(key, pick);
                         }
-                        adapter.setSelected(selectedLabels(sortData, row));
+                        adapter.setSelectedKeepFocus(selectedLabels(sortData, row), rv);
                         if (onChanged != null) onChanged.run();
                     }
                 });
@@ -151,11 +165,11 @@ public final class LocalFilterPanel {
         addRow(context, root, title, labels, values,
                 TmdbGenreZh.names(genreChannel, sortData.pinGenreMask), new Picker() {
                     @Override
-                    public void onPick(int position, GridFilterKVAdapter adapter) {
+                    public void onPick(int position, GridFilterKVAdapter adapter, TvRecyclerView rv) {
                         if (position < 0 || position >= table.length) return;
                         // 多选 AND：位图异或（再点=取消）
                         sortData.pinGenreMask = sortData.pinGenreMask ^ (1 << position);
-                        adapter.setSelected(TmdbGenreZh.names(genreChannel, sortData.pinGenreMask));
+                        adapter.setSelectedKeepFocus(TmdbGenreZh.names(genreChannel, sortData.pinGenreMask), rv);
                         if (onChanged != null) onChanged.run();
                     }
                 });
@@ -172,7 +186,7 @@ public final class LocalFilterPanel {
         addRow(context, root, "评分（可多选）", labels, values,
                 FilterMaps.scoreLabelsFor(sortData.pinScoreMask), new Picker() {
                     @Override
-                    public void onPick(int position, GridFilterKVAdapter adapter) {
+                    public void onPick(int position, GridFilterKVAdapter adapter, TvRecyclerView rv) {
                         if (position < 0 || position >= FilterMaps.SCORE_BITS.length) return;
                         if (position == 0) {
                             // 「不限」清空其它区间并互斥
@@ -180,7 +194,7 @@ public final class LocalFilterPanel {
                         } else {
                             sortData.pinScoreMask = sortData.pinScoreMask ^ FilterMaps.SCORE_BITS[position];
                         }
-                        adapter.setSelected(FilterMaps.scoreLabelsFor(sortData.pinScoreMask));
+                        adapter.setSelectedKeepFocus(FilterMaps.scoreLabelsFor(sortData.pinScoreMask), rv);
                         if (onChanged != null) onChanged.run();
                     }
                 });
@@ -194,7 +208,7 @@ public final class LocalFilterPanel {
         addRow(context, root, "平台（暂不生效）", labels, values, selectedLabels(sortData, row),
                 new Picker() {
                     @Override
-                    public void onPick(int position, GridFilterKVAdapter adapter) {
+                    public void onPick(int position, GridFilterKVAdapter adapter, TvRecyclerView rv) {
                         // 原行保留但点击不生效、不过滤
                         Toast.makeText(context, "平台筛选暂不生效", Toast.LENGTH_SHORT).show();
                     }

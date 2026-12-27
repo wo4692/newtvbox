@@ -74,6 +74,8 @@ public class GridFragment extends BaseLazyFragment {
     /** 本地库请求代际号：丢弃过期回调。 */
     private int localSeq = 0;
     private boolean localLoading = false;
+    /** v3.1.2：记录当前 LoadSir 是否为成功态，即时筛选避免重复 showSuccess 造成闪动。 */
+    private boolean localSuccessShown = false;
     /** 本地库结果行缓存（卡片点击用 id 查回 tmdbId/titleOrig 等字段）。 */
     private final HashMap<String, LocalWork> localWorks = new HashMap<>();
     private boolean hasActionItems = false;
@@ -471,6 +473,7 @@ public class GridFragment extends BaseLazyFragment {
     }
 
     private void initData() {
+        localSuccessShown = false;
         showLoading();
         isLoad = false;
         hasActionItems = false;
@@ -492,6 +495,19 @@ public class GridFragment extends BaseLazyFragment {
     // ---------------- v3.1.1 本地库分页 ----------------
 
     private void loadLocalPage(int requestPage) {
+        loadLocalPage(requestPage, false);
+    }
+
+    /**
+     * v3.1.2：确认键即时筛选入口——不走 initData（避免 showLoading/scrollTop/抢焦点），
+     * 用 localSeq 丢弃过期回调，仅更新 gridAdapter 数据。
+     */
+    private void applyLocalFilterImmediately() {
+        if (pinCat == LocalCategory.NONE || sortData == null || mContext == null) return;
+        loadLocalPage(1, true);
+    }
+
+    private void loadLocalPage(final int requestPage, final boolean skipLoadSir) {
         if (sortData == null || mContext == null) return;
         final int pageNo = requestPage < 1 ? 1 : requestPage;
         // 审查 I2：翻页请求加载中直接忽略（page==1 的强制刷新/换筛选条件不受限）
@@ -513,7 +529,7 @@ public class GridFragment extends BaseLazyFragment {
                     onLocalError(pageNo, err);
                     return;
                 }
-                onLocalPage(pageNo, lp);
+                onLocalPage(pageNo, lp, skipLoadSir);
             }
         });
     }
@@ -529,6 +545,7 @@ public class GridFragment extends BaseLazyFragment {
             if (gridAdapter.getData() == null || gridAdapter.getData().isEmpty()) {
                 hasActionItems = false;
                 isLoad = false;
+                localSuccessShown = false;
                 showEmpty();
             }
             gridAdapter.setEnableLoadMore(false);
@@ -560,10 +577,15 @@ public class GridFragment extends BaseLazyFragment {
     }
 
     private void onLocalPage(int pageNo, LocalLibrary.LocalPage lp) {
+        onLocalPage(pageNo, lp, false);
+    }
+
+    private void onLocalPage(int pageNo, LocalLibrary.LocalPage lp, boolean skipLoadSir) {
         if (gridAdapter == null) return;
         if (lp == null || lp.items == null || lp.items.isEmpty()) {
             if (pageNo == 1) {
                 hasActionItems = false;
+                localSuccessShown = false;
                 gridAdapter.setNewData(new ArrayList<Movie.Video>());
                 showEmpty();
             } else if (pageNo > 2) {
@@ -580,7 +602,10 @@ public class GridFragment extends BaseLazyFragment {
             localWorks.put(String.valueOf(w.id), w);
         }
         if (pageNo == 1) {
-            showSuccess();
+            if (!skipLoadSir || !localSuccessShown) {
+                showSuccess();
+                localSuccessShown = true;
+            }
             isLoad = true;
             hasActionItems = hasActionVideo(videos);
             gridAdapter.setNewData(videos);
@@ -644,22 +669,24 @@ public class GridFragment extends BaseLazyFragment {
     public void setFilterDialogData() {
         Context context = getContext();
         if (context == null || gridFilterDialog == null || sortData == null) return;
-        // 原应用交互：关掉筛选面板（点外部/返回）才按新条件从第 1 页重查
+        if (pinCat == LocalCategory.NONE && PinConfig.localLibraryEnabled()) {
+            pinCat = LocalCategory.detect(sortData);
+        }
+        // v3.1.2：两个接管分类确认键即时生效，关闭面板不再重复刷新；其它分类维持关闭面板才刷新
+        gridFilterDialog.setDismissRefreshEnabled(pinCat == LocalCategory.NONE);
         gridFilterDialog.setOnDismiss(new GridFilterDialog.Callback() {
             @Override
             public void change() {
                 forceRefresh();
             }
         });
-        if (pinCat == LocalCategory.NONE && PinConfig.localLibraryEnabled()) {
-            pinCat = LocalCategory.detect(sortData);
-        }
         if (pinCat != LocalCategory.NONE) {
             // v3.1.1：两个接管分类使用本地库筛选条（TMDB 题材多选 AND / 评分多选并集）
             LocalFilterPanel.populate(context, gridFilterDialog.filterRoot, sortData, pinCat, new Runnable() {
                 @Override
                 public void run() {
                     if (gridFilterDialog != null) gridFilterDialog.setChanged();
+                    applyLocalFilterImmediately();
                 }
             });
             return;

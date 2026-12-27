@@ -298,7 +298,8 @@ public final class TmdbClient {
         return MD5.string2MD5(base + "|" + cred);
     }
 
-    private static JSONObject getJson(String url, String rawCacheKey) throws PinException {
+    /** 供 {@code pin.person} 等 TMDB 子客户端复用（Bearer + UA + cacheScope + 30 天缓存）。 */
+    public static JSONObject getJson(String url, String rawCacheKey) throws PinException {
         String cacheKey = cacheScope() + ":" + rawCacheKey;
         String cached = TmdbCache.get(cacheKey);
         if (!TextUtils.isEmpty(cached)) {

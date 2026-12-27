@@ -291,6 +291,38 @@ public final class LocalLibrary {
     }
 
     /**
+     * v3.1.2：按 TMDB id + 媒体类型查本地库一行（IO 线程同步调用，人物页作品跳转用）。
+     * TMDB movie 与 tv 是独立 ID 命名空间，必须按 channel 过滤，避免 392 个冲突 ID 跳错影片；
+     * 显式确定性排序，命中返回 {@link LocalWork}，否则 null；无 schema 变更。
+     */
+    public static LocalWork findByTmdbId(long tmdbId, String mediaType) {
+        if (tmdbId <= 0) return null;
+        String where = "tv".equals(mediaType)
+                ? "tmdb_id = ? AND channel IN (1,2,3)"
+                : "tmdb_id = ? AND channel = 0";
+        try {
+            SQLiteDatabase d = getDb();
+            if (d == null) return null;
+            Cursor c = null;
+            try {
+                c = d.rawQuery("SELECT " + COLUMNS + " FROM works WHERE " + where
+                                + " ORDER BY score DESC, hot_rank ASC, id ASC LIMIT 1",
+                        new String[]{String.valueOf(tmdbId)});
+                if (c.moveToFirst()) return readRow(c);
+            } finally {
+                closeQuietly(c);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 兼容旧单参调用：默认按 movie 命名空间查询。 */
+    public static LocalWork findByTmdbId(long tmdbId) {
+        return findByTmdbId(tmdbId, "movie");
+    }
+
+    /**
      * 候选择优（规则见 {@link #findByTitle}）。返回 null 表示「候选不可信，宁可走 TMDB」。
      */
     private static LocalWork pickBest(List<LocalWork> cands, String n1, String n2, int year, boolean exactQuery) {

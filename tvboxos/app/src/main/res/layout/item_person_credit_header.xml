@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tvCreditHeader"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="@dimen/vs_12"
+    android:layout_marginBottom="@dimen/vs_6"
+    android:focusable="false"
+    android:focusableInTouchMode="false"
+    android:paddingLeft="@dimen/vs_10"
+    android:textColor="@color/color_02F8E1"
+    android:textSize="@dimen/ts_20"
+    android:textStyle="bold" />

@@ -153,7 +153,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/vs_5"
             android:focusable="false"
-            android:text="点击片源直接播放（先做可用性预检）"
+            android:text="点击片源直接播放"
             android:textColor="@color/color_6CFFFFFF"
             android:textSize="@dimen/ts_16" />
 
