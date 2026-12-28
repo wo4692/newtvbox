@@ -231,22 +231,29 @@ public final class TmdbDiscoverRepository {
                 if (!c.canFetchMore()) break;
                 fetchedPages++;
                 int tmdbPage = c.tmdbPage;
-                JSONObject json = memGet(c.signature + "|p" + tmdbPage);
+                DiscoverQuery cq = c.activeQuery;
+                String cacheKey = cq.signature() + "|p" + tmdbPage;
+                JSONObject json = memGet(cacheKey);
                 if (json == null) {
-                    json = TmdbClient.discover(c.query.path, c.query.params(tmdbPage));
-                    memPut(c.signature + "|p" + tmdbPage, json);
+                    json = TmdbClient.discover(cq.path, cq.params(tmdbPage));
+                    memPut(cacheKey, json);
                 }
                 if (!isCurrent(myEpoch)) {
                     postCanceled(cb);
                     return;
                 }
-                DiscoverParser.Page parsed = DiscoverParser.parse(json, c.query, c.seenIds);
                 int rawCount = json.optJSONArray("results") == null
                         ? 0 : json.optJSONArray("results").length();
+                // v3.1.20：首屏（TMDB 第 1 页）严格票数门槛下服务端无结果 → 降一档用同一页重查一次；
+                // 游标 activeQuery 换为降级门槛并沿用至后续页，避免翻页中途门槛跳动
+                if (rawCount == 0 && tmdbPage == 1 && !c.relaxed && c.relaxVoteCount()) {
+                    continue;
+                }
+                DiscoverParser.Page parsed = DiscoverParser.parse(json, cq, c.seenIds);
                 c.onPage(tmdbPage, parsed.totalPages, rawCount);
-                if (needsDetailFill(c.query) && !parsed.items.isEmpty()) {
+                if (needsDetailFill(cq) && !parsed.items.isEmpty()) {
                     try {
-                        fillDetails(parsed.items, c.query, myEpoch);
+                        fillDetails(parsed.items, cq, myEpoch);
                     } catch (Throwable ignored) {
                         // 详情补取异常：后续 accept 严格剔除 genre_ids 仍缺失的条目，国家维度仍保守保留
                     }
@@ -259,7 +266,7 @@ public final class TmdbDiscoverRepository {
                     }
                     for (TmdbVideoItem item : parsed.items) {
                         // 详情补取后二次 accept：动画严格优先，genre_ids 缺失/补取失败者不进 buffer 且从 seenIds 清除
-                        if (DiscoverParser.accept(item, c.query)) {
+                        if (DiscoverParser.accept(item, cq)) {
                             c.buffer.addLast(item);
                         } else {
                             c.seenIds.remove(DiscoverParser.keyOf(item));

@@ -21,6 +21,10 @@ public final class TmdbVideoItem {
     public int year;
     public String overview = "";
     public double voteAvg;
+    /** v3.1.20：TMDB vote_count（discover 客户端票数门槛兜底；搜索条目同样透传）。 */
+    public int voteCount;
+    /** v3.1.20：首映/首播日期（movie: release_date / tv: first_air_date，yyyy-MM-dd，缺失为空串）。 */
+    public String releaseDate = "";
     /**
      * v3.1.19：带季查询经季详情富化后的季号（0 = 未富化）。
      * 富化成功后 {@link #title} 会被改写为带季标题（如「现在就出发 第4季」），

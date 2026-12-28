@@ -44,6 +44,12 @@ public final class DiscoverQuery {
     public final String dateLte;
     public final String voteGte;
     public final String voteLte;
+    /** 筛选基准日（Asia/Shanghai 今天，yyyy-MM-dd）：日期上限一律不得超过该日。 */
+    public final String asOfDate;
+    /** 票数门槛（TMDB vote_count.gte）：剔除票数极少的冷门高分条目；0 表示不下发。 */
+    public final int voteCountGte;
+    /** 首屏（TMDB 第 1 页）服务端无结果时的降级门槛；>= voteCountGte 表示不降级。 */
+    public final int fallbackVoteCountGte;
     /** 「国外」：客户端过滤 CN/HK/TW。 */
     public final boolean excludeCn;
     /** 综艺频道且另有题材多选：服务端走题材 AND，客户端校验综艺 genre 归属。 */
@@ -73,6 +79,9 @@ public final class DiscoverQuery {
         this.dateLte = b.dateLte;
         this.voteGte = b.voteGte;
         this.voteLte = b.voteLte;
+        this.asOfDate = b.asOfDate;
+        this.voteCountGte = b.voteCountGte;
+        this.fallbackVoteCountGte = b.fallbackVoteCountGte;
         this.excludeCn = b.excludeCn;
         this.varietyChannel = b.varietyChannel;
         this.excludeVariety = b.excludeVariety;
@@ -86,6 +95,35 @@ public final class DiscoverQuery {
 
     public String signature() {
         return signature;
+    }
+
+    /**
+     * 复制一份并替换票数门槛。供首屏降级后让游标后续页沿用同一降级门槛
+     * （不改动 {@code baseSignature}，避免与界面侧重建的严格查询签名失配）。
+     */
+    public DiscoverQuery withVoteCountGte(int newVoteCountGte) {
+        Builder b = new Builder();
+        b.movie = movie;
+        b.sortBy = sortBy;
+        b.withGenres = withGenres;
+        b.withoutGenres = withoutGenres;
+        b.withOriginCountry = withOriginCountry;
+        b.dateGte = dateGte;
+        b.dateLte = dateLte;
+        b.voteGte = voteGte;
+        b.voteLte = voteLte;
+        b.asOfDate = asOfDate;
+        b.voteCountGte = newVoteCountGte;
+        b.fallbackVoteCountGte = fallbackVoteCountGte;
+        b.excludeCn = excludeCn;
+        b.varietyChannel = varietyChannel;
+        b.excludeVariety = excludeVariety;
+        b.onlyOtherCountry = onlyOtherCountry;
+        b.requiredCountryCodes = new ArrayList<>(requiredCountryCodes);
+        b.animationMode = animationMode;
+        b.scoreBuckets = scoreBuckets;
+        b.impossible = impossible;
+        return b.build();
     }
 
     /** 是否需要逐条补取 / 客户端校验 origin_country（任何国家维度精确校验均触发）。 */
@@ -105,6 +143,7 @@ public final class DiscoverQuery {
         putIf(p, movie ? "primary_release_date.lte" : "first_air_date.lte", dateLte);
         putIf(p, "vote_average.gte", voteGte);
         putIf(p, "vote_average.lte", voteLte);
+        if (voteCountGte > 0) p.put("vote_count.gte", String.valueOf(voteCountGte));
         return p;
     }
 
@@ -123,6 +162,8 @@ public final class DiscoverQuery {
                 .append(q.dateLte).append('|')
                 .append(q.voteGte).append('|')
                 .append(q.voteLte).append('|')
+                .append(q.asOfDate).append('|')
+                .append(q.voteCountGte).append('|')
                 .append(q.excludeCn ? "1" : "0").append('|')
                 .append(q.varietyChannel ? "1" : "0").append('|')
                 .append(q.excludeVariety ? "1" : "0").append('|')
@@ -145,6 +186,9 @@ public final class DiscoverQuery {
         String dateLte = "";
         String voteGte = "";
         String voteLte = "";
+        String asOfDate = "";
+        int voteCountGte;
+        int fallbackVoteCountGte;
         boolean excludeCn;
         boolean varietyChannel;
         boolean excludeVariety;
@@ -203,6 +247,19 @@ public final class DiscoverQuery {
         public Builder vote(String gte, String lte) {
             this.voteGte = gte == null ? "" : gte;
             this.voteLte = lte == null ? "" : lte;
+            return this;
+        }
+
+        /** 筛选基准日（yyyy-MM-dd，Asia/Shanghai）。 */
+        public Builder asOfDate(String asOfDate) {
+            this.asOfDate = asOfDate == null ? "" : asOfDate;
+            return this;
+        }
+
+        /** 票数门槛：strict 为常规门槛，fallbackGte 为首屏无结果时的降级门槛。 */
+        public Builder voteCount(int gte, int fallbackGte) {
+            this.voteCountGte = Math.max(0, gte);
+            this.fallbackVoteCountGte = Math.max(0, fallbackGte);
             return this;
         }
 

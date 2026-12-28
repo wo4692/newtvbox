@@ -106,6 +106,8 @@ public final class DiscoverParser {
     private static boolean accept(TmdbVideoItem item, DiscoverQuery query, boolean strictAnimation) {
         if (item == null || item.tmdbId <= 0 || query == null) return false;
         if (!matchScore(item.voteAvg, query.scoreBuckets)) return false;
+        if (!matchVoteCount(item.voteCount, query.voteCountGte)) return false;
+        if (isFutureRelease(item.releaseDate, query.asOfDate)) return false;
         if (!matchAnimation(item.genreIds, query.animationMode, strictAnimation)) return false;
         if (query.varietyChannel && !isVarietyGenre(item.genreIds)) return false;
         if (query.excludeVariety && hasVarietyGenre(item.genreIds)) return false;
@@ -115,6 +117,23 @@ public final class DiscoverParser {
         if (query.excludeCn && containsCn(item.originCountry)) return false;
         if (query.onlyOtherCountry && containsKnownCountry(item.originCountry)) return false;
         return true;
+    }
+
+    /** v3.1.20 票数门槛：低于 vote_count.gte 的冷门低票条目一律丢弃（threshold<=0 不生效）。 */
+    private static boolean matchVoteCount(int voteCount, int minVoteCount) {
+        return minVoteCount <= 0 || voteCount >= minVoteCount;
+    }
+
+    /**
+     * v3.1.20 未上映/未播出兜底：条目自带首映/首播日期且晚于基准日（Asia/Shanghai 今天）→ 丢弃。
+     * 日期缺失或格式异常时保守保留（服务端已按日期上限过滤）。
+     */
+    private static boolean isFutureRelease(String releaseDate, String asOfDate) {
+        if (releaseDate == null || asOfDate == null) return false;
+        String d = releaseDate.trim();
+        String lim = asOfDate.trim();
+        if (d.length() < 10 || lim.length() < 10) return false;
+        return d.substring(0, 10).compareTo(lim.substring(0, 10)) > 0;
     }
 
     /**

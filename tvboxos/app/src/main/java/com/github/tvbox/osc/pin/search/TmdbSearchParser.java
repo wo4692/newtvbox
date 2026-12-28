@@ -257,9 +257,11 @@ public final class TmdbSearchParser {
         // M5：双空标题不得丢片，id>0 即保留，兜底用 TMDB id 占位
         if (v.title.isEmpty()) v.title = String.valueOf(id);
         v.posterPath = PinText.jsonStr(o, "poster_path");
-        v.year = parseYear(PinText.jsonStr(o, tv ? "first_air_date" : "release_date"));
+        v.releaseDate = PinText.jsonStr(o, tv ? "first_air_date" : "release_date");
+        v.year = parseYear(v.releaseDate);
         v.overview = PinText.jsonStr(o, "overview");
         v.voteAvg = o.optDouble("vote_average", 0d);
+        v.voteCount = o.optInt("vote_count", 0);
         // discover / search 结果中若自带 origin_country（TV discover 必带）与 genre_ids，统一透传
         v.originCountry = parseOriginCountry(o.optJSONArray("origin_country"));
         v.genreIds = parseGenreIds(o.optJSONArray("genre_ids"));

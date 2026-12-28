@@ -19,8 +19,14 @@ public final class DiscoverCursor {
     /** TMDB discover 最大可翻页数保护。 */
     public static final int MAX_NETWORK_PAGES = 500;
 
+    /** 界面侧重建的严格查询（signature 基准，始终与实际筛选状态一致）。 */
     public final DiscoverQuery query;
+    /** 当前实际生效查询：首屏空结果降级后会换成更低票数门槛的副本，后续页沿用。 */
+    public DiscoverQuery activeQuery;
+    /** 基准查询签名（不因降级变化，供仓库校验界面筛选条件是否变更）。 */
     public final String signature;
+    /** 是否已触发过投票数门槛降级。 */
+    public boolean relaxed;
     /** 下一页要请求的 TMDB page（从 1 开始）。 */
     public int tmdbPage = 1;
     /** 已通过客户端谓词、尚未交付 UI 的条目。 */
@@ -36,7 +42,21 @@ public final class DiscoverCursor {
 
     public DiscoverCursor(DiscoverQuery query) {
         this.query = query;
+        this.activeQuery = query;
         this.signature = query == null ? "" : query.signature();
+    }
+
+    /**
+     * v3.1.20：首屏（TMDB 第 1 页）严格门槛下服务端无结果时，降一档到 emergency 门槛重查一次。
+     * 仅在未降级且 fallback 门槛确实更低时返回 true；降级后 {@link #activeQuery} 生效并沿用至后续页。
+     */
+    public boolean relaxVoteCount() {
+        if (relaxed || activeQuery == null) return false;
+        int fallback = activeQuery.fallbackVoteCountGte;
+        if (fallback <= 0 || fallback >= activeQuery.voteCountGte) return false;
+        activeQuery = activeQuery.withVoteCountGte(fallback);
+        relaxed = true;
+        return true;
     }
 
     public boolean canFetchMore() {
