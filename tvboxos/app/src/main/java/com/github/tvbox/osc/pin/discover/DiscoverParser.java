@@ -1,0 +1,160 @@
+package com.github.tvbox.osc.pin.discover;
+
+import com.github.tvbox.osc.pin.local.FilterMaps;
+import com.github.tvbox.osc.pin.search.TmdbSearchParser;
+import com.github.tvbox.osc.pin.search.TmdbVideoItem;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * TMDB discover JSON → {@link TmdbVideoItem} + 客户端谓词（评分桶 / 「国外」过滤 / 去重）。
+ */
+public final class DiscoverParser {
+
+    private static final Set<String> CN_COUNTRIES;
+    /** FilterMaps.COUNTRY_CODES 中前 31 个已知国家（不含「其它」），用于「其它」地区客户端判定。 */
+    private static final Set<String> KNOWN_COUNTRIES;
+
+    static {
+        Set<String> cn = new HashSet<>();
+        cn.add("CN");
+        cn.add("HK");
+        cn.add("TW");
+        CN_COUNTRIES = Collections.unmodifiableSet(cn);
+
+        Set<String> known = new HashSet<>();
+        for (String code : FilterMaps.COUNTRY_CODES) {
+            if (code == null || code.isEmpty() || "OTHER".equals(code)) continue;
+            known.add(code);
+        }
+        KNOWN_COUNTRIES = Collections.unmodifiableSet(known);
+    }
+
+    private DiscoverParser() {
+    }
+
+    /** 单页解析结果（候选条目 + 服务端 total_pages，仅作 500 页上限保护）。 */
+    public static final class Page {
+        public final List<TmdbVideoItem> items = new ArrayList<>();
+        public int totalPages;
+    }
+
+    /**
+     * 解析 discover results：复用 {@link TmdbSearchParser#parseVideo} 口径；
+     * 去重（mediaType + tmdbId）与评分桶谓词在此先执行，origin_country 未知的条目在
+     * {@link com.github.tvbox.osc.pin.tmdb.TmdbClient#originCountry} 补取后再由 {@link #accept} 判定。
+     */
+    public static Page parse(JSONObject json, DiscoverQuery query, Set<String> seenIds) {
+        Page page = new Page();
+        if (json == null || query == null) return page;
+        page.totalPages = json.optInt("total_pages", 0);
+        JSONArray results = json.optJSONArray("results");
+        if (results == null) return page;
+        String mediaType = query.movie ? "movie" : "tv";
+        for (int i = 0; i < results.length(); i++) {
+            JSONObject o = results.optJSONObject(i);
+            if (o == null) continue;
+            TmdbVideoItem v = TmdbSearchParser.parseVideo(o, mediaType);
+            if (v == null) continue;
+            v.genreIds = parseGenreIds(o.optJSONArray("genre_ids"));
+            if (!query.movie) {
+                v.originCountry = parseOriginCountry(o.optJSONArray("origin_country"));
+            }
+            String key = keyOf(v);
+            if (seenIds.contains(key)) continue;
+            if (!accept(v, query)) continue;
+            seenIds.add(key);
+            page.items.add(v);
+        }
+        return page;
+    }
+
+    /**
+     * 客户端谓词（详情补取 origin_country 后调用）：评分桶左闭右开 + 综艺归属/剔除 +
+     * 「国外」剔除 CN/HK/TW +「其它」剔除 31 国白名单。
+     * <p>「别漏掉」：genre_ids / origin_country 为空或详情请求失败时保守保留。</p>
+     */
+    public static boolean accept(TmdbVideoItem item, DiscoverQuery query) {
+        if (item == null || item.tmdbId <= 0 || query == null) return false;
+        if (!matchScore(item.voteAvg, query.scoreBuckets)) return false;
+        if (query.varietyChannel && !isVarietyGenre(item.genreIds)) return false;
+        if (query.excludeVariety && hasVarietyGenre(item.genreIds)) return false;
+        if (query.excludeCn && containsCn(item.originCountry)) return false;
+        if (query.onlyOtherCountry && containsKnownCountry(item.originCountry)) return false;
+        return true;
+    }
+
+    /** 评分桶：6~7 / 7~8 / 8~9 / [9,10.1)，左闭右开。scoreBuckets=0 表示不限。 */
+    public static boolean matchScore(double voteAvg, int scoreBuckets) {
+        if (scoreBuckets == 0) return true;
+        if (voteAvg < 6d) return false;
+        int bucket = (int) Math.floor(voteAvg);
+        if (bucket > 3) bucket = 3;
+        return (scoreBuckets & (1 << bucket)) != 0;
+    }
+
+    public static String keyOf(TmdbVideoItem item) {
+        return item.mediaType + ":" + item.tmdbId;
+    }
+
+    /** 综艺频道归属校验；genre_ids 缺失时保守保留（别漏掉）。 */
+    private static boolean isVarietyGenre(List<Integer> ids) {
+        return ids == null || ids.isEmpty() || hasVarietyGenre(ids);
+    }
+
+    /** 电视剧频道兜底剔除：仅明确命中 10764/10767/10763 才剔除，缺失时保留。 */
+    private static boolean hasVarietyGenre(List<Integer> ids) {
+        if (ids == null) return false;
+        for (Integer id : ids) {
+            if (id != null && (id == 10764 || id == 10767 || id == 10763)) return true;
+        }
+        return false;
+    }
+
+    public static List<Integer> parseGenreIds(JSONArray arr) {
+        List<Integer> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            int id = arr.optInt(i, 0);
+            if (id > 0 && !out.contains(id)) out.add(id);
+        }
+        return out;
+    }
+
+    public static boolean containsCn(List<String> codes) {
+        return containsAny(codes, CN_COUNTRIES);
+    }
+
+    /** 「其它」地区：origin_country 任一为 31 个已知国家则拒绝，空/未知则保留。 */
+    public static boolean containsKnownCountry(List<String> codes) {
+        return containsAny(codes, KNOWN_COUNTRIES);
+    }
+
+    private static boolean containsAny(List<String> codes, Set<String> set) {
+        if (codes == null || codes.isEmpty()) return false;
+        for (String c : codes) {
+            if (c != null && set.contains(c.trim().toUpperCase(Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    public static List<String> parseOriginCountry(JSONArray arr) {
+        List<String> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            String code = arr.optString(i, "");
+            if (code == null) continue;
+            String upper = code.trim().toUpperCase(Locale.ROOT);
+            if (!upper.isEmpty() && !out.contains(upper)) out.add(upper);
+        }
+        return out;
+    }
+}

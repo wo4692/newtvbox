@@ -145,7 +145,8 @@ public final class TmdbSearchParser {
         return item;
     }
 
-    private static TmdbVideoItem parseVideo(JSONObject o, String mediaType) {
+    /** 解析单条 movie/tv 结果（discover 与 search 共用同一口径）。 */
+    public static TmdbVideoItem parseVideo(JSONObject o, String mediaType) {
         long id = o.optLong("id", 0L);
         if (id <= 0) return null;
         boolean tv = "tv".equals(mediaType);
@@ -155,7 +156,8 @@ public final class TmdbSearchParser {
         v.title = PinText.jsonStr(o, tv ? "name" : "title");
         v.originalTitle = PinText.jsonStr(o, tv ? "original_name" : "original_title");
         if (v.title.isEmpty()) v.title = v.originalTitle;
-        if (v.title.isEmpty()) return null;
+        // M5：双空标题不得丢片，id>0 即保留，兜底用 TMDB id 占位
+        if (v.title.isEmpty()) v.title = String.valueOf(id);
         v.posterPath = PinText.jsonStr(o, "poster_path");
         v.year = parseYear(PinText.jsonStr(o, tv ? "first_air_date" : "release_date"));
         v.overview = PinText.jsonStr(o, "overview");

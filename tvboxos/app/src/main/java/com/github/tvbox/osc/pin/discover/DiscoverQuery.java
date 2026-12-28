@@ -1,0 +1,236 @@
+package com.github.tvbox.osc.pin.discover;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * TMDB discover 不可变查询描述（由 {@link DiscoverFilterBuilder} 从筛选面板状态产出）。
+ *
+ * <p>所有维度按 TMDB 官方 discover 口径编码：
+ * <ul>
+ *   <li>题材多选 AND → {@code with_genres=18,9648}</li>
+ *   <li>国家单选 / 华语 / 欧美 → {@code with_origin_country=US} 或 {@code CN|HK|TW} / 19 国 {@code |}</li>
+ *   <li>「国外」→ 不传负向国家参数（实测被 TMDB 忽略），改由客户端逐条查 origin_country 剔除 CN/HK/TW</li>
+ *   <li>「其它」→ 不传 with_origin_country，客户端按 31 国白名单剔除已知国家</li>
+ *   <li>电视剧频道剔除综艺 → {@code without_genres=10764|10767|10763}（OR NOT）+ 客户端兜底</li>
+ *   <li>年代 → 电影 {@code primary_release_date.gte/lte}、剧集 {@code first_air_date.gte/lte}</li>
+ *   <li>评分多桶 → 单桶/多桶外框均用小数上界（6~6.999 / 7~7.999 / 8~8.999 / 9 以上仅 gte=9）+ 客户端桶谓词</li>
+ * </ul>
+ * {@link #signature()} 用于判定筛选条件变更并重建分页游标。
+ */
+public final class DiscoverQuery {
+
+    public static final String PATH_MOVIE = "/discover/movie";
+    public static final String PATH_TV = "/discover/tv";
+
+    /** true = 电影（/discover/movie），false = 剧集（/discover/tv）。 */
+    public final boolean movie;
+    public final String path;
+    public final String sortBy;
+    /** TMDB with_genres，逗号分隔（AND 交集）。 */
+    public final String withGenres;
+    /** TMDB without_genres（TV 频道剔除综艺，竖线 OR NOT）。 */
+    public final String withoutGenres;
+    /** TMDB with_origin_country，竖线分隔（OR 并集）。 */
+    public final String withOriginCountry;
+    public final String dateGte;
+    public final String dateLte;
+    public final String voteGte;
+    public final String voteLte;
+    /** 「国外」：客户端过滤 CN/HK/TW。 */
+    public final boolean excludeCn;
+    /** 综艺频道且另有题材多选：服务端走题材 AND，客户端校验综艺 genre 归属。 */
+    public final boolean varietyChannel;
+    /** 电视剧频道：客户端兜底剔除含 10764/10767/10763 的综艺条目。 */
+    public final boolean excludeVariety;
+    /** 「其它」地区：客户端按 31 国白名单排除已知国家。 */
+    public final boolean onlyOtherCountry;
+    /** 评分桶位图（bit0 6~7 / bit1 7~8 / bit2 8~9 / bit3 9+）。 */
+    public final int scoreBuckets;
+    /** 选项无法识别 → 返回空页，不查网络、不回退本地库。 */
+    public final boolean impossible;
+    private final String signature;
+
+    private DiscoverQuery(Builder b) {
+        this.movie = b.movie;
+        this.path = b.movie ? PATH_MOVIE : PATH_TV;
+        this.sortBy = b.sortBy;
+        this.withGenres = b.withGenres;
+        this.withoutGenres = b.withoutGenres;
+        this.withOriginCountry = b.withOriginCountry;
+        this.dateGte = b.dateGte;
+        this.dateLte = b.dateLte;
+        this.voteGte = b.voteGte;
+        this.voteLte = b.voteLte;
+        this.excludeCn = b.excludeCn;
+        this.varietyChannel = b.varietyChannel;
+        this.excludeVariety = b.excludeVariety;
+        this.onlyOtherCountry = b.onlyOtherCountry;
+        this.scoreBuckets = b.scoreBuckets;
+        this.impossible = b.impossible;
+        this.signature = buildSignature(this);
+    }
+
+    public String signature() {
+        return signature;
+    }
+
+    /** 组装 TMDB discover 请求参数（不含 language/include_adult，由 TmdbClient.discover 统一追加）。 */
+    public Map<String, String> params(int tmdbPage) {
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("page", String.valueOf(tmdbPage < 1 ? 1 : tmdbPage));
+        p.put("sort_by", sortBy);
+        putIf(p, "with_genres", withGenres);
+        putIf(p, "without_genres", withoutGenres);
+        putIf(p, "with_origin_country", withOriginCountry);
+        putIf(p, movie ? "primary_release_date.gte" : "first_air_date.gte", dateGte);
+        putIf(p, movie ? "primary_release_date.lte" : "first_air_date.lte", dateLte);
+        putIf(p, "vote_average.gte", voteGte);
+        putIf(p, "vote_average.lte", voteLte);
+        return p;
+    }
+
+    private static void putIf(Map<String, String> p, String key, String val) {
+        if (val != null && !val.isEmpty()) p.put(key, val);
+    }
+
+    private static String buildSignature(DiscoverQuery q) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(q.movie ? "M" : "T").append('|')
+                .append(q.sortBy).append('|')
+                .append(q.withGenres).append('|')
+                .append(q.withoutGenres).append('|')
+                .append(q.withOriginCountry).append('|')
+                .append(q.dateGte).append('|')
+                .append(q.dateLte).append('|')
+                .append(q.voteGte).append('|')
+                .append(q.voteLte).append('|')
+                .append(q.excludeCn ? "1" : "0").append('|')
+                .append(q.varietyChannel ? "1" : "0").append('|')
+                .append(q.excludeVariety ? "1" : "0").append('|')
+                .append(q.onlyOtherCountry ? "1" : "0").append('|')
+                .append(q.scoreBuckets).append('|')
+                .append(q.impossible ? "1" : "0");
+        return sb.toString();
+    }
+
+    /** 组装器（只在 Builder 构建期可变，产出后 DiscoverQuery 全程只读）。 */
+    public static final class Builder {
+        boolean movie = true;
+        String sortBy = "popularity.desc";
+        String withGenres = "";
+        String withoutGenres = "";
+        String withOriginCountry = "";
+        String dateGte = "";
+        String dateLte = "";
+        String voteGte = "";
+        String voteLte = "";
+        boolean excludeCn;
+        boolean varietyChannel;
+        boolean excludeVariety;
+        boolean onlyOtherCountry;
+        int scoreBuckets;
+        boolean impossible;
+
+        public Builder movie(boolean movie) {
+            this.movie = movie;
+            return this;
+        }
+
+        public Builder sortBy(String sortBy) {
+            this.sortBy = sortBy == null ? "popularity.desc" : sortBy;
+            return this;
+        }
+
+        /** 题材多选 AND（逗号分隔）。 */
+        public Builder withGenres(List<Integer> ids) {
+            this.withGenres = joinIds(ids, ',');
+            return this;
+        }
+
+        /** 题材任一命中 OR（竖线分隔，如综艺频道 10764|10767|10763）。 */
+        public Builder withGenresOr(List<Integer> ids) {
+            this.withGenres = joinIds(ids, '|');
+            return this;
+        }
+
+        /** 排除任一命中（竖线 OR NOT，如 10764|10767|10763）；逗号是 AND NOT 会漏剔。 */
+        public Builder withoutGenres(List<Integer> ids) {
+            this.withoutGenres = joinIds(ids, '|');
+            return this;
+        }
+
+        public Builder withOriginCountry(List<String> codes) {
+            this.withOriginCountry = join(codes, '|');
+            return this;
+        }
+
+        public Builder date(String gte, String lte) {
+            this.dateGte = gte == null ? "" : gte;
+            this.dateLte = lte == null ? "" : lte;
+            return this;
+        }
+
+        public Builder vote(String gte, String lte) {
+            this.voteGte = gte == null ? "" : gte;
+            this.voteLte = lte == null ? "" : lte;
+            return this;
+        }
+
+        public Builder excludeCn(boolean excludeCn) {
+            this.excludeCn = excludeCn;
+            return this;
+        }
+
+        public Builder varietyChannel(boolean varietyChannel) {
+            this.varietyChannel = varietyChannel;
+            return this;
+        }
+
+        public Builder excludeVariety(boolean excludeVariety) {
+            this.excludeVariety = excludeVariety;
+            return this;
+        }
+
+        public Builder onlyOtherCountry(boolean onlyOtherCountry) {
+            this.onlyOtherCountry = onlyOtherCountry;
+            return this;
+        }
+
+        public Builder scoreBuckets(int scoreBuckets) {
+            this.scoreBuckets = scoreBuckets;
+            return this;
+        }
+
+        public Builder impossible(boolean impossible) {
+            this.impossible = impossible;
+            return this;
+        }
+
+        public DiscoverQuery build() {
+            return new DiscoverQuery(this);
+        }
+
+        private static String joinIds(List<Integer> ids, char sep) {
+            if (ids == null || ids.isEmpty()) return "";
+            List<String> s = new ArrayList<>();
+            for (Integer id : ids) {
+                if (id != null && id > 0) s.add(String.valueOf(id));
+            }
+            return join(s, sep);
+        }
+
+        private static String join(List<String> items, char sep) {
+            if (items == null || items.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (String item : items) {
+                if (item == null || item.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(sep);
+                sb.append(item);
+            }
+            return sb.toString();
+        }
+    }
+}

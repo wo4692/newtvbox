@@ -85,7 +85,7 @@ public final class LocalFilterBuilder {
     // ---------------- 类型行 ----------------
 
     /** 电视「类型」行 → channelMask：文案优先，value 兜底；都识别不了/不限 → 三频道。 */
-    private static int channelOfTypeRow(MovieSort.SortData s) {
+    public static int channelOfTypeRow(MovieSort.SortData s) {
         MovieSort.SortFilter row = LocalCategory.findType(s);
         if (row == null) return LocalFilterQuery.CH_TV_ALL;
         String value = valueOf(s, row);
@@ -116,7 +116,7 @@ public final class LocalFilterBuilder {
     // ---------------- 地区 / 年代 ----------------
 
     /** 地区行 → CountrySel：文案优先，文案解析不了（或识别不出）再用 value 兜底。 */
-    private static FilterMaps.CountrySel countryOfRow(MovieSort.SortData s, MovieSort.SortFilter row) {
+    public static FilterMaps.CountrySel countryOfRow(MovieSort.SortData s, MovieSort.SortFilter row) {
         String value = valueOf(s, row);
         String label = labelOf(row, value);
         FilterMaps.CountrySel sel = null;
@@ -134,7 +134,7 @@ public final class LocalFilterBuilder {
     }
 
     /** 年代行 → YearSel：文案优先，文案解析不了（或识别不出）再用 value 兜底。 */
-    private static FilterMaps.YearSel yearOfRow(MovieSort.SortData s, MovieSort.SortFilter row) {
+    public static FilterMaps.YearSel yearOfRow(MovieSort.SortData s, MovieSort.SortFilter row) {
         String value = valueOf(s, row);
         String label = labelOf(row, value);
         FilterMaps.YearSel sel = null;
@@ -154,14 +154,14 @@ public final class LocalFilterBuilder {
     // ---------------- 工具 ----------------
 
     /** filterSelect 中该行选中的原始值。 */
-    private static String valueOf(MovieSort.SortData s, MovieSort.SortFilter row) {
+    public static String valueOf(MovieSort.SortData s, MovieSort.SortFilter row) {
         if (s == null || s.filterSelect == null || row == null || row.key == null) return "";
         String v = s.filterSelect.get(row.key);
         return v == null ? "" : v;
     }
 
     /** 选中值对应的显示文案（找不到返回空串）。filter.values 是「文案 → 取值」。 */
-    private static String labelOf(MovieSort.SortFilter row, String value) {
+    public static String labelOf(MovieSort.SortFilter row, String value) {
         if (row == null || row.values == null || value == null) return "";
         for (Map.Entry<String, String> e : row.values.entrySet()) {
             String v = e.getValue() == null ? "" : e.getValue();

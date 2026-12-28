@@ -13,6 +13,8 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.HttpUrl;
@@ -88,6 +90,62 @@ public final class TmdbClient {
         url.addQueryParameter("include_adult", "false");
         url.addQueryParameter("page", String.valueOf(p));
         return getJson(url.build().toString(), "multi:" + p + ":" + PinText.norm(q));
+    }
+
+    /**
+     * TMDB 官方 discover 查询（{@code /3/discover/movie} 或 {@code /3/discover/tv}）。
+     * <p>统一带 {@code language=zh-CN}、{@code include_adult=false}；
+     * {@code popularity.desc} 排序跳过 30 天磁盘缓存，避免热度榜单长期不更新；失败不缓存。</p>
+     */
+    public static JSONObject discover(String path, Map<String, String> params) throws PinException {
+        if (!available()) throw new PinException("TMDB 未启用", false, 0);
+        HttpUrl.Builder url = base(path);
+        StringBuilder rawKey = new StringBuilder("discover:").append(path);
+        boolean skipDisk = false;
+        if (params != null) {
+            for (Map.Entry<String, String> e : params.entrySet()) {
+                String k = e.getKey();
+                String v = e.getValue();
+                if (TextUtils.isEmpty(k) || TextUtils.isEmpty(v)) continue;
+                url.addQueryParameter(k, v);
+                rawKey.append('|').append(k).append('=').append(v);
+                if ("sort_by".equals(k) && "popularity.desc".equals(v)) skipDisk = true;
+            }
+        }
+        url.addQueryParameter("language", "zh-CN");
+        url.addQueryParameter("include_adult", "false");
+        rawKey.append("|language=zh-CN|include_adult=false");
+        return getJson(url.build().toString(), skipDisk ? null : rawKey.toString());
+    }
+
+    /**
+     * 仅取详情中的 {@code origin_country}（轻量请求，只带 {@code language=en-US}、不带 append_to_response）。
+     * <p>/discover/movie 的 results 不含 origin_country，电影「国外」筛选需逐条补取；
+     * 缓存键 {@code origin-country:<movie|tv>:<id>}，失败不缓存。</p>
+     *
+     * @return 国家代码列表；解析失败返回空列表（调用方保守保留）
+     */
+    public static List<String> originCountry(long id, boolean movie) throws PinException {
+        if (!available()) throw new PinException("TMDB 未启用", false, 0);
+        if (id <= 0) throw new PinException("TMDB id 非法", false, 0);
+        String path = (movie ? "/movie/" : "/tv/") + id;
+        HttpUrl.Builder url = base(path);
+        url.addQueryParameter("language", "en-US");
+        JSONObject detail = getJson(url.build().toString(),
+                "origin-country:" + (movie ? "movie" : "tv") + ":" + id);
+        return parseOriginCountry(detail == null ? null : detail.optJSONArray("origin_country"));
+    }
+
+    private static List<String> parseOriginCountry(JSONArray arr) {
+        List<String> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            String code = arr.optString(i, "");
+            if (TextUtils.isEmpty(code)) continue;
+            String upper = code.trim().toUpperCase(Locale.ROOT);
+            if (!upper.isEmpty() && !out.contains(upper)) out.add(upper);
+        }
+        return out;
     }
 
     /**
@@ -354,8 +412,9 @@ public final class TmdbClient {
 
     /** 供 {@code pin.person} 等 TMDB 子客户端复用（Bearer + UA + cacheScope + 30 天缓存）。 */
     public static JSONObject getJson(String url, String rawCacheKey) throws PinException {
-        String cacheKey = cacheScope() + ":" + rawCacheKey;
-        String cached = TmdbCache.get(cacheKey);
+        // rawCacheKey 为 null 表示跳过磁盘缓存（如 popularity.desc 热度排序）
+        String cacheKey = rawCacheKey == null ? null : cacheScope() + ":" + rawCacheKey;
+        String cached = cacheKey == null ? null : TmdbCache.get(cacheKey);
         if (!TextUtils.isEmpty(cached)) {
             try {
                 return new JSONObject(cached);
@@ -402,7 +461,7 @@ public final class TmdbClient {
                 // 仅内存短 TTL(30s) 兜底；非空结果与不含 results 的详情接口（person:detail/fetchById）照常缓存。
                 JSONArray results = json.has("results") ? json.optJSONArray("results") : null;
                 boolean emptyResults = json.has("results") && results != null && results.length() == 0;
-                if (!emptyResults) {
+                if (!emptyResults && cacheKey != null) {
                     TmdbCache.put(cacheKey, json.toString());
                 }
                 return json;

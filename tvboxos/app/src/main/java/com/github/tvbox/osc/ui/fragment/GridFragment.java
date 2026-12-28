@@ -22,15 +22,15 @@ import com.github.tvbox.osc.bean.AbsXml;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.MovieSort;
 import com.github.tvbox.osc.event.RefreshEvent;
-import com.github.tvbox.osc.pin.PinConfig;
-import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.api.PinException;
+import com.github.tvbox.osc.pin.discover.DiscoverFilterBuilder;
+import com.github.tvbox.osc.pin.discover.DiscoverQuery;
+import com.github.tvbox.osc.pin.discover.DiscoverVideoMapper;
+import com.github.tvbox.osc.pin.discover.TmdbDiscoverRepository;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
 import com.github.tvbox.osc.pin.local.LocalCategory;
-import com.github.tvbox.osc.pin.local.LocalFilterBuilder;
 import com.github.tvbox.osc.pin.local.LocalFilterPanel;
-import com.github.tvbox.osc.pin.local.LocalFilterQuery;
-import com.github.tvbox.osc.pin.local.LocalLibrary;
-import com.github.tvbox.osc.pin.local.LocalWork;
+import com.github.tvbox.osc.pin.search.TmdbVideoItem;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.ui.activity.SearchActivity;
@@ -69,15 +69,17 @@ public class GridFragment extends BaseLazyFragment {
     private int maxPage = 1;
     private boolean isLoad = false;
     private boolean isRequesting = false;
-    /** v3.1.1：当前分类是否由本地库接管（NONE / MOVIE / TV）。 */
+    /** 当前分类是否由 TMDB discover 筛选接管（NONE / MOVIE / TV）。 */
     private int pinCat = LocalCategory.NONE;
-    /** 本地库请求代际号：丢弃过期回调。 */
-    private int localSeq = 0;
-    private boolean localLoading = false;
-    /** v3.1.2：记录当前 LoadSir 是否为成功态，即时筛选避免重复 showSuccess 造成闪动。 */
-    private boolean localSuccessShown = false;
-    /** 本地库结果行缓存（卡片点击用 id 查回 tmdbId/titleOrig 等字段）。 */
-    private final HashMap<String, LocalWork> localWorks = new HashMap<>();
+    /** discover 请求代际号：丢弃过期回调。 */
+    private int discoverSeq = 0;
+    private boolean discoverLoading = false;
+    /** 记录当前 LoadSir 是否为成功态，即时筛选避免重复 showSuccess 造成闪动。 */
+    private boolean discoverSuccessShown = false;
+    /** 首屏空结果但游标可续拉时，后续续拉仍按首屏口径渲染（showSuccess/setNewData）。 */
+    private boolean discoverFirstPagePending = false;
+    /** discover 结果条目缓存（卡片点击用 id 查回 TmdbVideoItem 进详情）。 */
+    private final HashMap<String, TmdbVideoItem> discoverItems = new HashMap<>();
     private boolean hasActionItems = false;
     private boolean isTop = true;
     private View focusedView = null;
@@ -229,9 +231,9 @@ public class GridFragment extends BaseLazyFragment {
             public void onLoadMoreRequested() {
                 gridAdapter.setEnableLoadMore(true);
                 if (pinCat != LocalCategory.NONE) {
-                    // v3.1.1 审查 I2：本地查询很快，触底连按时同一页可能被重复请求 → 加载中忽略
-                    if (localLoading) return;
-                    loadLocalPage(page);
+                    // 触底连按时同一页可能被重复请求 → 加载中忽略
+                    if (discoverLoading) return;
+                    loadDiscoverPage(page);
                 } else {
                     sourceViewModel.getList(sortData, page);
                 }
@@ -271,9 +273,9 @@ public class GridFragment extends BaseLazyFragment {
                         sourceViewModel.action(video.sourceKey, video.action);
                         return;
                     }
-                    // v3.1.1：本地库结果 → 统一详情入口（带 pinId/tmdbId/title/titleOrig/year/poster/workType）
-                    if (LocalLibrary.SOURCE_KEY.equals(video.sourceKey)) {
-                        openLocalVideo(video);
+                    // TMDB discover 结果 → 走 TMDB 结果详情入口
+                    if (DiscoverVideoMapper.SOURCE_KEY.equals(video.sourceKey)) {
+                        openDiscoverVideo(video);
                         return;
                     }
                     Bundle bundle = new Bundle();
@@ -312,9 +314,9 @@ public class GridFragment extends BaseLazyFragment {
                 FastClickCheckUtil.check(view);
                 Movie.Video video = gridAdapter.getData().get(position);
                 if (video != null) {
-                    if (LocalLibrary.SOURCE_KEY.equals(video.sourceKey)) {
-                        // 审查 I5：缓存未命中也要走本地详情入口，不能落到 openFromVideo 写成坏 seed
-                        openLocalVideo(video);
+                    if (DiscoverVideoMapper.SOURCE_KEY.equals(video.sourceKey)) {
+                        // 缓存未命中也要走 TMDB 详情入口，不能落到 openFromVideo 写成坏 seed
+                        openDiscoverVideo(video);
                         return true;
                     }
                     Bundle bundle = new Bundle();
@@ -473,138 +475,139 @@ public class GridFragment extends BaseLazyFragment {
     }
 
     private void initData() {
-        localSuccessShown = false;
+        discoverSuccessShown = false;
+        discoverFirstPagePending = false;
         showLoading();
         isLoad = false;
         hasActionItems = false;
         scrollTop();
         toggleFilterColor();
-        // v3.1.1：只有「电影筛选 / 电视筛选」两个分类由本地库接管，其余分类走原站点路径
-        // 审查 M3：回滚开关（PinConfig.localLibraryEnabled()）必须对列表生效，false 时走原站点路径
-        pinCat = PinConfig.localLibraryEnabled() ? LocalCategory.detect(sortData) : LocalCategory.NONE;
+        // 「电影筛选 / 电视筛选」两个分类由 TMDB discover 官方口径接管，其余分类走原站点路径
+        pinCat = LocalCategory.detect(sortData);
         if (pinCat != LocalCategory.NONE) {
             isRequesting = false;
-            localWorks.clear();
-            loadLocalPage(1);
+            discoverItems.clear();
+            loadDiscoverPage(1);
             return;
         }
         isRequesting = true;
         sourceViewModel.getList(sortData, page);
     }
 
-    // ---------------- v3.1.1 本地库分页 ----------------
+    // ---------------- TMDB discover 分页 ----------------
 
-    private void loadLocalPage(int requestPage) {
-        loadLocalPage(requestPage, false);
+    private void loadDiscoverPage(int requestPage) {
+        loadDiscoverPage(requestPage, false);
     }
 
-    /**
-     * v3.1.2：确认键即时筛选入口——不走 initData（避免 showLoading/scrollTop/抢焦点），
-     * 用 localSeq 丢弃过期回调，仅更新 gridAdapter 数据。
-     */
-    private void applyLocalFilterImmediately() {
+    /** 确认键即时筛选入口——不走 initData（避免 showLoading/scrollTop/抢焦点），仅更新网格数据。 */
+    private void applyDiscoverFilterImmediately() {
         if (pinCat == LocalCategory.NONE || sortData == null || mContext == null) return;
-        loadLocalPage(1, true);
+        loadDiscoverPage(1, true);
     }
 
-    private void loadLocalPage(final int requestPage, final boolean skipLoadSir) {
+    private void loadDiscoverPage(final int requestPage, final boolean skipLoadSir) {
         if (sortData == null || mContext == null) return;
         final int pageNo = requestPage < 1 ? 1 : requestPage;
-        // 审查 I2：翻页请求加载中直接忽略（page==1 的强制刷新/换筛选条件不受限）
-        if (pageNo != 1 && localLoading) return;
-        // 审查 M3：失败态在下次查询/重进分类时自动重试一次（幂等，非 IO）
-        LocalLibrary.retryIfFailed();
-        final int seq = ++localSeq;
-        localLoading = true;
-        if (pageNo == 1) localWorks.clear();
-        LocalFilterQuery q = LocalFilterBuilder.build(sortData, pinCat, pageNo);
-        LocalLibrary.queryAsync(q, new LocalLibrary.Callback() {
+        if (pageNo != 1 && discoverLoading) return;
+        final int seq = ++discoverSeq;
+        // M1：仅新筛选/刷新（pageNo==1）取消旧游标；翻页必须复用游标续拉
+        // M8：刷新/筛选变更清内存缓存，避免热度排序刷新仍见旧页
+        if (pageNo == 1) {
+            TmdbDiscoverRepository.cancel();
+            TmdbDiscoverRepository.invalidate();
+        }
+        discoverLoading = true;
+        if (pageNo == 1) discoverItems.clear();
+        DiscoverQuery q = DiscoverFilterBuilder.build(sortData, pinCat);
+        TmdbDiscoverRepository.nextPage(q, pageNo, new TmdbDiscoverRepository.Callback() {
             @Override
-            public void onPage(LocalLibrary.LocalPage lp, Throwable err) {
-                if (seq != localSeq) return;
-                localLoading = false;
+            public void onPage(TmdbDiscoverRepository.PageResult result, PinException err) {
+                if (seq != discoverSeq) return;
+                discoverLoading = false;
                 if (!isAdded()) return;
-                // 审查 M3：查询失败不能伪装成「暂无数据」
+                // 断网 / TMDB 失败：提示重试，绝不回退本地库口径
                 if (err != null) {
-                    onLocalError(pageNo, err);
+                    onDiscoverError(pageNo, err);
                     return;
                 }
-                onLocalPage(pageNo, lp, skipLoadSir);
+                onDiscoverPage(pageNo, result, skipLoadSir);
             }
         });
     }
 
-    /** 本地库查询失败：Toast 友好提示、保留旧列表、可再次触发重试（下拉刷新 / 重进分类 / 再触底）。 */
-    private void onLocalError(int pageNo, Throwable err) {
+    /** discover 失败：Toast 友好提示、保留旧列表、可下拉 / 触底重试。 */
+    private void onDiscoverError(int pageNo, PinException err) {
         if (gridAdapter == null) return;
+        discoverFirstPagePending = false;
         isRequesting = false;
-        String raw = err == null || err.getMessage() == null ? "" : err.getMessage();
-        String msg = PinText.friendlyError(raw, "请稍后重试");
+        String msg = TmdbDiscoverRepository.friendlyMessage(err);
         if (pageNo == 1) {
-            // 不覆盖已有列表（若之前成功过，保留旧结果）；无旧数据时走空态（空态已绑定下拉刷新）
             if (gridAdapter.getData() == null || gridAdapter.getData().isEmpty()) {
                 hasActionItems = false;
                 isLoad = false;
-                localSuccessShown = false;
+                discoverSuccessShown = false;
                 showEmpty();
             }
             gridAdapter.setEnableLoadMore(false);
-            Toast.makeText(getContext(), "片库数据暂不可用（" + msg + "），下拉可重试", Toast.LENGTH_LONG).show();
+            Toast.makeText(getContext(), "筛选加载失败（" + msg + "），下拉可重试",
+                    Toast.LENGTH_LONG).show();
         } else {
-            // 触底翻页失败：标记失败，用户再次触底会重试（loadMoreFail 允许重新触发）
             gridAdapter.loadMoreFail();
-            Toast.makeText(getContext(), "片库数据暂不可用（" + msg + "）", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), "筛选加载失败（" + msg + "）",
+                    Toast.LENGTH_SHORT).show();
         }
     }
 
-    /** 本地库卡片点击/长按：优先用缓存行（含 tmdbId/titleOrig 等）；缓存未命中时用最小字段兜底打开。 */
-    private void openLocalVideo(Movie.Video video) {
+    /** discover 卡片点击/长按：从缓存还原 TmdbVideoItem 进统一 TMDB 详情入口。 */
+    private void openDiscoverVideo(Movie.Video video) {
         if (video == null) return;
-        LocalWork lw = localWorks.get(video.id);
-        if (lw == null) {
-            lw = new LocalWork();
-            try {
-                lw.id = Long.parseLong(video.id);
-            } catch (Throwable ignored) {
-                lw.id = 0;
-            }
-            lw.title = video.name == null ? "" : video.name;
-            lw.poster = video.pic == null ? "" : video.pic;
-            lw.year = video.year;
-            lw.channel = LocalWork.channelOfLiteral(video.tag);
-        }
-        WorkEntry.openFromPin(mContext, lw.toPinWork(), WorkEntry.FROM_HOME_LIST);
+        TmdbVideoItem item = discoverItems.get(video.id);
+        if (item == null) item = DiscoverVideoMapper.fromVideo(video);
+        WorkEntry.openFromTmdbResult(mContext, item, WorkEntry.FROM_FILTER);
     }
 
-    private void onLocalPage(int pageNo, LocalLibrary.LocalPage lp) {
-        onLocalPage(pageNo, lp, false);
-    }
-
-    private void onLocalPage(int pageNo, LocalLibrary.LocalPage lp, boolean skipLoadSir) {
+    private void onDiscoverPage(int pageNo, TmdbDiscoverRepository.PageResult pr, boolean skipLoadSir) {
         if (gridAdapter == null) return;
-        if (lp == null || lp.items == null || lp.items.isEmpty()) {
-            if (pageNo == 1) {
-                hasActionItems = false;
-                localSuccessShown = false;
-                gridAdapter.setNewData(new ArrayList<Movie.Video>());
-                showEmpty();
-            } else if (pageNo > 2) {
+        List<TmdbVideoItem> items = pr == null ? null : pr.items;
+        if (items == null || items.isEmpty()) {
+            // M9：单次 runPage 受 20 网络页 / 60s 上限可能返回空 items，但游标仍可续拉；
+            // 不能误判终点、禁止触底加载，否则过滤掉整批时会漏片
+            if (pr != null && !pr.exhausted && !pr.hitPageCap) {
+                gridAdapter.loadMoreComplete();
+                gridAdapter.setEnableLoadMore(true);
+                if (discoverFirstPagePending || pageNo == 1) {
+                    // 首屏空白且游标可续：直接续拉，避免停在 Loading/空态且无法操作
+                    discoverFirstPagePending = true;
+                    Toast.makeText(getContext(), "正在加载更多，请稍候", Toast.LENGTH_SHORT).show();
+                    loadDiscoverPage(pageNo + 1);
+                }
+                return;
+            }
+            discoverFirstPagePending = false;
+            hasActionItems = false;
+            discoverSuccessShown = false;
+            if (pageNo == 1) gridAdapter.setNewData(new ArrayList<Movie.Video>());
+            if (pr != null && pr.hitPageCap) {
                 Toast.makeText(getContext(), "没有更多了", Toast.LENGTH_SHORT).show();
             }
             gridAdapter.loadMoreEnd();
             gridAdapter.setEnableLoadMore(false);
+            if (pageNo == 1) showEmpty();
             return;
         }
+        boolean asFirstPage = pageNo == 1 || discoverFirstPagePending;
+        discoverFirstPagePending = false;
         ArrayList<Movie.Video> videos = new ArrayList<>();
-        for (LocalWork w : lp.items) {
-            if (w == null) continue;
-            videos.add(w.toVideo());
-            localWorks.put(String.valueOf(w.id), w);
+        for (TmdbVideoItem item : items) {
+            if (item == null) continue;
+            videos.add(DiscoverVideoMapper.toVideo(item));
+            discoverItems.put(DiscoverVideoMapper.idOf(item), item);
         }
-        if (pageNo == 1) {
-            if (!skipLoadSir || !localSuccessShown) {
+        if (asFirstPage) {
+            if (!skipLoadSir || !discoverSuccessShown) {
                 showSuccess();
-                localSuccessShown = true;
+                discoverSuccessShown = true;
             }
             isLoad = true;
             hasActionItems = hasActionVideo(videos);
@@ -614,13 +617,11 @@ public class GridFragment extends BaseLazyFragment {
             gridAdapter.addData(videos);
         }
         page = pageNo + 1;
-        maxPage = (lp.total + LocalFilterQuery.PAGE_LIMIT - 1) / LocalFilterQuery.PAGE_LIMIT;
-        if (maxPage < 1) maxPage = 1;
-        boolean hasMore = pageNo * LocalFilterQuery.PAGE_LIMIT < lp.total;
-        if (!hasMore) {
+        // 终点只由「服务端耗尽且 buffer 空」或 500 页上限判定，不看 total_pages
+        if (pr != null && (pr.exhausted || pr.hitPageCap)) {
             gridAdapter.loadMoreEnd();
             gridAdapter.setEnableLoadMore(false);
-            if (pageNo > 1) Toast.makeText(getContext(), "没有更多了", Toast.LENGTH_SHORT).show();
+            if (pr.hitPageCap || pageNo > 1) Toast.makeText(getContext(), "没有更多了", Toast.LENGTH_SHORT).show();
         } else {
             gridAdapter.loadMoreComplete();
             gridAdapter.setEnableLoadMore(true);
@@ -669,10 +670,10 @@ public class GridFragment extends BaseLazyFragment {
     public void setFilterDialogData() {
         Context context = getContext();
         if (context == null || gridFilterDialog == null || sortData == null) return;
-        if (pinCat == LocalCategory.NONE && PinConfig.localLibraryEnabled()) {
+        if (pinCat == LocalCategory.NONE) {
             pinCat = LocalCategory.detect(sortData);
         }
-        // v3.1.2：两个接管分类确认键即时生效，关闭面板不再重复刷新；其它分类维持关闭面板才刷新
+        // 两个接管分类确认键即时生效，关闭面板不再重复刷新；其它分类维持关闭面板才刷新
         gridFilterDialog.setDismissRefreshEnabled(pinCat == LocalCategory.NONE);
         gridFilterDialog.setOnDismiss(new GridFilterDialog.Callback() {
             @Override
@@ -681,12 +682,12 @@ public class GridFragment extends BaseLazyFragment {
             }
         });
         if (pinCat != LocalCategory.NONE) {
-            // v3.1.1：两个接管分类使用本地库筛选条（TMDB 题材多选 AND / 评分多选并集）
+            // UI 零重写：复用 LocalFilterPanel，确认键直接驱动 TMDB discover
             LocalFilterPanel.populate(context, gridFilterDialog.filterRoot, sortData, pinCat, new Runnable() {
                 @Override
                 public void run() {
                     if (gridFilterDialog != null) gridFilterDialog.setChanged();
-                    applyLocalFilterImmediately();
+                    applyDiscoverFilterImmediately();
                 }
             });
             return;
@@ -700,9 +701,13 @@ public class GridFragment extends BaseLazyFragment {
     public void forceRefresh() {
         if (mGridView == null || gridAdapter == null || sourceViewModel == null) return;
         if (pinCat != LocalCategory.NONE) {
-            // 本地查询无网络成本，旧请求由 localSeq 代际号丢弃
+            // 旧请求由 discoverSeq 代际号 + 仓库代际取消丢弃
+            discoverSeq++;
+            TmdbDiscoverRepository.cancel();
+            TmdbDiscoverRepository.invalidate();
+            discoverLoading = false;
+            discoverFirstPagePending = false;
             page = 1;
-            LocalLibrary.retryIfFailed();
             initData();
             return;
         }
@@ -713,9 +718,12 @@ public class GridFragment extends BaseLazyFragment {
 
     @Override
     public void onDestroyView() {
-        // 审查 G7：页面销毁时释放本地行缓存，避免 Fragment 存活期间无界增长
-        localWorks.clear();
-        localLoading = false;
+        // 页面销毁时取消在途 discover 请求并释放条目缓存
+        discoverSeq++;
+        TmdbDiscoverRepository.cancel();
+        discoverItems.clear();
+        discoverLoading = false;
+        discoverFirstPagePending = false;
         super.onDestroyView();
     }
 }

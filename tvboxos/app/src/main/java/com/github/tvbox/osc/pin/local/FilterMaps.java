@@ -109,6 +109,8 @@ public final class FilterMaps {
         public int mask;
         /** 「国外」：country_mask & MASK_CNY == 0 且 country_mask != 0。 */
         public boolean excludeCn;
+        /** 「其它」：31 个已知国家之外，服务端不传 with_origin_country，改由客户端白名单判定。 */
+        public boolean other;
     }
 
     /** 解析地区选项（兼容中文名 / 国家代码 / 「华语/欧美/国外」聚合文案）。 */
@@ -140,6 +142,7 @@ public final class FilterMaps {
         Integer bit = CODE_BIT.get(upper);
         if (bit != null) {
             sel.mask = 1 << bit;
+            if ("OTHER".equals(upper)) sel.other = true;
             return sel;
         }
         String code = NAME_CODE.get(s);
@@ -147,6 +150,7 @@ public final class FilterMaps {
             bit = CODE_BIT.get(code);
             if (bit != null) {
                 sel.mask = 1 << bit;
+                if ("OTHER".equals(code)) sel.other = true;
                 return sel;
             }
         }

@@ -152,6 +152,16 @@ public final class TmdbGenreZh {
         return mask;
     }
 
+    /** 位图 → TMDB 官方 genre id 列表（按位序，供 discover with_genres 复用同一口径）。 */
+    public static List<Integer> ids(int channel, int mask) {
+        List<Integer> out = new ArrayList<>();
+        int[] ids = channel == 0 ? MOVIE_IDS : TV_IDS;
+        for (int i = 0; i < ids.length; i++) {
+            if ((mask & (1 << i)) != 0) out.add(ids[i]);
+        }
+        return out;
+    }
+
     /**
      * 单个题材名归一成官方中文名；无法识别返回空串。
      * <p>含 CJK 的未知中文名原样返回（避免误删），纯英文且无映射则丢弃。</p>
