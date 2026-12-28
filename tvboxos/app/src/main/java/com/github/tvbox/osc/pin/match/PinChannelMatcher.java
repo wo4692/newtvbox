@@ -13,6 +13,7 @@ import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.util.SearchHelper;
+import com.github.tvbox.osc.util.SeasonTitle;
 import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 
@@ -139,14 +140,23 @@ public final class PinChannelMatcher {
             return null;
         }
         ArrayList<String> words = buildWords(title, meta == null ? "" : meta.titleOrig);
-        Session session = new Session(owner, vm, meta, words, queue, total, matched, cb);
+        Session session = new Session(owner, vm, meta, title, words, queue, total, matched, cb);
         session.start();
         return session;
     }
 
     private static ArrayList<String> buildWords(String title, String titleOrig) {
         ArrayList<String> words = new ArrayList<String>();
-        addWord(words, title);
+        // v3.1.18：带季片名先用 SeasonTitle 变体展开（原词、基名），保证「原词优先、基名其次」；
+        // 无季片名行为与现状一致。总量仍受 MAX_WORDS_PER_SOURCE 截断。
+        if (SeasonTitle.queryHasSeason(title)) {
+            List<String> variants = SeasonTitle.variants(title, 2);
+            for (String v : variants) {
+                addWord(words, v);
+            }
+        } else {
+            addWord(words, title);
+        }
         List<String> split = SearchHelper.splitWords(title);
         if (split != null) {
             for (String w : split) {
@@ -187,6 +197,8 @@ public final class PinChannelMatcher {
         private final SourceViewModel vm;
         private final WorkMeta meta;
         private final ArrayList<String> words;
+        /** v3.1.18：原始匹配片名（可能带季号），用于季号严格校验；无季时行为与现状一致。 */
+        private final String matchTitle;
         private final ArrayDeque<SourceTask> queue;
         private final Callback cb;
         private final int total;
@@ -204,11 +216,13 @@ public final class PinChannelMatcher {
         private Runnable deadline;
         private Observer<AbsXml> observer;
 
-        Session(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta, ArrayList<String> words,
-                ArrayList<String> queue, int total, int initialMatched, Callback cb) {
+        Session(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta, String matchTitle,
+                ArrayList<String> words, ArrayList<String> queue, int total, int initialMatched,
+                Callback cb) {
             this.owner = owner;
             this.vm = vm;
             this.meta = meta;
+            this.matchTitle = matchTitle == null ? "" : matchTitle;
             this.words = words;
             this.queue = new ArrayDeque<SourceTask>();
             for (String key : queue) this.queue.addLast(new SourceTask(key, 0, 0));
@@ -262,8 +276,11 @@ public final class PinChannelMatcher {
                 return;
             }
             String word = words.get(task.wordIndex);
+            // v3.1.18：原片名带季号时，用原片名（带季）做季号严格校验——
+            // 即使用基名词搜到各季条目，也按原季号筛选；无季时仍以当前分词作为匹配词。
+            String matchQuery = SeasonTitle.queryHasSeason(matchTitle) ? matchTitle : word;
             Movie.Video best = PinTitleMatch.pickTop(
-                    data.movie == null ? null : data.movie.videoList, word, meta == null ? 0 : meta.year);
+                    data.movie == null ? null : data.movie.videoList, matchQuery, meta == null ? 0 : meta.year);
             if (best != null) {
                 ChannelEntry entry = buildEntry(parsed.key, best);
                 if (entry != null && !finished) {

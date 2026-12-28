@@ -53,6 +53,7 @@ import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.MD5;
 import com.github.tvbox.osc.util.SearchHelper;
+import com.github.tvbox.osc.util.SeasonTitle;
 import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.util.SubtitleHelper;
@@ -70,6 +71,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -112,6 +114,11 @@ public class DetailActivity extends BaseActivity {
     private int autoPlayIndex = 0;
     private static final int DETAIL_FALLBACK_MAX_SEARCH = 20;
     private static final long DETAIL_FALLBACK_SEARCH_TIMEOUT_MS = 8000L;
+    /**
+     * v3.1.18：带季片名每个源会发「原词 + 基名」两个变体请求，批次超时按本批最大变体数放大
+     * （无季批次仍为 1，不拖慢原有节奏）；上限 {@link #DETAIL_FALLBACK_MAX_VARIANTS}。
+     */
+    private static final int DETAIL_FALLBACK_MAX_VARIANTS = 2;
     private static final long DETAIL_FALLBACK_DETAIL_TIMEOUT_MS = 6000L;
     private LinearLayout llLayout;
     private FragmentContainerView llPlayerFragmentContainer;
@@ -1311,10 +1318,20 @@ public class DetailActivity extends BaseActivity {
         if (!detailFallbackActive || !detailFallbackSearchCollecting || data == null || !detailFallbackBatchToken.equals(data.searchToken)) {
             return;
         }
-        detailFallbackPendingSources.remove(data.sourceKey);
+        // v3.1.18：每源可能有 2 个变体请求（原词、基名），全部返回后该源才算结束
+        completeDetailFallbackPending(data.sourceKey);
         if (data.movie != null && data.movie.videoList != null) {
+            boolean seasonTitle = SeasonTitle.queryHasSeason(detailFallbackTitle);
             for (Movie.Video video : data.movie.videoList) {
-                if (video == null || TextUtils.isEmpty(video.id) || isDetailFallbackSourceUsed(video.sourceKey) || !detailFallbackTitle.equals(video.name == null ? "" : video.name.trim())) {
+                if (video == null || TextUtils.isEmpty(video.id) || isDetailFallbackSourceUsed(video.sourceKey)) {
+                    continue;
+                }
+                String videoName = video.name == null ? "" : video.name.trim();
+                // 带季：严格季号一致（原逻辑是「与片名完全相同」）；无季：保持原名严格相等
+                boolean nameHit = seasonTitle
+                        ? SeasonTitle.matches(detailFallbackTitle, videoName)
+                        : detailFallbackTitle.equals(videoName);
+                if (!nameHit) {
                     continue;
                 }
                 String candidateKey = getDetailFallbackKey(video.sourceKey, video.id);
@@ -1330,11 +1347,23 @@ public class DetailActivity extends BaseActivity {
             loadNextDetailFallbackSource();
         }
         if (!detailFallbackLoadingCandidate) {
-            if (detailFallbackSearching) {
-                scheduleDetailFallbackSearch();
-            } else if (detailFallbackPendingSources.isEmpty()) {
-                finishDetailFallbackSearchCollection();
-            }
+            continueDetailFallbackAfterPending();
+        }
+    }
+
+    /**
+     * v3.1.18-FIX：pending 变化后的统一收尾——仍在搜索且无在途源则调度下一批；
+     * 已不再派发且无在途源则结束收集。超时后（searchTimedOut）不急着结束收集，
+     * 保持「超时后仍可复用迟到结果」的既有语义。
+     */
+    private void continueDetailFallbackAfterPending() {
+        if (detailFallbackLoadingCandidate) {
+            return;
+        }
+        if (detailFallbackSearching) {
+            scheduleDetailFallbackSearch();
+        } else if (detailFallbackPendingSources.isEmpty() && !detailFallbackSearchTimedOut) {
+            finishDetailFallbackSearchCollection();
         }
     }
 
@@ -1358,21 +1387,77 @@ public class DetailActivity extends BaseActivity {
         detailFallbackSearchExecutor = Executors.newFixedThreadPool(DETAIL_FALLBACK_MAX_SEARCH);
         detailFallbackBatchToken = detailFallbackToken + "_batch_" + (++detailFallbackBatchIndex);
         int batchEnd = Math.min(detailFallbackNextSourceIndex + DETAIL_FALLBACK_MAX_SEARCH, detailFallbackSourceOrder.size());
+        int batchMaxVariants = 1;
         while (detailFallbackNextSourceIndex < batchEnd) {
             final String searchKey = detailFallbackSourceOrder.get(detailFallbackNextSourceIndex++);
             final String searchTitle = detailFallbackTitle;
             final String searchToken = detailFallbackBatchToken;
-            detailFallbackPendingSources.add(searchKey);
-            detailFallbackSearchExecutor.execute(new Runnable() {
-                @Override
-                public void run() {
-                    sourceViewModel.getDetailFallbackSearch(searchKey, searchTitle, searchToken);
-                }
-            });
+            // v3.1.18：带季片名每源发 2 个变体（原词、基名），无季片名仍只发 1 个
+            final List<String> searchWords = SeasonTitle.queryHasSeason(searchTitle)
+                    ? SeasonTitle.variants(searchTitle, 2)
+                    : Collections.singletonList(searchTitle);
+            final int variantCount = Math.max(1, searchWords.size());
+            if (variantCount > batchMaxVariants) batchMaxVariants = variantCount;
+            detailFallbackPendingSources.put(searchKey, Integer.valueOf(variantCount));
+            try {
+                detailFallbackSearchExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        int issued = 0;
+                        try {
+                            for (String wd : searchWords) {
+                                sourceViewModel.getDetailFallbackSearch(searchKey, wd, searchToken);
+                                issued++;
+                            }
+                        } catch (Throwable th) {
+                            // v3.1.18-FIX：该源有变体请求未发出（异常/源不存在），补齐 pending 计数，
+                            // 避免计数停在 1 只能等批次超时
+                        }
+                        int missing = variantCount - issued;
+                        if (missing > 0) releaseDetailFallbackPending(searchKey, missing);
+                    }
+                });
+            } catch (Throwable th) {
+                // 线程池拒绝/创建线程失败：整源请求都未发出，直接补齐计数
+                releaseDetailFallbackPending(searchKey, variantCount);
+            }
         }
         if (!detailFallbackSearchTimeoutScheduled) {
             detailFallbackSearchTimeoutScheduled = true;
-            llLayout.postDelayed(detailFallbackTimeout, DETAIL_FALLBACK_SEARCH_TIMEOUT_MS);
+            // 带季双变体批次按变体数放大超时（上限 DETAIL_FALLBACK_MAX_VARIANTS），无季批次不变
+            int factor = Math.max(1, Math.min(DETAIL_FALLBACK_MAX_VARIANTS, batchMaxVariants));
+            llLayout.postDelayed(detailFallbackTimeout,
+                    DETAIL_FALLBACK_SEARCH_TIMEOUT_MS * factor);
+        }
+    }
+
+    /**
+     * v3.1.18-FIX：某源有 count 个变体请求未发出时，在主线程补齐 pending 计数并推进调度
+     * （runOnUiThread 在 UI 线程会直接执行，工作线程会 post 到主线程，不会跨线程改 map）。
+     */
+    private void releaseDetailFallbackPending(final String sourceKey, final int count) {
+        if (sourceKey == null || count <= 0) return;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (!detailFallbackActive) return;
+                for (int i = 0; i < count; i++) {
+                    completeDetailFallbackPending(sourceKey);
+                }
+                continueDetailFallbackAfterPending();
+            }
+        });
+    }
+
+    /** v3.1.18：某源的一个在途变体请求返回或未发出，计数减到 0 才移除（视为该源整体结束）。 */
+    private void completeDetailFallbackPending(String sourceKey) {
+        if (sourceKey == null) return;
+        Integer remain = detailFallbackPendingSources.get(sourceKey);
+        if (remain == null) return;
+        if (remain.intValue() <= 1) {
+            detailFallbackPendingSources.remove(sourceKey);
+        } else {
+            detailFallbackPendingSources.put(sourceKey, Integer.valueOf(remain.intValue() - 1));
         }
     }
 
@@ -1386,6 +1471,8 @@ public class DetailActivity extends BaseActivity {
         detailFallbackSearching = false;
         detailFallbackSearchTimedOut = true;
         detailFallbackNextSourceIndex = detailFallbackSourceOrder.size();
+        // v3.1.18-FIX：超时后清理 pending 计数（迟到的结果只会被忽略计数），避免 map 残留
+        detailFallbackPendingSources.clear();
         if (!detailFallbackLoadingCandidate) {
             LOG.i("echo-detail fallback candidates: " + detailFallbackCandidates.size());
             if (!detailFallbackCandidates.isEmpty()) {
@@ -1505,7 +1592,15 @@ public class DetailActivity extends BaseActivity {
         }
         for (Movie.Video video : candidates) {
             if (cachedCandidates.size() >= DETAIL_FALLBACK_MAX_SEARCH || video == null
-                    || TextUtils.isEmpty(video.id) || !TextUtils.equals(title, video.name == null ? "" : video.name.trim())) {
+                    || TextUtils.isEmpty(video.id)) {
+                continue;
+            }
+            // v3.1.18：带季片名按季号匹配，无季仍按原名严格相等
+            String videoName = video.name == null ? "" : video.name.trim();
+            boolean nameHit = SeasonTitle.queryHasSeason(title)
+                    ? SeasonTitle.matches(title, videoName)
+                    : TextUtils.equals(title, videoName);
+            if (!nameHit) {
                 continue;
             }
             String candidateKey = getDetailFallbackKey(video.sourceKey, video.id);
@@ -1656,6 +1751,8 @@ public class DetailActivity extends BaseActivity {
     private boolean hadQuickStart = false;
     private String quickSearchVodKey = "";
     private final List<Movie.Video> quickSearchData = new ArrayList<>();
+    /** v3.1.18：快搜去重键（sourceKey|id），避免双变体请求把同一条重复加入。 */
+    private final Set<String> quickSearchSeenKeys = new HashSet<>();
     private final List<String> quickSearchWord = new ArrayList<>();
     private ExecutorService searchExecutorService = null;
     private ExecutorService detailFallbackSearchExecutor;
@@ -1663,7 +1760,11 @@ public class DetailActivity extends BaseActivity {
     private final List<Movie.Video> detailFallbackCandidates = new ArrayList<>();
     private final HashMap<String, List<Movie.Video>> detailFallbackCache = new HashMap<>();
     private final HashMap<String, Set<String>> detailFallbackUsedSourceKeys = new HashMap<>();
-    private final Set<String> detailFallbackPendingSources = new HashSet<>();
+    /**
+     * v3.1.18：由 Set 改为「源 → 在途请求数」；带季片名会对每源发 2 个变体请求（原词、基名），
+     * 全部回调到达（计数减到 0）才移除该源并调度下一批。
+     */
+    private final HashMap<String, Integer> detailFallbackPendingSources = new HashMap<>();
     private final Set<String> detailFallbackCandidateKeys = new HashSet<>();
     private final Set<String> detailFallbackTriedKeys = new HashSet<>();
     private VodInfo.VodSeries detailFallbackEpisode;
@@ -1699,6 +1800,7 @@ public class DetailActivity extends BaseActivity {
     private void switchSearchWord(String word) {
         OkGo.getInstance().cancelTag("quick_search");
         quickSearchData.clear();
+        quickSearchSeenKeys.clear();
         searchTitle = word;
         searchResult();
     }
@@ -1715,6 +1817,9 @@ public class DetailActivity extends BaseActivity {
         quickSearchWord.clear();
         searchTitle = mVideo.name;
         quickSearchData.clear();
+        quickSearchSeenKeys.clear();
+        // v3.1.18：splitWords 已含「基名」变体（如 现在就出发第四季 → 现在就出发）。
+        // 词条标签展示基名，点击基名标签走「无季」规则看各季（交付总监裁决③）。
         quickSearchWord.addAll(SearchHelper.splitWords(searchTitle));
 
         searchResult();
@@ -1749,25 +1854,44 @@ public class DetailActivity extends BaseActivity {
             }
             siteKey.add(bean.getKey());
         }
+        final String currentTitle = searchTitle;
+        // v3.1.18：带季片名对每个源发 2 个变体请求（原词、基名），无季片名仍只发 1 个
+        final List<String> searchWords = SeasonTitle.queryHasSeason(currentTitle)
+                ? SeasonTitle.variants(currentTitle, 2)
+                : Collections.singletonList(currentTitle);
         for (String key : siteKey) {
             searchExecutorService.execute(new Runnable() {
                 @Override
                 public void run() {
-                    sourceViewModel.getQuickSearch(key, searchTitle);
+                    for (String wd : searchWords) {
+                        sourceViewModel.getQuickSearch(key, wd);
+                    }
                 }
             });
         }
+    }
+
+    /** v3.1.18-FIX：快搜去重键统一构造，空值安全（避免 null 拼串或 NPE）。 */
+    private static String quickSearchKey(String sourceKey, String id) {
+        return (sourceKey == null ? "" : sourceKey) + "|" + (id == null ? "" : id);
     }
 
     private void searchData(AbsXml absXml) {
         if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
             List<Movie.Video> data = new ArrayList<>();
             for (Movie.Video video : absXml.movie.videoList) {
-                // 去除当前相同的影片
-                if (video.sourceKey.equals(sourceKey) && video.id.equals(vodId))
+                if (video == null)
                     continue;
-                // 快搜同样使用关键词匹配（片名包含关键词）
+                // 去除当前相同的影片（空值安全，避免 NPE）
+                if (TextUtils.equals(video.sourceKey, sourceKey) && TextUtils.equals(video.id, vodId))
+                    continue;
+                // 快搜同样使用关键词匹配（片名包含关键词；带季时严格季号一致，见 FilterEngine）
                 if (!FilterEngine.strictTitleMatch(searchTitle, video.name))
+                    continue;
+                // v3.1.18：双变体（原词/基名）可能返回同一条，按 sourceKey+id 去重后再入列表；
+                // 空 id 无法唯一标识同一条，不参与去重（保留原逻辑，避免把不同条目折叠成一条）
+                String quickKey = quickSearchKey(video.sourceKey, video.id);
+                if (!TextUtils.isEmpty(video.id) && !quickSearchSeenKeys.add(quickKey))
                     continue;
                 data.add(video);
             }

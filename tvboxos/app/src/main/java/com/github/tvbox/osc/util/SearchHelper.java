@@ -13,18 +13,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class SearchHelper {
-
-    private static final Pattern SEASON_SUFFIX_PATTERN = Pattern.compile(
-            "^(.*?)[\\s._-]*(?:(第\\s*)?([0-9]{1,2}|[零一二三四五六七八九十百千万两]+)(\\s*季)|([0-9]{1,2}))$");
-
-    private static final String[] CHINESE_NUMBERS = {
-            "零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
-            "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"
-    };
 
     public static HashMap<String, String> getSourcesForSearch() {
         HashMap<String, String> mCheckSources;
@@ -143,45 +133,37 @@ public class SearchHelper {
         if (parts.length > 1) {
             result.addAll(Arrays.asList(parts));
         }
-        Matcher matcher = SEASON_SUFFIX_PATTERN.matcher(text.trim());
-        if (matcher.matches()) {
-            String baseName = matcher.group(1).trim();
-            if (!baseName.isEmpty()
-                    && !Character.isDigit(baseName.charAt(baseName.length() - 1))
-                    && !result.contains(baseName)) {
-                result.add(baseName);
+        // v3.1.18：片名带季号（第X季 / X季 / S0X / Season X）时追加基名变体（去重），
+        // 顺序保持「原词 → 分词 → 基名」；不再生成「下一季」
+        // （旧 SEASON_SUFFIX_PATTERN / nextSeason 逻辑已删除，详情见 SeasonTitle）。
+        if (SeasonTitle.queryHasSeason(text)) {
+            List<String> variants = SeasonTitle.variants(text, 2);
+            for (int i = 1; i < variants.size(); i++) {
+                String base = variants.get(i);
+                if (base == null) continue;
+                String trimmed = base.trim();
+                if (!trimmed.isEmpty() && !result.contains(trimmed)) {
+                    result.add(trimmed);
+                }
             }
-            String season = matcher.group(3) == null ? matcher.group(5) : matcher.group(3);
-            if (!baseName.isEmpty() && season != null) {
-                String nextSeason = nextSeason(season);
-                if (nextSeason != null) {
-                    String prefix = matcher.group(3) == null || matcher.group(2) == null ? "" : matcher.group(2);
-                    String suffix = matcher.group(3) == null || matcher.group(4) == null ? "" : matcher.group(4);
-                    String nextTitle = baseName + prefix + nextSeason + suffix;
-                    if (!result.contains(nextTitle)) {
-                        result.add(nextTitle);
+        } else {
+            // v3.1.18-FIX：无季查询保持基线行为——尾随 1-2 位数字（流浪地球2 / 庆余年2）补一次基名
+            // （流浪地球 / 庆余年），位置在分词之后；**不**生成「下一季」。
+            // 注意这里只是取基名文本，parseCandidate 的结果不参与匹配：
+            // queryHasSeason=false → strictTitleMatch 仍走原有「归一包含」逻辑。
+            SeasonTitle.Parsed tail = SeasonTitle.parseCandidate(text, true);
+            if (tail.hasSeason) {
+                String base = tail.baseRaw != null && !tail.baseRaw.isEmpty()
+                        ? tail.baseRaw : tail.baseNorm;
+                if (base != null) {
+                    String trimmed = base.trim();
+                    if (!trimmed.isEmpty() && !result.contains(trimmed)) {
+                        result.add(trimmed);
                     }
                 }
             }
         }
         return result;
-    }
-
-    private static String nextSeason(String season) {
-        String value = season.trim();
-        try {
-            return String.valueOf(Integer.parseInt(value) + 1);
-        } catch (NumberFormatException ignored) {
-            if ("两".equals(value)) {
-                return "三";
-            }
-            for (int i = 0; i < CHINESE_NUMBERS.length - 1; i++) {
-                if (CHINESE_NUMBERS[i].equals(value)) {
-                    return CHINESE_NUMBERS[i + 1];
-                }
-            }
-            return null;
-        }
     }
 
 }

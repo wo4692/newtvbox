@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.util.FilterEngine;
+import com.github.tvbox.osc.util.SeasonTitle;
 
 import java.util.HashSet;
 import java.util.List;
@@ -14,6 +15,10 @@ import java.util.List;
  * <p>先归一去标点/集数后缀，排除 folder 与「解说/预告/花絮/番外」等衍生词（查询自带除外）；
  * 匹配等级 exact(10) / 候选包含查询(6) / 查询包含候选(4，候选长度≥max(2,⌈0.5|q|⌉)) /
  * 字符重合率≥0.6(2)；年份差 0 加 4、≤1 加 2、&gt;1 减 2；每源只取 top1。</p>
+ *
+ * <p>v3.1.18：查询带季号（第X季 / X季 / S0X / Season X）时，候选必须先通过
+ * {@link SeasonTitle#matches(String, String)}（季号一致 + 基名一致）才参与打分，
+ * 无季条目与其它季直接排除；查询无季时行为与之前一致。</p>
  */
 public final class PinTitleMatch {
 
@@ -28,12 +33,20 @@ public final class PinTitleMatch {
         String q = FilterEngine.normalizeTitle(query);
         if (q.length() == 0) return null;
         boolean queryDerivative = hasDerivative(q);
+        // v3.1.18：query 带季号时，候选必须季号一致 + 基名一致，否则直接跳过（无季/其它季全排除）
+        boolean seasonQuery = SeasonTitle.queryHasSeason(query);
         Movie.Video best = null;
         int bestScore = Integer.MIN_VALUE;
         for (Movie.Video v : videos) {
             if (v == null || "folder".equals(v.tag) || TextUtils.isEmpty(v.id)) continue;
+            if (seasonQuery && !SeasonTitle.matches(query, v.name)) continue;
             String t = FilterEngine.normalizeTitle(v.name);
+            if (t.length() == 0) continue;
             int score = matchScore(q, t, queryDerivative);
+            // v3.1.18：带季且已通过季号校验（季号一致 + 基名一致 + 非衍生）→ 至少给「候选包含查询」档。
+            // 注意：必须允许 matchScore 返回 0 的情况（如 query「庆余年第二季」vs 候选「庆余年2」：
+            // 归一后既不互相包含、字符重合率也仅 0.375），否则阿拉伯数字命名的源会全被丢弃。
+            if (seasonQuery && score < 6) score = 6;
             if (score <= 0) continue;
             if (year > 0 && v.year > 0) {
                 int diff = Math.abs(v.year - year);

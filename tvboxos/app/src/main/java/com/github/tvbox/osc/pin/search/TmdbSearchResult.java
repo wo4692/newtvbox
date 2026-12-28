@@ -21,6 +21,11 @@ public final class TmdbSearchResult {
     public List<TmdbVideoItem> tvs = new ArrayList<>();
     /** 网格展示顺序：保持 TMDB 返回顺序的 movie+tv 合并列表（已按 media_type+id 去重）。 */
     public List<TmdbVideoItem> videos = new ArrayList<>();
+    /**
+     * v3.1.18：本次结果是否来自「带季查询 → 基名回退」第二阶段（{@code /search/multi(基名)}）。
+     * 供直达判定/诊断使用：基名回退时无季条目只保留 tv。
+     */
+    public boolean usedBaseFallback = false;
 
     public boolean isEmpty() {
         return (persons == null || persons.isEmpty())

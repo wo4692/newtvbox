@@ -11,6 +11,7 @@ import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.model.PinSearchResult;
 import com.github.tvbox.osc.util.FilterEngine;
+import com.github.tvbox.osc.util.SeasonTitle;
 
 import java.io.BufferedInputStream;
 import java.io.Closeable;
@@ -457,10 +458,24 @@ public final class LocalLibrary {
         final String norm = PinText.norm(query);
         if (norm.isEmpty()) return out;
 
-        String like = "%" + norm + "%";
+        // v3.1.18：带季查询用「基名」做 LIKE 粗筛（如 现在就出发第四季 → %现在就出发%），
+        // 否则标题列里「现在就出发 第4季」等写法命中不到；无季查询保持 %norm%。
+        // v3.1.18-FIX：LIKE 归一用 PinText.norm（与 title_norm / orig_norm 列生成规则一致），
+        // 避免 baseNorm（FilterEngine.normalizeTitle 保留《》「」等字符）导致 LIKE 漏检；
+        // baseRaw 优先（保留原文），为空时退回 baseNorm。
+        final SeasonTitle.Parsed parsed = SeasonTitle.parseQuery(query);
+        final boolean seasonQuery = parsed.hasSeason;
+        String likeNorm = norm;
+        if (seasonQuery) {
+            String baseRaw = parsed.baseRaw == null ? "" : parsed.baseRaw.trim();
+            String baseLike = PinText.norm(baseRaw.isEmpty() ? parsed.baseNorm : baseRaw);
+            if (baseLike.isEmpty()) baseLike = PinText.norm(parsed.baseNorm);
+            if (!baseLike.isEmpty()) likeNorm = baseLike;
+        }
+        String like = "%" + likeNorm + "%";
         // v3.1.1 审查 I4：短查询放宽候选上限，且按「短标题优先」截断（完全相等/前缀命中天然靠前），
         // 之后仍由 Java 侧 strictTitleMatch 过滤 + rank/score 重排，最后按 offset/limit 分页。
-        int cap = norm.length() <= 2 ? SEARCH_CANDIDATE_LIMIT_SHORT : SEARCH_CANDIDATE_LIMIT;
+        int cap = likeNorm.length() <= 2 ? SEARCH_CANDIDATE_LIMIT_SHORT : SEARCH_CANDIDATE_LIMIT;
         List<LocalWork> candidates = new ArrayList<>();
         Cursor c = null;
         try {
@@ -474,14 +489,22 @@ public final class LocalLibrary {
 
         final List<Ranked> ranked = new ArrayList<>();
         for (LocalWork w : candidates) {
+            // strictTitleMatch 已季感知：带季查询严格按季号一致匹配，无季查询保持原逻辑
             boolean hit = FilterEngine.strictTitleMatch(query, w.title)
                     || FilterEngine.strictTitleMatch(query, w.titleOrig);
             if (!hit) continue;
             String tn = PinText.norm(w.title);
             String on = PinText.norm(w.titleOrig);
             int rank = 1;
-            if (norm.equals(tn) || (!on.isEmpty() && norm.equals(on))) rank = 3;
-            else if (tn.startsWith(norm) || (!on.isEmpty() && on.startsWith(norm))) rank = 2;
+            if (seasonQuery) {
+                // 带季：归一标题与查询归一完全相同（含基名+季号，无多余修饰）给 rank 3，基名前缀给 2
+                // （前缀比对用 PinText 归一的基名 likeNorm，与 tn/on 同源）
+                if (seasonExactTitle(query, parsed, w.title) || seasonExactTitle(query, parsed, w.titleOrig)) rank = 3;
+                else if (tn.startsWith(likeNorm) || (!on.isEmpty() && on.startsWith(likeNorm))) rank = 2;
+            } else {
+                if (norm.equals(tn) || (!on.isEmpty() && norm.equals(on))) rank = 3;
+                else if (tn.startsWith(norm) || (!on.isEmpty() && on.startsWith(norm))) rank = 2;
+            }
             ranked.add(new Ranked(w, rank));
         }
         Collections.sort(ranked, new Comparator<Ranked>() {
@@ -507,6 +530,30 @@ public final class LocalLibrary {
         out.hasMore = to < total;
         out.nextOffset = to;
         return out;
+    }
+
+    /**
+     * v3.1.18：带季「精确命中」判定——归一标题等于查询归一标题，或等于「基名 + 季号」的常见归一形态
+     * （{@code 现在就出发4 / 现在就出发第4季 / 现在就出发s04 / 现在就出发season4}）。
+     */
+    private static boolean seasonExactTitle(String query, SeasonTitle.Parsed parsed, String title) {
+        if (title == null || title.isEmpty() || parsed == null) return false;
+        String tn = PinText.norm(title);
+        if (tn.isEmpty()) return false;
+        String qn = PinText.norm(query);
+        if (tn.equals(qn)) return true;
+        // 基名用 PinText.norm 归一（与 title_norm / tn 同源），避免 baseNorm 里的《》「」等字符导致漏判
+        String rawBase = parsed.baseRaw == null ? "" : parsed.baseRaw.trim();
+        String base = PinText.norm(rawBase.isEmpty() ? parsed.baseNorm : rawBase);
+        if (base.isEmpty()) base = PinText.norm(parsed.baseNorm);
+        if (base.isEmpty()) return false;
+        int s = parsed.season;
+        return tn.equals(base + s)
+                || tn.equals(base + "第" + s + "季")
+                || tn.equals(base + s + "季")
+                || tn.equals(base + "s" + s)
+                || tn.equals(base + "s0" + s)
+                || tn.equals(base + "season" + s);
     }
 
     private static LocalWork readRow(Cursor c) {

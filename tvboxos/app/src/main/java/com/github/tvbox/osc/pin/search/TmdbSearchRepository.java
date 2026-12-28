@@ -8,6 +8,7 @@ import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.person.TmdbPerson;
 import com.github.tvbox.osc.pin.person.TmdbPersonClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbClient;
+import com.github.tvbox.osc.util.SeasonTitle;
 
 import org.json.JSONObject;
 
@@ -29,6 +30,12 @@ import java.util.concurrent.TimeUnit;
  * 线程为 daemon，进程存活期常驻、不阻塞退出。磁盘缓存复用 {@link TmdbClient#getJson(String, String)}
  * （30 天）；网络结果回调统一切主线程（{@link PinConfig#MAIN}）。失败不缓存；空结果只做 30 秒
  * 短 TTL 内存缓存（G7），方便立即重试。</p>
+ *
+ * <p>v3.1.18：带季查询（第X季 / X季 / S0X / Season X）两阶段——阶段 1 原词直搜并严格按季号过滤；
+ * 若阶段 1 无影视结果，阶段 2 用基名再搜一次（{@code allowUnmarked=true}，无季条目只保留 tv），
+ * 合并结果并在 {@link TmdbSearchResult#usedBaseFallback} 标记。内存缓存 key 仍为原 query 归一化值，
+ * 磁盘缓存由 {@link TmdbClient#searchMulti(String, int)} 的 {@code multi:1:norm(query)} 自动按基名
+ * 独立缓存，不会互相污染；阶段 2 前检查 {@code flight.cancelled} 支持在途取消。</p>
  */
 public final class TmdbSearchRepository {
 
@@ -128,7 +135,7 @@ public final class TmdbSearchRepository {
         PinException error = null;
         try {
             if (!flight.cancelled) {
-                result = fetchBlocking(query);
+                result = fetchBlocking(query, flight);
             }
         } catch (PinException pe) {
             error = pe;
@@ -176,20 +183,77 @@ public final class TmdbSearchRepository {
         }
     }
 
-    private static TmdbSearchResult fetchBlocking(String query) throws PinException {
+    private static TmdbSearchResult fetchBlocking(String query, InFlight flight) throws PinException {
+        // v3.1.18：带季查询两阶段搜索
+        // 阶段1：原词直搜 + 严格季号过滤（季号一致 + 基名一致）；videos 非空或无季查询 → 直接返回。
+        boolean seasonQuery = SeasonTitle.queryHasSeason(query);
         JSONObject json = TmdbClient.searchMulti(query, 1);
         TmdbSearchResult result = TmdbSearchParser.parseMulti(json, query);
-        if (result.isEmpty() && FALLBACK_PERSON_WHEN_EMPTY) {
-            // multi 偶发漏人：补一次 /search/person（同样做过滤/去重/排序），失败静默忽略；
-            // 补查结果为空时不写长期缓存（G7 短 TTL 30s）。
-            try {
-                List<TmdbPerson.Item> extra = TmdbPersonClient.searchPerson(query, 1);
-                if (extra != null && !extra.isEmpty()) {
-                    List<TmdbPerson.Item> filtered = TmdbSearchParser.filterAndSortPersons(query, extra);
-                    if (!filtered.isEmpty()) result.persons = filtered;
-                }
-            } catch (Throwable ignored) {
+        if (seasonQuery) {
+            result = TmdbSearchParser.filterVideosBySeason(result, query, false);
+        }
+        boolean stage1HasVideo = result != null && result.videos != null && !result.videos.isEmpty();
+        if (!seasonQuery || stage1HasVideo) {
+            return fillPersonsIfEmpty(result, query);
+        }
+
+        // 阶段2（仅带季且阶段1 videos 为空）：用基名再搜一次，允许无季条目但只保留 tv（裁决①）
+        List<String> variants = SeasonTitle.variants(query, 2);
+        String base = variants.size() > 1 ? variants.get(1) : null;
+        if (TextUtils.isEmpty(base) || base.equals(query)) {
+            return fillPersonsIfEmpty(result, query);
+        }
+        if (flight != null && flight.cancelled) return result;
+        TmdbSearchResult baseResult = null;
+        try {
+            JSONObject baseJson = TmdbClient.searchMulti(base, 1);
+            baseResult = TmdbSearchParser.parseMulti(baseJson, base);
+            baseResult = TmdbSearchParser.filterVideosBySeason(baseResult, query, true);
+        } catch (PinException pe) {
+            if (flight != null && flight.cancelled) {
+                return null;
             }
+            // 阶段2异常（非取消）：降级返回阶段1结果
+            baseResult = null;
+        } catch (Throwable th) {
+            baseResult = null;
+        }
+        if (baseResult == null) {
+            // 阶段2失败：降级返回阶段1结果（可能为空的 videos + 影人）
+            return fillPersonsIfEmpty(result, query);
+        }
+        TmdbSearchResult merged = new TmdbSearchResult();
+        merged.query = result == null ? query : result.query;
+        merged.persons = (result != null && result.persons != null && !result.persons.isEmpty())
+                ? result.persons
+                : (baseResult.persons == null ? new ArrayList<TmdbPerson.Item>() : baseResult.persons);
+        if (baseResult.videos != null) {
+            for (TmdbVideoItem v : baseResult.videos) {
+                if (v == null) continue;
+                merged.videos.add(v);
+                if (v.isTv()) merged.tvs.add(v);
+                else merged.movies.add(v);
+            }
+        }
+        // v3.1.18-FIX：只有基名回退真的带回影视结果时才标记（仅影人非空不算）
+        merged.usedBaseFallback = merged.videos != null && !merged.videos.isEmpty();
+        return fillPersonsIfEmpty(merged, query);
+    }
+
+    /**
+     * multi 偶发漏人：结果三类全空时补一次 {@code /search/person}（同样做过滤/去重/排序），失败静默忽略；
+     * 补查结果为空时不写长期缓存（G7 短 TTL 30s）。
+     */
+    private static TmdbSearchResult fillPersonsIfEmpty(TmdbSearchResult result, String query) {
+        if (result == null) return null;
+        if (!result.isEmpty() || !FALLBACK_PERSON_WHEN_EMPTY) return result;
+        try {
+            List<TmdbPerson.Item> extra = TmdbPersonClient.searchPerson(query, 1);
+            if (extra != null && !extra.isEmpty()) {
+                List<TmdbPerson.Item> filtered = TmdbSearchParser.filterAndSortPersons(query, extra);
+                if (!filtered.isEmpty()) result.persons = filtered;
+            }
+        } catch (Throwable ignored) {
         }
         return result;
     }

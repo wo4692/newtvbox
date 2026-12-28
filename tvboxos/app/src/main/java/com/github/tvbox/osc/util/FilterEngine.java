@@ -71,7 +71,8 @@ public final class FilterEngine {
     /** 解说/预告等非正片衍生词：搜索正片时不混入。 */
     private static final String[] DERIVATIVE_WORDS = {"解说", "预告", "花絮", "混剪", "速看", "盘点", "精彩片段", "番外"};
 
-    private static boolean hasDerivativeWord(String s) {
+    /** v3.1.18：包级可见，供 {@link SeasonTitle} 复用同一份衍生词表（避免两处词表漂移）。 */
+    static boolean hasDerivativeWord(String s) {
         if (s == null) return false;
         for (String w : DERIVATIVE_WORDS) {
             if (s.contains(w)) return true;
@@ -83,8 +84,15 @@ public final class FilterEngine {
      * 关键词匹配：片名包含关键词即命中（如「哈利」命中「哈利·波特与魔法石」、
      * 「庆余年」命中「庆余年第二季」）；仅排除「解说/预告/花絮/番外」等衍生内容，
      * 除非关键词本身就包含这些词。
+     *
+     * <p>v3.1.18：搜索词带季号（第X季 / X季 / S0X / Season X）时改为严格季号匹配
+     * （{@link SeasonTitle#matches(String, String)}）——只命中季号一致且基名一致的条目，
+     * 无季条目与其它季全部排除；搜索词无季号时行为与之前完全一致。</p>
      */
     public static boolean strictTitleMatch(String query, String title) {
+        if (SeasonTitle.queryHasSeason(query)) {
+            return SeasonTitle.matches(query, title);
+        }
         String q = normalizeTitle(query);
         String t = normalizeTitle(title);
         if (q.length() == 0 || t.length() == 0) return false;

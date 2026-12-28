@@ -23,6 +23,7 @@ import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.HistoryHelper;
+import com.github.tvbox.osc.util.SeasonTitle;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
@@ -371,6 +372,17 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         if (result.videos == null || result.videos.size() != 1) return null;
         TmdbVideoItem v = result.videos.get(0);
         if (v == null) return null;
+        // v3.1.18：带季查询走季号匹配——有独立季条目时要求季号+基名一致；
+        // 基名回退的无季条目（result.usedBaseFallback）只有 tv 才允许直达（交付总监裁决①）。
+        if (SeasonTitle.queryHasSeason(query)) {
+            boolean matched = SeasonTitle.matchesTmdb(query, v.title, true)
+                    || SeasonTitle.matchesTmdb(query, v.originalTitle, true);
+            if (!matched) return null;
+            boolean marked = SeasonTitle.parseCandidate(v.title, true).hasSeason
+                    || SeasonTitle.parseCandidate(v.originalTitle, true).hasSeason;
+            if (!marked && !v.isTv()) return null;
+            return v;
+        }
         String q = FilterEngine.normalizeTitle(query);
         if (q.isEmpty()) return null;
         return (titleMatches(q, v.title) || titleMatches(q, v.originalTitle)) ? v : null;

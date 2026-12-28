@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.person.TmdbPerson;
+import com.github.tvbox.osc.util.SeasonTitle;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -24,6 +25,9 @@ import java.util.List;
  *   <li>影视：按 {@code mediaType + ":" + tmdbId} 去重（同条目跨类型不合并），保持 TMDB 返回顺序；</li>
  *   <li>空 query 直接返回空结果。</li>
  * </ul>
+ *
+ * <p>v3.1.18：{@link #filterVideosBySeason(TmdbSearchResult, String, boolean)} 负责带季查询的影视过滤
+ * （季号一致优先，基名回退阶段的无季条目只保留 tv），影人列表原样保留。</p>
  */
 public final class TmdbSearchParser {
 
@@ -143,6 +147,73 @@ public final class TmdbSearchParser {
         item.popularity = o.optDouble("popularity", 0d);
         item.knownFor = TmdbPerson.parseKnownFor(o.optJSONArray("known_for"), 2);
         return item;
+    }
+
+    /** 解析单条 movie/tv 结果（discover 与 search 共用同一口径）。 */
+    /**
+     * v3.1.18：按季号过滤多路搜索结果的影视列表（影人原样保留，由调用方决定是否采用）。
+     *
+     * <ul>
+     *   <li>query 无季号：原样返回（不参与过滤）；</li>
+     *   <li>{@code allowUnmarked=false}（阶段 1，原词搜索）：只保留季号一致 + 基名一致的条目；</li>
+     *   <li>{@code allowUnmarked=true}（阶段 2，基名回退）：保留基名一致的条目，其中
+     *       <b>无季标记的条目只保留 tv</b>（交付总监裁决①），其它季仍排除；</li>
+     *   <li>排序：稳定分区「有季标记的匹配」在前、「无季基名匹配」在后，组内保持 TMDB 原顺序。</li>
+     * </ul>
+     */
+    public static TmdbSearchResult filterVideosBySeason(TmdbSearchResult src, String query,
+                                                        boolean allowUnmarked) {
+        if (src == null) return null;
+        if (!SeasonTitle.queryHasSeason(query)) return src;
+        TmdbSearchResult out = new TmdbSearchResult();
+        out.query = src.query;
+        out.usedBaseFallback = src.usedBaseFallback;
+        out.persons = src.persons == null
+                ? new ArrayList<TmdbPerson.Item>() : new ArrayList<TmdbPerson.Item>(src.persons);
+        List<TmdbVideoItem> marked = new ArrayList<>();
+        List<TmdbVideoItem> unmarked = new ArrayList<>();
+        if (src.videos != null) {
+            for (TmdbVideoItem v : src.videos) {
+                if (v == null) continue;
+                int cls = classifyBySeason(query, v, allowUnmarked);
+                if (cls == 1) marked.add(v);
+                else if (cls == 2) unmarked.add(v);
+            }
+        }
+        for (TmdbVideoItem v : marked) {
+            out.videos.add(v);
+            if (v.isTv()) out.tvs.add(v);
+            else out.movies.add(v);
+        }
+        for (TmdbVideoItem v : unmarked) {
+            out.videos.add(v);
+            if (v.isTv()) out.tvs.add(v);
+            else out.movies.add(v);
+        }
+        return out;
+    }
+
+    /**
+     * 单条影视的季号归类：1 = 带季且季号/基名一致；2 = 无季但基名一致（仅 tv，裁决①）；
+     * 0 = 不匹配（无季且非 tv、其它季、基名不同、衍生内容）。
+     */
+    private static int classifyBySeason(String query, TmdbVideoItem v, boolean allowUnmarked) {
+        SeasonTitle.Parsed q = SeasonTitle.parseQuery(query);
+        String[] titles = {v.title, v.originalTitle};
+        boolean unmarkedHit = false;
+        for (int i = 0; i < titles.length; i++) {
+            String t = titles[i];
+            if (t == null || t.isEmpty()) continue;
+            SeasonTitle.Parsed p = SeasonTitle.parseCandidate(t, true);
+            // v3.1.18-FIX：任一字段解析出「其它季」→ 整条排除
+            // （不能因另一个字段无季而被当作无季条目在 allowUnmarked 阶段放行）
+            if (p.hasSeason && p.season != q.season) return 0;
+            if (!SeasonTitle.matchesTmdb(query, t, allowUnmarked)) continue;
+            if (p.hasSeason) return 1;
+            unmarkedHit = true;
+        }
+        if (unmarkedHit && v.isTv()) return 2;
+        return 0;
     }
 
     /** 解析单条 movie/tv 结果（discover 与 search 共用同一口径）。 */
