@@ -1,24 +1,15 @@
 package com.github.tvbox.osc.pin.ui;
 
 import android.content.Intent;
-import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.text.Layout;
-import android.text.Spannable;
-import android.text.SpannableString;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
-import android.text.TextPaint;
 import android.text.TextUtils;
-import android.text.method.MovementMethod;
-import android.text.style.ClickableSpan;
-import android.text.style.ForegroundColorSpan;
-import android.text.style.UnderlineSpan;
+import android.util.TypedValue;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -62,13 +53,13 @@ import me.jessyan.autosize.utils.AutoSizeUtils;
 /**
  * v3.1.0 统一影片详情页（Stremio 风格）：左栏元数据 + 右栏显示中频道的播放源列表。
  *
- * <p>所有影片点击入口（首页片单/首页推荐/搜索/快搜/片库筛选/收藏/历史）都进入本页；
- * 旧 {@code DetailActivity} 仅作为「自动起播/选集承载页」。</p>
+ * <p>所有影片点击入口（首页片单/首页推荐/搜索/快搜/片库筛选/收藏/历史）都进入本页。</p>
  *
  * <p>元数据自动判定（无手动按钮）：片库详情 → 片库搜索命中 → TMDB → 原接口数据，异步不阻塞右栏。
  * v3.1.2：右栏点击片源直接起播，绝不因播放失败从右栏移除片源。
- * v3.1.3：取消绑定提醒（云盘仅作标签）；右栏 seed 置顶唯一，其余按频道管理显示源顺序稳定插入；
- * 点击片源带 {@code EXTRA_FROM_WORK_DETAIL=true} 起播，返回键直接回本页。</p>
+ * v3.1.3：取消绑定提醒（云盘仅作标签）；右栏 seed 置顶唯一，其余按频道管理显示源顺序稳定插入。
+ * v3.1.17：右栏点击任意片源统一进入原版 {@code DetailActivity}（左上小窗预览 + 线路 tab + 选集网格），
+ * 不再自动全屏起播；左栏「导演 / 主演」为可聚焦人名标签（遥控器 OK / 鼠标点击进人物页）。</p>
  */
 public class WorkDetailActivity extends BaseActivity {
 
@@ -79,8 +70,9 @@ public class WorkDetailActivity extends BaseActivity {
     private TextView tvAltTitle;
     private TextView tvMetaLine;
     private TextView tvOverview;
-    private TextView tvDirectors;
-    private TextView tvCast;
+    /** v3.1.17：演职员角色容器（导演 / 主演），内部由 bindPersonRow() 动态填充。 */
+    private LinearLayout llDirectors;
+    private LinearLayout llCast;
     private TextView tvOriginNote;
     private TextView tvChannelHeader;
     private TextView tvChannelEmpty;
@@ -109,10 +101,16 @@ public class WorkDetailActivity extends BaseActivity {
     private String lastImageUrl = "";
     /** v3.1.3：上次从本页起播的源，返回时优先聚焦该条目。 */
     private String lastPlayedSourceKey = "";
-    /** v3.1.4：简介页导演/主演无 TMDB id 时异步反查人物（seq 屏蔽过期回调 + 防重复点击）。 */
+    /** v3.1.4：简介页演职员无 TMDB id 时异步反查人物（seq 屏蔽过期回调 + 防重复点击）。 */
     private int personLookupSeq;
     private long lastPersonClickAt;
-    private String personLookupKey = "";
+    /**
+     * v3.1.17：演职员标签折行结构（行 → 该行的人名标签 View），顺序为 导演 → 主演。
+     * 每次 renderMeta 重建后由 {@link #linkFocusChain()} 据此重建焦点链。
+     */
+    private final List<List<View>> creditRows = new ArrayList<>();
+    /** 人名标签文字色（focused → 纯白 / 常态 → BBFFFFFF），与背景 selector 一致。 */
+    private ColorStateList personChipTextColors;
 
     @Override
     protected int getLayoutResID() {
@@ -135,8 +133,8 @@ public class WorkDetailActivity extends BaseActivity {
         tvAltTitle = findViewById(R.id.tvAltTitle);
         tvMetaLine = findViewById(R.id.tvMetaLine);
         tvOverview = findViewById(R.id.tvOverview);
-        tvDirectors = findViewById(R.id.tvDirectors);
-        tvCast = findViewById(R.id.tvCast);
+        llDirectors = findViewById(R.id.llDirectors);
+        llCast = findViewById(R.id.llCast);
         tvOriginNote = findViewById(R.id.tvOriginNote);
         tvChannelHeader = findViewById(R.id.tvChannelHeader);
         tvChannelEmpty = findViewById(R.id.tvChannelEmpty);
@@ -250,8 +248,14 @@ public class WorkDetailActivity extends BaseActivity {
             tvOverview.setText("暂无简介");
         }
 
-        bindPersonLine(tvDirectors, "导演：", m.directorPersons, m.directors, 5);
-        bindPersonLine(tvCast, "主演：", m.castPersons, m.cast, 8);
+        // v3.1.17：演职员区（导演 → 主演），人名重建为可聚焦标签。
+        // 重建会移除旧 View（连带焦点），所以先记住「当前聚焦的人名」，重建 + 重连焦点链后按人名还原焦点。
+        String focusedPerson = focusedPersonName();
+        creditRows.clear();
+        bindPersonRow(llDirectors, "导演：", m.directorPersons, m.directors, 5);
+        bindPersonRow(llCast, "主演：", m.castPersons, m.cast, 8);
+        linkFocusChain();
+        restorePersonFocus(focusedPerson);
         tvOriginNote.setText(m.originNote());
 
         // v3.1.1：16:9 容器；有横图（TMDB backdrop / seed backdrop）→ 满铺 CENTER_CROP；
@@ -276,15 +280,77 @@ public class WorkDetailActivity extends BaseActivity {
         }
     }
 
-    // ---------------- v3.1.4：导演/主演人物链接 ----------------
+    // ---------------- v3.1.17：演职员（导演 / 主演）可聚焦人名标签 ----------------
 
     /**
-     * 渲染「导演：A / B」「主演：C / D」：有 TMDB 人物引用（id+name）优先，否则退化为纯姓名列表（id=0）。
-     * 人名设为点击链接（主题色 02F8E1 + 下划线）；不参与 TV 焦点（沿用左栏 focusable=false，焦点仍默认落右栏片源）。
+     * 渲染一个角色行：清空容器后重建「角色标签（不可聚焦）+ 每人一个可聚焦人名标签」。
+     *
+     * <p>refs（带 TMDB id）优先，为空退化纯姓名列表（id=0，点击走 TMDB 反查）；两者都空 → 整行 GONE。
+     * 人名较多时按左栏可用宽度自动折行（每个折行是容器内的一个横向 LinearLayout），
+     * 折行结果按 导演 → 主演 的先后顺序记录到 {@link #creditRows}，
+     * 由 {@link #linkFocusChain()} 据此建立遥控器焦点链。</p>
      */
-    private void bindPersonLine(final TextView tv, String label, List<TmdbPersonRef> refs,
-                                List<String> names, int max) {
-        if (tv == null) return;
+    private void bindPersonRow(LinearLayout row, String label, List<TmdbPersonRef> refs,
+                               List<String> names, int max) {
+        if (row == null) return;
+        row.removeAllViews();
+        final List<TmdbPersonRef> list = collectPersons(refs, names, max);
+        if (list.isEmpty()) {
+            row.setVisibility(View.GONE);
+            return;
+        }
+        row.setVisibility(View.VISIBLE);
+
+        final int gap = getResources().getDimensionPixelSize(R.dimen.vs_5);
+        final int avail = creditsAvailWidth();
+
+        // 角色标签：不可聚焦，仅作前缀
+        TextView labelView = new TextView(mContext);
+        labelView.setText(label);
+        labelView.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_18));
+        labelView.setTextColor(getResources().getColor(R.color.color_BBFFFFFF));
+        labelView.setFocusable(false);
+        labelView.setFocusableInTouchMode(false);
+        labelView.setSingleLine(true);
+        labelView.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        final int labelWidth = labelView.getMeasuredWidth();
+
+        LinearLayout lineView = null;
+        List<View> lineChips = null;
+        int lineWidth = 0;
+        for (int i = 0; i < list.size(); i++) {
+            final TmdbPersonRef ref = list.get(i);
+            // 首个人名限制在「首行扣掉角色标签后的剩余宽度」，避免「导演：xx」这行被撑破
+            int maxChipWidth = i == 0
+                    ? Math.max(avail - labelWidth - gap, avail / 4)
+                    : avail;
+            TextView chip = createPersonChip(ref, maxChipWidth, gap);
+            chip.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int chipWidth = chip.getMeasuredWidth() + gap;
+
+            if (lineView == null) {
+                lineView = newCreditLine(row, gap);
+                lineChips = new ArrayList<>();
+                creditRows.add(lineChips);
+                lineView.addView(labelView);
+                lineWidth = labelWidth + gap;
+            } else if (lineWidth + chipWidth > avail) {
+                // 放不下 → 折到下一行（续行不再重复角色标签）
+                lineView = newCreditLine(row, gap);
+                lineChips = new ArrayList<>();
+                creditRows.add(lineChips);
+                lineWidth = 0;
+            }
+            lineView.addView(chip);
+            lineChips.add(chip);
+            lineWidth += chipWidth;
+        }
+    }
+
+    /** 收集一行要展示的人名：refs 优先（带 TMDB id），为空退化 names（id=0）；空名跳过，按 max 截断。 */
+    private static List<TmdbPersonRef> collectPersons(List<TmdbPersonRef> refs, List<String> names, int max) {
         List<TmdbPersonRef> list = new ArrayList<>();
         if (refs != null && !refs.isEmpty()) {
             for (TmdbPersonRef r : refs) {
@@ -300,104 +366,222 @@ public class WorkDetailActivity extends BaseActivity {
                 if (list.size() >= max) break;
             }
         }
-        if (list.isEmpty()) {
-            tv.setVisibility(View.GONE);
-            return;
-        }
-        tv.setVisibility(View.VISIBLE);
-        final int linkColor = mContext.getResources().getColor(R.color.color_02F8E1);
-        SpannableStringBuilder sb = new SpannableStringBuilder();
-        sb.append(label);
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(" / ");
-            final TmdbPersonRef ref = list.get(i);
-            SpannableString span = new SpannableString(ref.name);
-            span.setSpan(new ClickableSpan() {
-                @Override
-                public void onClick(View widget) {
-                    onPersonLinkClick(ref);
-                }
-
-                @Override
-                public void updateDrawState(TextPaint ds) {
-                    super.updateDrawState(ds);
-                    ds.setColor(linkColor);
-                    ds.setUnderlineText(true);
-                }
-            }, 0, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            span.setSpan(new ForegroundColorSpan(linkColor), 0, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            span.setSpan(new UnderlineSpan(), 0, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            sb.append(span);
-        }
-        tv.setText(sb);
-        // 审查 I5：仅处理 ACTION_UP 命中链接的自定义 MovementMethod（不用 LinkMovementMethod，
-        // 避免其消费 DOWN/MOVE 导致左栏 ScrollView 触摸滑动被吞）
-        tv.setMovementMethod(LINK_CLICK_ONLY_MOVEMENT);
-        tv.setHighlightColor(Color.TRANSPARENT);
-        tv.setFocusable(false);
+        return list;
     }
 
-    /** 只响应「抬起时命中链接」的 MovementMethod：DOWN/MOVE 一律不消费，拖动交给外层 ScrollView。 */
-    private static final MovementMethod LINK_CLICK_ONLY_MOVEMENT = new MovementMethod() {
-        @Override
-        public void initialize(TextView widget, Spannable text) {
-        }
+    /** 新建一个折行容器（横向、不可聚焦）并挂到角色容器上。 */
+    private LinearLayout newCreditLine(LinearLayout parent, int gap) {
+        LinearLayout line = new LinearLayout(mContext);
+        line.setOrientation(LinearLayout.HORIZONTAL);
+        line.setFocusable(false);
+        line.setFocusableInTouchMode(false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        if (parent.getChildCount() > 0) lp.topMargin = gap;
+        line.setLayoutParams(lp);
+        parent.addView(line);
+        return line;
+    }
 
-        @Override
-        public boolean onKeyDown(TextView widget, Spannable text, int keyCode, KeyEvent event) {
-            return false;
-        }
+    /**
+     * 生成一个人名标签：可聚焦 + 可点击（遥控器 OK / 鼠标点击都会触发 click）、单行省略。
+     * 背景复用项目现有 {@code bg_pin_chip} 焦点态 selector（focused = 蓝底 + 主题色描边），
+     * 文字色常态 BBFFFFFF、focused 转纯白。
+     */
+    private TextView createPersonChip(final TmdbPersonRef ref, int maxWidthPx, int gap) {
+        TextView chip = new TextView(mContext);
+        chip.setText(ref.name);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_18));
+        chip.setTextColor(personChipTextColors());
+        chip.setSingleLine(true);
+        chip.setEllipsize(TextUtils.TruncateAt.END);
+        chip.setMaxWidth(Math.max(maxWidthPx, 1));
+        chip.setBackgroundResource(R.drawable.bg_pin_chip);
+        int padH = getResources().getDimensionPixelSize(R.dimen.vs_10);
+        int padV = getResources().getDimensionPixelSize(R.dimen.vs_2);
+        chip.setPadding(padH, padV, padH, padV);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = gap;
+        chip.setLayoutParams(lp);
+        chip.setId(View.generateViewId());
+        chip.setFocusable(true);
+        chip.setFocusableInTouchMode(false);
+        chip.setClickable(true);
+        chip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onPersonLinkClick(ref);
+            }
+        });
+        return chip;
+    }
 
-        @Override
-        public boolean onKeyUp(TextView widget, Spannable text, int keyCode, KeyEvent event) {
-            return false;
+    /** 人名标签文字色：focused → 纯白，其它 → BBFFFFFF（与 bg_pin_chip 的 focused 底色配合）。 */
+    private ColorStateList personChipTextColors() {
+        if (personChipTextColors == null) {
+            int focused = getResources().getColor(R.color.color_FFFFFF);
+            int normal = getResources().getColor(R.color.color_BBFFFFFF);
+            personChipTextColors = new ColorStateList(
+                    new int[][]{new int[]{android.R.attr.state_focused}, new int[]{}},
+                    new int[]{focused, normal});
         }
+        return personChipTextColors;
+    }
 
-        @Override
-        public boolean onKeyOther(TextView view, Spannable text, KeyEvent event) {
-            return false;
-        }
+    /** 演职员区可用宽度：优先用已布局的左栏文本宽度，未布局时按左栏（42% 屏宽）扣内边距估算。 */
+    private int creditsAvailWidth() {
+        int w = tvOverview == null ? 0 : tvOverview.getWidth();
+        if (w <= 0 && llDirectors != null) w = llDirectors.getWidth();
+        if (w <= 0) w = backdropWidthPx();
+        return Math.max(w, 1);
+    }
 
-        @Override
-        public void onTakeFocus(TextView view, Spannable text, int direction) {
-        }
+    /**
+     * v3.1.17 遥控器焦点链（每次演职员重建后都要重新调用）：
+     * <ul>
+     *   <li>行内：左/右相邻标签互连；行首 ← tvOverview，行尾 → rvChannels；</li>
+     *   <li>跨行：上/下按列索引就近连接（i ↔ min(i, 相邻行标签数 - 1)，越界已 clamp）；</li>
+     *   <li>首行 ↑ → tvOverview（tvOverview 仍可聚焦，OK 弹简介全文 DescDialog）；</li>
+     *   <li>末行 ↓ → rvChannels（rvChannels 自身 focusable=true，右栏为空时也能下移）；</li>
+     *   <li>tvOverview ↓ → 首行首个标签；rvChannels ← → 首行首个标签（从右栏向左的自然落点）；</li>
+     *   <li>演职员区为空时锚点复位为 NO_ID，退化为系统几何查找。</li>
+     * </ul>
+     */
+    private void linkFocusChain() {
+        if (tvOverview != null) tvOverview.setNextFocusDownId(View.NO_ID);
+        if (rvChannels != null) rvChannels.setNextFocusLeftId(View.NO_ID);
+        if (tvOverview == null || rvChannels == null || creditRows.isEmpty()) return;
 
-        @Override
-        public boolean onTrackballEvent(TextView widget, Spannable text, MotionEvent event) {
-            return false;
+        final int rows = creditRows.size();
+        for (int r = 0; r < rows; r++) {
+            List<View> row = creditRows.get(r);
+            if (row == null || row.isEmpty()) continue;
+            List<View> up = r > 0 ? creditRows.get(r - 1) : null;
+            List<View> down = r < rows - 1 ? creditRows.get(r + 1) : null;
+            for (int i = 0; i < row.size(); i++) {
+                View chip = row.get(i);
+                chip.setNextFocusLeftId(i > 0 ? row.get(i - 1).getId() : R.id.tvOverview);
+                chip.setNextFocusRightId(i < row.size() - 1 ? row.get(i + 1).getId() : R.id.rvChannels);
+                if (up == null || up.isEmpty()) {
+                    chip.setNextFocusUpId(R.id.tvOverview);
+                } else {
+                    chip.setNextFocusUpId(up.get(Math.min(i, up.size() - 1)).getId());
+                }
+                if (down == null || down.isEmpty()) {
+                    chip.setNextFocusDownId(R.id.rvChannels);
+                } else {
+                    chip.setNextFocusDownId(down.get(Math.min(i, down.size() - 1)).getId());
+                }
+            }
         }
+        // 锚点：首行首个标签（creditRows 只记录非空折行）
+        View firstChip = firstCreditChip();
+        if (firstChip != null) {
+            tvOverview.setNextFocusDownId(firstChip.getId());
+            rvChannels.setNextFocusLeftId(firstChip.getId());
+        }
+    }
 
-        @Override
-        public boolean canSelectArbitrarily() {
-            return false;
-        }
+    // ---------------- v3.1.17：演职员标签焦点保持 / 就近回落 ----------------
 
-        @Override
-        public boolean onGenericMotionEvent(TextView widget, Spannable text, MotionEvent event) {
-            return false;
+    /** 当前焦点若落在某个人名标签上，返回其人名；否则返回 ""（重建后据此还原焦点）。 */
+    private String focusedPersonName() {
+        for (int r = 0; r < creditRows.size(); r++) {
+            List<View> row = creditRows.get(r);
+            if (row == null) continue;
+            for (int i = 0; i < row.size(); i++) {
+                View chip = row.get(i);
+                if (chip == null || !chip.isFocused()) continue;
+                CharSequence text = chip instanceof TextView ? ((TextView) chip).getText() : null;
+                return text == null ? "" : text.toString();
+            }
         }
+        return "";
+    }
 
-        @Override
-        public boolean onTouchEvent(TextView widget, Spannable buffer, MotionEvent event) {
-            if (event == null || event.getAction() != MotionEvent.ACTION_UP) return false;
-            int x = (int) event.getX();
-            int y = (int) event.getY();
-            x -= widget.getTotalPaddingLeft();
-            y -= widget.getTotalPaddingTop();
-            x += widget.getScrollX();
-            y += widget.getScrollY();
-            Layout layout = widget.getLayout();
-            if (layout == null) return false;
-            if (y < 0 || y > layout.getHeight()) return false;
-            int line = layout.getLineForVertical(y);
-            if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) return false;
-            int off = layout.getOffsetForHorizontal(line, x);
-            ClickableSpan[] links = buffer.getSpans(off, off, ClickableSpan.class);
-            if (links == null || links.length == 0) return false;
-            links[0].onClick(widget);
-            return true;
+    /**
+     * 演职员标签重建后还原焦点：
+     * <ul>
+     *   <li>原本聚焦在某个人名标签上 → 在新标签中找同名者还原（元数据细化后同名标签必然还在）；
+     *       若该人已不在新列表中，则回落到 tvOverview（不把焦点丢到别人的人名标签上）；</li>
+     *   <li>原本没聚焦在人名标签上 → 只在页面此刻完全无焦点时才回落到 tvOverview，不打断用户。</li>
+     * </ul>
+     */
+    private void restorePersonFocus(String personName) {
+        boolean overviewUsable = tvOverview != null && tvOverview.getWindowToken() != null
+                && tvOverview.getVisibility() == View.VISIBLE;
+        if (!TextUtils.isEmpty(personName)) {
+            View target = findChipByName(personName);
+            if (target != null && target.requestFocus()) return;
+            if (overviewUsable) tvOverview.requestFocus();
+            return;
         }
-    };
+        if (overviewUsable && !currentFocusValid()) {
+            tvOverview.requestFocus();
+        }
+    }
+
+    /** 在演职员标签里按人名找 View（找不到返回 null）。 */
+    private View findChipByName(String name) {
+        if (TextUtils.isEmpty(name)) return null;
+        for (int r = 0; r < creditRows.size(); r++) {
+            List<View> row = creditRows.get(r);
+            if (row == null) continue;
+            for (int i = 0; i < row.size(); i++) {
+                View chip = row.get(i);
+                if (chip instanceof TextView && name.contentEquals(((TextView) chip).getText())) return chip;
+            }
+        }
+        return null;
+    }
+
+    /** 演职员区首个（首行首个）人名标签；无标签返回 null。 */
+    private View firstCreditChip() {
+        for (int r = 0; r < creditRows.size(); r++) {
+            List<View> row = creditRows.get(r);
+            if (row != null && !row.isEmpty()) return row.get(0);
+        }
+        return null;
+    }
+
+    /**
+     * 右栏按 ← 回左栏时的「就近」人名标签：与当前右栏焦点垂直中心最接近的 chip。
+     *
+     * <p>chip 位于左栏 ScrollView 的嵌套层级中，{@code getTop()} 是相对各自父容器的，
+     * 与右栏列表项不在同一坐标空间，不能直接比较；这里统一用 {@code getLocationOnScreen}
+     * 取屏幕坐标后再比垂直中心。若两侧都取不到有效坐标（尚未布局），退化为首行首个 chip。</p>
+     */
+    private View nearestCreditChip(View focused) {
+        if (creditRows.isEmpty()) return null;
+        boolean hasFocusY = false;
+        int focusCenterY = 0;
+        if (focused != null && focused.getHeight() > 0) {
+            int[] focusLoc = new int[2];
+            focused.getLocationOnScreen(focusLoc);
+            focusCenterY = focusLoc[1] + focused.getHeight() / 2;
+            hasFocusY = true;
+        }
+        View best = null;
+        int bestDelta = Integer.MAX_VALUE;
+        int[] chipLoc = new int[2];
+        for (int r = 0; r < creditRows.size(); r++) {
+            List<View> row = creditRows.get(r);
+            if (row == null) continue;
+            for (int i = 0; i < row.size(); i++) {
+                View chip = row.get(i);
+                if (chip == null || chip.getVisibility() != View.VISIBLE || chip.getHeight() <= 0) continue;
+                if (!hasFocusY) continue;
+                chip.getLocationOnScreen(chipLoc);
+                int delta = Math.abs(chipLoc[1] + chip.getHeight() / 2 - focusCenterY);
+                if (delta < bestDelta) {
+                    bestDelta = delta;
+                    best = chip;
+                }
+            }
+        }
+        return best != null ? best : firstCreditChip();
+    }
 
     /** 点击导演/主演：有 TMDB id 直接进人物页；无 id（本地库/seed 姓名）走 TMDB 反查后打开。 */
     private void onPersonLinkClick(final TmdbPersonRef ref) {
@@ -411,12 +595,11 @@ public class WorkDetailActivity extends BaseActivity {
         }
         final String name = PinText.safe(ref.name);
         if (name.isEmpty()) return;
-        if (name.equals(personLookupKey)) return; // 同名查询进行中：忽略重复点击
         if (!com.github.tvbox.osc.pin.tmdb.TmdbClient.available()) {
             Toast.makeText(mContext, "未配置 TMDB 凭据，无法查找该影人", Toast.LENGTH_SHORT).show();
             return;
         }
-        personLookupKey = name;
+        // v3.1.17：并发保护只靠 seq（同一人可能同时出现在导演/主演两行，不能用「同名进行中」拦截）
         final int seq = ++personLookupSeq;
         PinConfig.IO.execute(new Runnable() {
             @Override
@@ -436,7 +619,6 @@ public class WorkDetailActivity extends BaseActivity {
                     @Override
                     public void run() {
                         if (destroyed || isFinishing() || seq != personLookupSeq) return;
-                        personLookupKey = "";
                         TmdbPerson.Item picked = pickPersonByName(name, result);
                         if (picked != null) {
                             PersonEntry.open(mContext, picked.id, picked.pickName());
@@ -751,7 +933,7 @@ public class WorkDetailActivity extends BaseActivity {
         return focus != null && focus.getVisibility() == View.VISIBLE;
     }
 
-    // ---------------- 点源即播 ----------------
+    // ---------------- 点源 → 原版详情页 ----------------
 
     private void onChannelClicked(final ChannelEntry entry) {
         if (entry == null || destroyed || isFinishing()) return;
@@ -764,22 +946,18 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     /**
-     * 直接起播：电影（{@code meta.isMovie()}）保持挂 {@code EXTRA_AUTO_PLAY} 直接全屏起播；
-     * v3.1.4-A：剧集/综艺/动画/类型未知（workType 空或未知）不传 autoPlay/Flag/Index，
-     * 进入 DetailActivity 原版详情界面作为线路+剧集选择页（用户选集后再全屏）。
+     * v3.1.17：点击任意片源（电影/剧集/综艺/动画/类型未知一律相同）进入原版 {@code DetailActivity}：
+     * 左上小窗预览跟随 {@code SHOW_PREVIEW}（默认开）、右上影片信息简介、下方线路 tab 与选集网格，
+     * 由用户选线路/选集后再全屏起播；本页不再自动全屏起播（不再传 EXTRA_AUTO_PLAY /
+     * EXTRA_AUTO_PLAY_FLAG / EXTRA_AUTO_PLAY_INDEX / EXTRA_FROM_WORK_DETAIL）。
      */
     private void playDirect(ChannelEntry entry) {
         lastPlayedSourceKey = entry.sourceKey == null ? "" : entry.sourceKey;
-        boolean movie = meta != null && meta.isMovie();
         Intent intent = new Intent(mContext, DetailActivity.class);
         intent.putExtra("id", entry.vodId);
         intent.putExtra("sourceKey", entry.sourceKey);
         intent.putExtra("title", TextUtils.isEmpty(meta.title) ? entry.vodName : meta.title);
         intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
-        if (movie) {
-            intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY, true);
-        }
-        intent.putExtra(DetailActivity.EXTRA_FROM_WORK_DETAIL, true);
         startActivity(intent);
     }
 
@@ -788,7 +966,6 @@ public class WorkDetailActivity extends BaseActivity {
         destroyed = true;
         // v3.1.4：屏蔽在途人物反查回调
         personLookupSeq++;
-        personLookupKey = "";
         // 审查 S3：取消正在进行的频道匹配，注销观察者并清理超时
         if (currentMatch != null) {
             currentMatch.cancel();
@@ -796,6 +973,34 @@ public class WorkDetailActivity extends BaseActivity {
         }
         matchGeneration++;
         super.onDestroy();
+    }
+
+    /**
+     * v3.1.17：右栏列表按 ← 回左栏（兜底）。RecyclerView 在自身内部做焦点查找时不会沿用到
+     * 父级（rvChannels）的 nextFocusLeftId，故这里补一层：
+     * <ul>
+     *   <li>仅 ACTION_DOWN 且 {@code repeatCount == 0}（避免长按连发反复抢焦点）；</li>
+     *   <li>仅当焦点确实落在右栏列表时生效；</li>
+     *   <li>目标取「就近」人名标签（与当前右栏焦点垂直中心最接近者，见 {@link #nearestCreditChip(View)}）；</li>
+     *   <li>只有真的存在可聚焦标签且 requestFocus 成功才消费事件，否则交回系统默认处理。</li>
+     * </ul>
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0
+                && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT
+                && focusInChannelList()) {
+            View target = nearestCreditChip(currentFocusView());
+            if (target != null && target.requestFocus()) return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** 当前焦点 View（无焦点返回 null）。 */
+    private View currentFocusView() {
+        View root = getWindow() == null ? null : getWindow().getDecorView();
+        return root == null ? null : root.findFocus();
     }
 
     @Override

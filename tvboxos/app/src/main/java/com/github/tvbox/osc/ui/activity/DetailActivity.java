@@ -29,7 +29,6 @@ import androidx.fragment.app.FragmentContainerView;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearSmoothScroller;
-import androidx.recyclerview.widget.RecyclerView;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.chad.library.adapter.base.BaseViewHolder;
@@ -57,7 +56,6 @@ import com.github.tvbox.osc.util.SearchHelper;
 import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.util.SubtitleHelper;
-import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.lzy.okgo.OkGo;
 import com.orhanobut.hawk.Hawk;
@@ -101,13 +99,14 @@ public class DetailActivity extends BaseActivity {
     public static final String EXTRA_AUTO_PLAY = "autoPlay";
     public static final String EXTRA_AUTO_PLAY_FLAG = "autoPlayFlag";
     public static final String EXTRA_AUTO_PLAY_INDEX = "autoPlayIndex";
-    /** v3.1.3：来自 WorkDetailActivity 右栏的直接起播（返回直达简介页、禁自动换源、失败提示并返回）。 */
+    /**
+     * v3.1.3：来自 WorkDetailActivity 右栏的直接起播（返回直达简介页、禁自动换源、失败提示并返回）。
+     *
+     * @deprecated v3.1.17 起简介页右栏不再自动起播（统一进原版详情页），已无生产方；
+     * 常量保留仅供 {@code PlayFragment} 读取（其 {@code fromWorkDetail} 恒为 false，走原版分支）。
+     */
+    @Deprecated
     public static final String EXTRA_FROM_WORK_DETAIL = "fromWorkDetail";
-    private static final long DETAIL_LOAD_TIMEOUT_MS = 25000L;
-    private boolean fromWorkDetail = false;
-    /** v3.1.4-A：选择页模式（来自简介页右栏的非电影起播：原版详情界面作为线路+剧集选择页）。 */
-    private boolean selectionMode = false;
-    private boolean terminalFailureHandled = false;
     private boolean autoPlayPending = false;
     private String autoPlayFlag = "";
     private int autoPlayIndex = 0;
@@ -169,7 +168,7 @@ public class DetailActivity extends BaseActivity {
     private int selectedSeriesGroupPosition;
     private int GroupCount;
     private int qualityPosition;
-    // v3.1.4：占位值，实际值在 readIntentFlags() 按 selectionMode 赋值（init() 中先于 initView 调用）
+    // 左上小窗预览开关：v3.1.17 起统一跟随 SHOW_PREVIEW 设置（默认开），由 readIntentFlags() 在 initView 之前赋值
     boolean showPreview = true;
 
     private LinearSmoothScroller smoothScroller;
@@ -190,7 +189,7 @@ public class DetailActivity extends BaseActivity {
     @Override
     protected void init() {
         EventBus.getDefault().register(this);
-        // v3.1.4-A：intent 标记必须在 initView 之前读取（showPreview 由 selectionMode 决定）
+        // intent 标记必须在 initView 之前读取（showPreview 由 readIntentFlags() 统一赋值）
         readIntentFlags();
         initView();
         initViewModel();
@@ -198,9 +197,9 @@ public class DetailActivity extends BaseActivity {
     }
 
     /**
-     * v3.1.4-A：读取 intent 标记并推导页面形态。
-     * 来自简介页右栏且非电影（不传 autoPlay）= 选择页：showPreview 强制 false（点剧集/播放直接全屏，
-     * 不创建预览小窗）；电影保持 autoPlay 直接全屏；其它入口维持原 ShowPreview 设置。
+     * 读取 intent 标记：仅 autoPlay 三字段（兼容桩，v3.1.17 起无生产方，仅保留 applyAutoPlayOverride 能力）。
+     * <p>v3.1.17：原版详情页恢复 —— {@code showPreview} 统一跟随 {@code HawkConfig.SHOW_PREVIEW}（默认开），
+     * 不再由「来自简介页」推导选择页形态。</p>
      */
     private void readIntentFlags() {
         Intent intent = getIntent();
@@ -209,15 +208,12 @@ public class DetailActivity extends BaseActivity {
             autoPlayPending = bundle.getBoolean(EXTRA_AUTO_PLAY, false);
             autoPlayFlag = bundle.getString(EXTRA_AUTO_PLAY_FLAG, "");
             autoPlayIndex = bundle.getInt(EXTRA_AUTO_PLAY_INDEX, 0);
-            fromWorkDetail = bundle.getBoolean(EXTRA_FROM_WORK_DETAIL, false);
         } else {
             autoPlayPending = false;
             autoPlayFlag = "";
             autoPlayIndex = 0;
-            fromWorkDetail = false;
         }
-        selectionMode = fromWorkDetail && !autoPlayPending;
-        showPreview = selectionMode ? false : Hawk.get(HawkConfig.SHOW_PREVIEW, true);
+        showPreview = Hawk.get(HawkConfig.SHOW_PREVIEW, true);
     }
 
     private void initView() {
@@ -641,24 +637,7 @@ public class DetailActivity extends BaseActivity {
             }
         });
 
-        if (selectionMode) {
-            // v3.1.4-A 选择页收口：隐藏「快速搜索 / 切源」并修补焦点链（避免链到 GONE 控件）
-            if (tvQuickSearch != null) tvQuickSearch.setVisibility(View.GONE);
-            if (tvChangeSource != null) tvChangeSource.setVisibility(View.GONE);
-            if (tvPlay != null) {
-                tvPlay.setNextFocusUpId(R.id.mGridViewFlag);
-                tvPlay.setNextFocusDownId(R.id.mGridViewFlag);
-            }
-            if (mGridViewFlag != null) {
-                mGridViewFlag.setNextFocusUpId(R.id.tvPlay);
-                mGridViewFlag.setNextFocusRightId(R.id.mGridView);
-                mGridViewFlag.setNextFocusDownId(R.id.mGridView);
-            }
-            if (mGridView != null) mGridView.setNextFocusUpId(R.id.mGridViewFlag);
-        }
-        if (selectionMode) {
-            // 选择页：初始焦点等详情数据到达后由 focusSelectionOrDefault() 设置（不在数据前抢焦）
-        } else if (showPreview) {
+        if (showPreview) {
             llPlayerFragmentContainerBlock.requestFocus();
         } else {
             tvPlay.requestFocus();
@@ -734,7 +713,6 @@ public class DetailActivity extends BaseActivity {
             //更新播放地址
             setTextShow(tvPlayUrl, "播放地址：", vodInfo.seriesMap.get(vodInfo.playFlag).get(vodInfo.playIndex).url);
             Bundle bundle = new Bundle();
-            bundle.putBoolean(EXTRA_FROM_WORK_DETAIL, fromWorkDetail);
             //保存历史
             insertVod(firstsourceKey, vodInfo);
         //   insertVod(sourceKey, vodInfo);
@@ -957,9 +935,6 @@ public class DetailActivity extends BaseActivity {
                         && !("push_fallback".equals(absXml.sourceKey) && "push_agent".equals(sourceKey))) {
                     return;
                 }
-                if (!detailFallbackLoadingCandidate) {
-                    llLayout.removeCallbacks(detailLoadTimeout);
-                }
                 if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
                     boolean fallbackResult = detailFallbackLoadingCandidate;
                     if (detailFallbackLoadingCandidate) {
@@ -973,7 +948,6 @@ public class DetailActivity extends BaseActivity {
                     }
                     showSuccess();
                     if(!TextUtils.isEmpty(absXml.msg) && !absXml.msg.equals("数据列表")){
-                        if (failAndFinish(absXml.msg)) return;
                         resetDetailFallback();
                         Toast.makeText(DetailActivity.this, absXml.msg, Toast.LENGTH_SHORT).show();
                         showEmpty();
@@ -1064,7 +1038,6 @@ public class DetailActivity extends BaseActivity {
                         mGridViewFlag.scrollToPosition(flagScrollTo);
 
                         refreshList();
-                        if (selectionMode) focusSelectionOrDefault();
                         if (autoPlayNow) {
                             // v3.1.0（审查 S6/I4）：先 jumpToPlay() 创建/绑定 PlayFragment，再进全屏；
                             // 不再把 previewPlayerBlock 置 VISIBLE（全屏后它会遮挡播放器并抢焦点）
@@ -1126,7 +1099,7 @@ public class DetailActivity extends BaseActivity {
             if (fallbackCandidates instanceof ArrayList) {
                 cacheDetailFallbackCandidates(vod_name, (ArrayList<Movie.Video>) fallbackCandidates);
             }
-            // v3.1.4-A：autoPlay/fromWorkDetail/selectionMode/showPreview 已由 readIntentFlags() 统一读取
+            // v3.1.17：autoPlay 三字段（兼容桩）与 showPreview 已由 readIntentFlags() 统一读取
             loadDetail(bundle.getString("id", null), bundle.getString("sourceKey", ""));
         }
     }
@@ -1149,10 +1122,6 @@ public class DetailActivity extends BaseActivity {
         if (!fallback) {
             showLoading();
         }
-        if (fromWorkDetail && !fallback) {
-            llLayout.removeCallbacks(detailLoadTimeout);
-            llLayout.postDelayed(detailLoadTimeout, DETAIL_LOAD_TIMEOUT_MS);
-        }
         if (fallback && detailFallbackActive) {
             llLayout.removeCallbacks(detailFallbackDetailTimeout);
             llLayout.postDelayed(detailFallbackDetailTimeout, DETAIL_FALLBACK_DETAIL_TIMEOUT_MS);
@@ -1166,40 +1135,15 @@ public class DetailActivity extends BaseActivity {
         }
     }
 
-    private final Runnable detailLoadTimeout = new Runnable() {
-        @Override
-        public void run() {
-            if (fromWorkDetail && vodInfo == null) {
-                failAndFinish("获取详情超时");
-            }
-        }
-    };
-
     /**
-     * v3.1.3：简介页右栏直接起播入口的统一失败出口：Toast 可读原因并结束本页（返回简介页重选片源）。
-     * 其它入口返回 false，保持原逻辑零变化。
+     * v3.1.17：原版详情页恢复后的兼容桩 —— 简介页右栏不再自动起播，本回调恒返回 false
+     * （{@code PlayFragment} 在所有线路均失败时调用；返回 false 表示由 PlayFragment 走原版提示逻辑）。
      */
-    private boolean failAndFinish(String reason) {
-        if (!fromWorkDetail || isFinishing()) return false;
-        if (terminalFailureHandled) return true;
-        terminalFailureHandled = true;
-        if (llLayout != null) llLayout.removeCallbacks(detailLoadTimeout);
-        // 审查 I5：失败原因统一走 friendlyError，避免把 HTML/JSON/超长原文直接 Toast 给用户
-        String msg = PinText.friendlyError(reason, "该片源无法播放");
-        Toast.makeText(DetailActivity.this, msg, Toast.LENGTH_SHORT).show();
-        finish();
-        return true;
-    }
-
-    /** v3.1.3：PlayFragment 在所有线路均失败时回调；仅本入口生效（Toast 并结束回简介页）。 */
     public boolean handlePlaybackTerminalFailure(String reason) {
-        if (!fromWorkDetail) return false;
-        failAndFinish(TextUtils.isEmpty(reason) ? "该片源所有线路都无法播放" : reason);
-        return true;
+        return false;
     }
 
     private void handleEmptyDetail(AbsXml data) {
-        if (failAndFinish(TextUtils.isEmpty(data == null ? null : data.msg) ? "获取详情失败" : data.msg)) return;
         boolean shouldFinish = data != null && !TextUtils.isEmpty(data.msg);
         if (shouldFinish || fromCollect) {
             resetDetailFallback();
@@ -1213,7 +1157,6 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void handleNoPlayableDetail() {
-        if (failAndFinish("该片源暂无播放列表")) return;
         if (detailFallbackActive) {
             detailFallbackLoadingCandidate = false;
             loadNextDetailFallbackSource();
@@ -1223,25 +1166,16 @@ public class DetailActivity extends BaseActivity {
     }
 
     public boolean startDetailFallbackAfterLinesExhausted() {
-        if (fromWorkDetail) return false;
         return startDetailFallback(false);
     }
 
     private void startDetailFallbackFromMenu() {
-        if (fromWorkDetail) {
-            Toast.makeText(this, "当前片源不可切换", Toast.LENGTH_SHORT).show();
-            return;
-        }
         if (!startDetailFallback(true)) {
             Toast.makeText(this, "暂无可切换的片源", Toast.LENGTH_SHORT).show();
         }
     }
 
     private boolean startDetailFallback(boolean manual) {
-        if (fromWorkDetail) {
-            if (!manual) failAndFinish("该片源无法播放");
-            return false;
-        }
         SourceBean currentSource = ApiConfig.get().getSource(sourceKey);
         if (isFinishing() || currentSource == null || !currentSource.isChangeable()) {
             return false;
@@ -2030,7 +1964,6 @@ public class DetailActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
-        if (llLayout != null) llLayout.removeCallbacks(detailLoadTimeout);
         resetDetailFallback();
         super.onDestroy();
         try {
@@ -2054,79 +1987,8 @@ public class DetailActivity extends BaseActivity {
         super.onSaveInstanceState(outState);
     }
 
-    /** v3.1.4-A：选择页初始焦点（详情数据到达后）：线路 tab → 当前剧集网格 → 播放按钮兜底。 */
-    private void focusSelectionOrDefault() {
-        if (!selectionMode || isFinishing() || llLayout == null) return;
-        final int[] tries = {0};
-        final Runnable r = new Runnable() {
-            @Override
-            public void run() {
-                if (isFinishing() || vodInfo == null) return;
-                if (focusAlreadyInSelection()) return;
-                try {
-                    if (focusSeriesFlagOrGrid()) return;
-                    if (tries[0]++ < 3) {
-                        llLayout.postDelayed(this, 90);
-                        return;
-                    }
-                    if (tvPlay != null && tvPlay.getVisibility() == View.VISIBLE && tvPlay.requestFocus()) return;
-                    if (mGridViewFlag != null && mGridViewFlag.getVisibility() == View.VISIBLE) {
-                        mGridViewFlag.requestFocus();
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-        };
-        llLayout.postDelayed(r, 80);
-    }
-
-    /** 优先聚焦线路 tab（mGridViewFlag）首项，其次当前剧集网格 playIndex；均未布局返回 false 供重试。 */
-    private boolean focusSeriesFlagOrGrid() {
-        if (mGridViewFlag != null && mGridViewFlag.getVisibility() == View.VISIBLE
-                && mGridViewFlag.getAdapter() != null && mGridViewFlag.getAdapter().getItemCount() > 0) {
-            mGridViewFlag.setSelectedPosition(0);
-            RecyclerView.ViewHolder vh = mGridViewFlag.findViewHolderForAdapterPosition(0);
-            View child = vh == null ? null : vh.itemView;
-            if (child != null && child.requestFocus()) return true;
-        }
-        if (mGridView != null && mGridView.getVisibility() == View.VISIBLE && seriesAdapter != null
-                && !seriesAdapter.getData().isEmpty()) {
-            int idx = Math.max(0, Math.min(vodInfo.playIndex, seriesAdapter.getData().size() - 1));
-            mGridView.setSelectedPosition(idx);
-            RecyclerView.ViewHolder vh = mGridView.findViewHolderForAdapterPosition(idx);
-            View child = vh == null ? null : vh.itemView;
-            if (child != null && child.requestFocus()) return true;
-            try {
-                mGridView.setSelection(idx);
-            } catch (Throwable ignored) {
-            }
-            return false;
-        }
-        return false;
-    }
-
-    /** 焦点是否已落在选集区（线路 tab / 剧集网格），是则不打断用户操作。 */
-    private boolean focusAlreadyInSelection() {
-        View root = getWindow() == null ? null : getWindow().getDecorView();
-        View focus = root == null ? null : root.findFocus();
-        if (focus == null) return false;
-        View cur = focus;
-        while (cur != null) {
-            if (cur == mGridView || cur == mGridViewFlag) return true;
-            if (!(cur.getParent() instanceof View)) break;
-            cur = (View) cur.getParent();
-        }
-        return false;
-    }
-
     @Override
     public void onBackPressed() {
-        // 审查 O-DTL-01 / v3.1.4-A：右栏直接起播/选择页入口的返回分支提到最前，直接 finish 回简介页；
-        // 全屏播放按返回同样一次 finish（不再先经过原版详情页）
-        if (fromWorkDetail) {
-            finish();
-            return;
-        }
         if (fullWindows) {
             if (playFragment.onBackPressed())
                 return;

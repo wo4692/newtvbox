@@ -93,25 +93,38 @@
                     android:textColor="@color/color_FFFFFF"
                     android:textSize="@dimen/ts_20" />
 
-                <TextView
-                    android:id="@+id/tvDirectors"
+                <!-- v3.1.17：演职员（导演 / 主演）可聚焦超链接标签区。
+                     每个角色容器由 WorkDetailActivity.bindPersonRow() 动态填充「角色标签 + 人名标签」，
+                     行内标签会按左栏宽度自动折行（每个折行是容器内的一个横向 LinearLayout）；
+                     无数据时容器整体 GONE。容器常驻 XML 便于 bindViews 固定 id。 -->
+                <LinearLayout
+                    android:id="@+id/llCredits"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/vs_10"
                     android:focusable="false"
-                    android:maxLines="2"
-                    android:textColor="@color/color_BBFFFFFF"
-                    android:textSize="@dimen/ts_18" />
+                    android:focusableInTouchMode="false"
+                    android:orientation="vertical">
 
-                <TextView
-                    android:id="@+id/tvCast"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/vs_5"
-                    android:focusable="false"
-                    android:maxLines="3"
-                    android:textColor="@color/color_BBFFFFFF"
-                    android:textSize="@dimen/ts_18" />
+                    <LinearLayout
+                        android:id="@+id/llDirectors"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/vs_10"
+                        android:focusable="false"
+                        android:focusableInTouchMode="false"
+                        android:orientation="vertical"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/llCast"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/vs_6"
+                        android:focusable="false"
+                        android:focusableInTouchMode="false"
+                        android:orientation="vertical"
+                        android:visibility="gone" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/tvOriginNote"
@@ -153,7 +166,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/vs_5"
             android:focusable="false"
-            android:text="点击片源直接播放"
+            android:text="点击片源进入详情页选择线路播放"
             android:textColor="@color/color_6CFFFFFF"
             android:textSize="@dimen/ts_16" />
 
