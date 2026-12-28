@@ -47,18 +47,26 @@ public final class DiscoverFilterBuilder {
         int animationMode = animationSelected ? 1 : 0;
         List<Integer> genreIds = TmdbGenreZh.ids(genreChannel, s.pinGenreMask);
         genreIds.remove(Integer.valueOf(DiscoverParser.GENRE_ANIMATION));
+
+        int channelMask = movie ? LocalFilterQuery.CH_MOVIE : LocalFilterBuilder.channelOfTypeRow(s);
+        if (!movie && channelMask == (LocalFilterQuery.CH_SERIES | LocalFilterQuery.CH_ANIME)) {
+            // 电视剧频道排除综艺题材（10764/10767/10763）；先剔除用户勾选的冲突题材，
+            // 避免 with_genres 与 without_genres 同时包含同一 id 导致必然空结果
+            genreIds.removeAll(VARIETY_GENRES);
+        }
         if (!genreIds.isEmpty()) b.withGenres(genreIds);
 
         // 2) 频道（仅电视分类有「类型」行）；未勾选动画时默认排除 16（纯竖线 OR NOT）
         List<Integer> withoutGenres = new ArrayList<>();
         if (animationMode == 0) withoutGenres.add(DiscoverParser.GENRE_ANIMATION);
         if (!movie) {
-            int channelMask = LocalFilterBuilder.channelOfTypeRow(s);
             if (channelMask == LocalFilterQuery.CH_VARIETY) {
                 if (genreIds.isEmpty() && animationMode == 0) {
+                    // 仅综艺频道、未勾动画、无其它题材：with_genres 纯竖线 OR（10764|10767|10763）
                     b.withGenresOr(VARIETY_GENRES);
                 } else {
-                    // 综艺频道 + 题材多选：服务端用 with_genres AND，客户端校验综艺归属，互不覆盖
+                    // 综艺频道 + 题材多选或勾选动画：服务端走 with_genres AND，客户端校验综艺归属；
+                    // 避免 withGenresOr(竖线) 与 withGenresAnd(逗号) 混用导致 TMDB 解析错
                     b.varietyChannel(true);
                 }
             } else if (channelMask == (LocalFilterQuery.CH_SERIES | LocalFilterQuery.CH_ANIME)) {

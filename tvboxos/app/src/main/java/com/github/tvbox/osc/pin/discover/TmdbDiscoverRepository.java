@@ -9,9 +9,12 @@ import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -50,27 +53,36 @@ public final class TmdbDiscoverRepository {
 
     private static final int MEM_MAX = 64;
     private static final long MEM_TTL_MS = TimeUnit.MINUTES.toMillis(10);
-    private static final int ORIGIN_MEM_MAX = 2000;
-    /** 「国外」详情补取阶段总时限，超时后未完成的条目保守保留（别漏掉）。 */
+    private static final int DETAIL_MEM_MAX = 2000;
+    /** 详情事实缓存 TTL（过期后从 30 天磁盘缓存或网络重读，避免长期驻留无过期数据）。 */
+    private static final long DETAIL_TTL_MS = TimeUnit.MINUTES.toMillis(10);
+    /** 详情补取阶段总时限（4 并发 / 15s 上限），超时后未完成条目按严格动画谓词剔除。 */
     private static final long ORIGIN_PHASE_TIMEOUT_MS = 15000L;
-    /** origin_country 详情请求失败短时负缓存，避免重复请求风暴；失败仍保守保留条目。 */
+    /** 详情请求真实失败 / genres 缺失的短时负缓存，避免重复请求风暴；30s 后允许重取。 */
     private static final long ORIGIN_NEG_TTL_MS = TimeUnit.SECONDS.toMillis(30);
+    /** 主动取消后 join 在途详情任务的等待上限，确保无任务再写回 item。 */
+    private static final long CANCEL_JOIN_TIMEOUT_MS = 2000L;
     /** M7：单次 runPage 最多连拉的网络页 / 总耗时上限，超出交付已取条目并允许下次触底续拉。 */
     private static final int MAX_NETWORK_PAGES_PER_CALL = 20;
     private static final long RUN_PAGE_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(60);
 
     private static final ExecutorService DISCOVER_IO = daemonSingle("tmdb-discover");
-    /** 轻量 origin_country 详情请求固定 4 并发，避免瞬时大量请求。 */
+    /** 轻量详情（origin_country + genres）请求固定 4 并发，避免瞬时大量请求。 */
     private static final ExecutorService ORIGIN_IO = daemonFixed(4, "tmdb-origin");
 
     private static final Object LOCK = new Object();
     private static final Object MEM_LOCK = new Object();
+    /** item 字段写回与 runPage 严格 accept 之间的同步锁，消除取消/超时写回竞态。 */
+    private static final Object ITEM_LOCK = new Object();
     private static final LinkedHashMap<String, MemJson> MEM_LRU =
             new LinkedHashMap<String, MemJson>(16, 0.75f, true);
-    private static final LinkedHashMap<String, List<String>> ORIGIN_LRU =
-            new LinkedHashMap<String, List<String>>(64, 0.75f, true);
-    private static final LinkedHashMap<String, Long> ORIGIN_NEG_LRU =
+    private static final LinkedHashMap<String, DetailCache> DETAIL_LRU =
+            new LinkedHashMap<String, DetailCache>(64, 0.75f, true);
+    private static final LinkedHashMap<String, Long> DETAIL_NEG_LRU =
             new LinkedHashMap<String, Long>(64, 0.75f, true);
+    /** 正在执行 detailFacts 的 ORIGIN_IO 线程，取消时主动 cancel 其 OkHttp Call。 */
+    private static final Set<Thread> DETAIL_WORKERS =
+            Collections.newSetFromMap(new ConcurrentHashMap<Thread, Boolean>());
 
     private static long epoch = 0;
     private static DiscoverCursor cursor;
@@ -113,6 +125,16 @@ public final class TmdbDiscoverRepository {
         }
     }
 
+    private static final class DetailCache {
+        final TmdbClient.DetailFacts facts;
+        final long expireAt;
+
+        DetailCache(TmdbClient.DetailFacts facts, long expireAt) {
+            this.facts = facts;
+            this.expireAt = expireAt;
+        }
+    }
+
     /** 取消在途请求并作废旧游标（筛选条件变更 / 下拉刷新 / 页面销毁时调用）。 */
     public static void cancel() {
         synchronized (LOCK) {
@@ -123,8 +145,11 @@ public final class TmdbDiscoverRepository {
     private static void cancelLocked() {
         epoch++;
         cursor = null;
+        // 主动 cancel 所有在途详情请求（OkHttp execute() 不响应 interrupt）
+        TmdbClient.cancelCalls(new ArrayList<Thread>(DETAIL_WORKERS));
         Thread t = worker;
         if (t != null && t != Thread.currentThread()) {
+            TmdbClient.cancelCall(t);
             try {
                 t.interrupt();
             } catch (Throwable ignored) {
@@ -132,11 +157,12 @@ public final class TmdbDiscoverRepository {
         }
     }
 
-    /** M8：清内存页缓存与 origin 负缓存（下拉刷新 / 筛选条件变更时调用，避免刷新仍见旧页）。 */
+    /** M8：清内存页缓存、详情事实缓存与详情负缓存（下拉刷新 / 筛选条件变更时调用，避免刷新仍见旧页）。 */
     public static void invalidate() {
         synchronized (MEM_LOCK) {
             MEM_LRU.clear();
-            ORIGIN_NEG_LRU.clear();
+            DETAIL_LRU.clear();
+            DETAIL_NEG_LRU.clear();
         }
     }
 
@@ -153,7 +179,11 @@ public final class TmdbDiscoverRepository {
             if (uiPage <= 1) {
                 cancelLocked();
                 cursor = new DiscoverCursor(query);
-            } else if (cursor == null || !cursor.signature.equals(query.signature())) {
+            } else if (cursor == null) {
+                // 其它实例 cancel() 作废了全局游标：回调取消异常复位 loading，不误报错误
+                postCanceled(cb);
+                return;
+            } else if (!cursor.signature.equals(query.signature())) {
                 post(cb, null, new PinException("筛选条件已更新，请重试", false, 0));
                 return;
             }
@@ -184,6 +214,7 @@ public final class TmdbDiscoverRepository {
         Thread.interrupted();
         if (!isCurrent(myEpoch)) {
             worker = null;
+            postCanceled(cb);
             return;
         }
         List<TmdbVideoItem> out = new ArrayList<>();
@@ -205,38 +236,55 @@ public final class TmdbDiscoverRepository {
                     json = TmdbClient.discover(c.query.path, c.query.params(tmdbPage));
                     memPut(c.signature + "|p" + tmdbPage, json);
                 }
-                if (!isCurrent(myEpoch)) return;
+                if (!isCurrent(myEpoch)) {
+                    postCanceled(cb);
+                    return;
+                }
                 DiscoverParser.Page parsed = DiscoverParser.parse(json, c.query, c.seenIds);
                 int rawCount = json.optJSONArray("results") == null
                         ? 0 : json.optJSONArray("results").length();
                 c.onPage(tmdbPage, parsed.totalPages, rawCount);
-                if (c.query.requiresOriginCountry() && !parsed.items.isEmpty()) {
+                if (needsDetailFill(c.query) && !parsed.items.isEmpty()) {
                     try {
-                        fillOriginCountries(parsed.items, c.query.movie, myEpoch);
+                        fillDetails(parsed.items, c.query, myEpoch);
                     } catch (Throwable ignored) {
-                        // 详情补取异常不得清空已 accept 的项，保守保留（别漏掉）
+                        // 详情补取异常：后续 accept 严格剔除 genre_ids 仍缺失的条目，国家维度仍保守保留
                     }
-                    if (!isCurrent(myEpoch)) return;
                 }
-                for (TmdbVideoItem item : parsed.items) {
-                    if (DiscoverParser.accept(item, c.query)) {
-                        c.buffer.addLast(item);
-                    } else {
-                        c.seenIds.remove(DiscoverParser.keyOf(item));
+                // 与详情写回同锁；fillDetails 已 join 全部 futures，此处不会再有并发写回
+                synchronized (ITEM_LOCK) {
+                    if (!isCurrent(myEpoch)) {
+                        postCanceled(cb);
+                        return;
+                    }
+                    for (TmdbVideoItem item : parsed.items) {
+                        // 详情补取后二次 accept：动画严格优先，genre_ids 缺失/补取失败者不进 buffer 且从 seenIds 清除
+                        if (DiscoverParser.accept(item, c.query)) {
+                            c.buffer.addLast(item);
+                        } else {
+                            c.seenIds.remove(DiscoverParser.keyOf(item));
+                        }
                     }
                 }
             }
             c.drain(out, limit - out.size());
         } catch (PinException pe) {
-            error = pe;
-            restoreOut(c, out);
+            error = pe.canceled ? null : pe;
+            if (!pe.canceled) restoreOut(c, out);
         } catch (Throwable th) {
             error = new PinException("筛选加载失败", th, true);
             restoreOut(c, out);
         } finally {
             worker = null;
         }
-        if (!isCurrent(myEpoch)) return;
+        if (!isCurrent(myEpoch)) {
+            postCanceled(cb);
+            return;
+        }
+        if (error != null && error.canceled) {
+            postCanceled(cb);
+            return;
+        }
         // M3：失败时 out 已回插 buffer，不交付结果，由下次触底/下拉重试先消费，不重复不遗漏
         post(cb, error == null
                 ? new PageResult(out, c.atEnd(), c.hitPageCap)
@@ -257,76 +305,140 @@ public final class TmdbDiscoverRepository {
         }
     }
 
+    /** 是否需要补取详情（客户端国家校验 / 动画位校验，后者用于 genre_ids 缺失时按详情 genres 再判定）。 */
+    private static boolean needsDetailFill(DiscoverQuery query) {
+        return query.requiresOriginCountry()
+                || query.animationMode == 0 || query.animationMode == 1;
+    }
+
     /**
-     * 任何需要客户端国家校验的 query（单国 / 华语 / 欧美 / 国外 / 其它）逐条补取 origin_country：
-     * 电影 discover 不带该字段，TV 仅在自带数组缺失时补取；
-     * 请求失败 / 超时 / 无数据时保守保留，遵循「别漏掉」，并对失败结果做 30s 负缓存。
+     * 对缺失 origin_country / genre_ids 的条目逐条补取同一份轻量详情：
+     * 电影 discover 不带 origin_country，TV 仅在自带数组缺失时补取；
+     * genre_ids 缺失时按详情 genres 兜底判定动画。
+     * <p>线程安全契约：网络返回后再校验 epoch，写回 item 与缓存均持 {@link #ITEM_LOCK}；
+     * 取消主动 cancel OkHttp Call，取消异常不写负缓存；方法返回前 join 全部 futures，
+     * 保证 runPage 严格 accept 不会再与写回竞态。国家维度失败/超时仍保守保留（「别漏掉」），
+     * 动画维度若详情失败或为空由二次 accept 严格丢弃；真实失败/genres 缺失仅 30s 短时负缓存。</p>
      */
-    private static void fillOriginCountries(List<TmdbVideoItem> items, boolean movie, long myEpoch) {
+    private static void fillDetails(List<TmdbVideoItem> items, DiscoverQuery query, long myEpoch) {
+        final boolean movie = query.movie;
+        final boolean needCountry = query.requiresOriginCountry();
+        final boolean needGenre = query.animationMode == 0 || query.animationMode == 1;
         List<Future<?>> futures = new ArrayList<>();
         long deadline = System.currentTimeMillis() + ORIGIN_PHASE_TIMEOUT_MS;
         for (int i = 0; i < items.size(); i++) {
             final TmdbVideoItem item = items.get(i);
             if (item == null || item.tmdbId <= 0) continue;
-            if (item.originCountry != null && !item.originCountry.isEmpty()) continue;
+            final boolean wantCountry = needCountry && isEmpty(item.originCountry);
+            final boolean wantGenre = needGenre && isEmpty(item.genreIds);
+            if (!wantCountry && !wantGenre) continue;
             String key = (movie ? "movie" : "tv") + ":" + item.tmdbId;
-            List<String> cached = originMemGet(key);
-            if (cached != null && !cached.isEmpty()) {
-                item.originCountry = cached;
+            TmdbClient.DetailFacts cached = detailMemGet(key);
+            if (cached != null) {
+                synchronized (ITEM_LOCK) {
+                    if (!isCurrent(myEpoch)) return;
+                    applyFacts(item, cached, wantCountry, wantGenre);
+                }
                 continue;
             }
-            if (originNegActive(key)) continue; // 30s 负缓存：保留空列表 → accept() 保守保留
+            if (detailNegActive(key)) continue; // 30s 短时负缓存：到期后允许重取，不永久阻断国家/动画补取
             final long id = item.tmdbId;
-            final boolean isMovie = movie;
             final String cacheKey = key;
             futures.add(ORIGIN_IO.submit(new Runnable() {
                 @Override
                 public void run() {
-                    if (!isCurrent(myEpoch)) return;
+                    final Thread self = Thread.currentThread();
+                    DETAIL_WORKERS.add(self);
                     try {
-                        List<String> codes = TmdbClient.originCountry(id, isMovie);
-                        if (codes != null && !codes.isEmpty()) {
-                            item.originCountry = codes;
-                            originMemPut(cacheKey, codes);
-                            originMemRemoveNeg(cacheKey);
-                        } else {
-                            originMemPutNeg(cacheKey);
+                        if (!isCurrent(myEpoch)) return;
+                        TmdbClient.DetailFacts facts;
+                        try {
+                            facts = TmdbClient.detailFacts(id, movie);
+                        } catch (PinException pe) {
+                            // 区分取消与真实失败：取消绝不写负缓存，避免续页跳过补取连国家维度也漏片
+                            if (!pe.canceled && isCurrent(myEpoch)) detailMemPutNeg(cacheKey);
+                            return;
+                        } catch (Throwable ignored) {
+                            if (isCurrent(myEpoch)) detailMemPutNeg(cacheKey);
+                            return;
                         }
-                    } catch (Throwable ignored) {
-                        // 请求失败/无数据：保留空列表 → accept() 保守保留该条目，并短时负缓存
-                        originMemPutNeg(cacheKey);
+                        // 网络返回后再校验代际，与 runPage 严格 accept 同锁写回
+                        synchronized (ITEM_LOCK) {
+                            if (!isCurrent(myEpoch)) return;
+                            if (facts == null || (facts.originCountry.isEmpty() && facts.genreIds.isEmpty())) {
+                                detailMemPutNeg(cacheKey);
+                                return;
+                            }
+                            applyFacts(item, facts, wantCountry, wantGenre);
+                            if (facts.genreIds.isEmpty()) {
+                                // 有国家无 genres：不入长期 LRU，短时负缓存后允许重取
+                                detailMemPutNeg(cacheKey);
+                            } else {
+                                detailMemPut(cacheKey, facts);
+                                detailMemRemoveNeg(cacheKey);
+                            }
+                        }
+                    } finally {
+                        DETAIL_WORKERS.remove(self);
                     }
                 }
             }));
         }
+        boolean canceled = false;
         for (Future<?> f : futures) {
-            if (!isCurrent(myEpoch)) {
+            if (canceled || !isCurrent(myEpoch) || System.currentTimeMillis() >= deadline) {
                 cancelFutures(futures);
-                return;
+                canceled = true;
+            } else {
+                long remain = deadline - System.currentTimeMillis();
+                try {
+                    f.get(remain, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException te) {
+                    cancelFutures(futures);
+                    canceled = true;
+                } catch (Throwable ignored) {
+                    // 单条失败不影响其它条目
+                }
             }
-            long remain = deadline - System.currentTimeMillis();
-            if (remain <= 0) {
-                cancelFutures(futures);
-                return;
-            }
-            try {
-                f.get(remain, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException te) {
-                cancelFutures(futures);
-                return;
-            } catch (Throwable ignored) {
-                // 单条失败不影响其它条目
+        }
+        if (canceled) {
+            // 主动 cancel OkHttp Call 后有限 join，确保返回后无任务再写 item
+            for (Future<?> f : futures) {
+                try {
+                    f.get(CANCEL_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
 
+    private static void applyFacts(TmdbVideoItem item, TmdbClient.DetailFacts facts,
+                                   boolean wantCountry, boolean wantGenre) {
+        if (wantCountry && isEmpty(item.originCountry)) {
+            item.originCountry = new ArrayList<>(facts.originCountry);
+        }
+        if (wantGenre && isEmpty(item.genreIds)) {
+            item.genreIds = new ArrayList<>(facts.genreIds);
+        }
+    }
+
+    private static boolean isEmpty(List<?> list) {
+        return list == null || list.isEmpty();
+    }
+
     private static void cancelFutures(List<Future<?>> futures) {
+        TmdbClient.cancelCalls(new ArrayList<Thread>(DETAIL_WORKERS));
         for (Future<?> f : futures) {
             try {
                 f.cancel(true);
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static void postCanceled(final Callback cb) {
+        if (cb == null) return;
+        post(cb, null, PinException.canceled());
     }
 
     private static void post(final Callback cb, final PageResult result, final PinException error) {
@@ -361,48 +473,55 @@ public final class TmdbDiscoverRepository {
         }
     }
 
-    private static List<String> originMemGet(String key) {
+    private static TmdbClient.DetailFacts detailMemGet(String key) {
         synchronized (MEM_LOCK) {
-            return ORIGIN_LRU.get(key);
-        }
-    }
-
-    private static void originMemPut(String key, List<String> codes) {
-        if (codes == null || codes.isEmpty()) return;
-        synchronized (MEM_LOCK) {
-            if (ORIGIN_LRU.size() >= ORIGIN_MEM_MAX) {
-                Map.Entry<String, List<String>> oldest = ORIGIN_LRU.entrySet().iterator().next();
-                if (oldest != null) ORIGIN_LRU.remove(oldest.getKey());
+            DetailCache e = DETAIL_LRU.get(key);
+            if (e == null) return null;
+            if (System.currentTimeMillis() > e.expireAt) {
+                DETAIL_LRU.remove(key);
+                return null;
             }
-            ORIGIN_LRU.put(key, codes);
+            return e.facts;
         }
     }
 
-    private static boolean originNegActive(String key) {
+    private static void detailMemPut(String key, TmdbClient.DetailFacts facts) {
+        // 仅有国家而无 genres 的 facts 不得进长期缓存，否则后续页永久跳过补取并被严格动画谓词丢弃
+        if (facts == null || facts.genreIds.isEmpty()) return;
         synchronized (MEM_LOCK) {
-            Long expireAt = ORIGIN_NEG_LRU.get(key);
+            if (DETAIL_LRU.size() >= DETAIL_MEM_MAX) {
+                Map.Entry<String, DetailCache> oldest = DETAIL_LRU.entrySet().iterator().next();
+                if (oldest != null) DETAIL_LRU.remove(oldest.getKey());
+            }
+            DETAIL_LRU.put(key, new DetailCache(facts, System.currentTimeMillis() + DETAIL_TTL_MS));
+        }
+    }
+
+    private static boolean detailNegActive(String key) {
+        synchronized (MEM_LOCK) {
+            Long expireAt = DETAIL_NEG_LRU.get(key);
             if (expireAt == null) return false;
             if (System.currentTimeMillis() > expireAt) {
-                ORIGIN_NEG_LRU.remove(key);
+                DETAIL_NEG_LRU.remove(key);
                 return false;
             }
             return true;
         }
     }
 
-    private static void originMemPutNeg(String key) {
+    private static void detailMemPutNeg(String key) {
         synchronized (MEM_LOCK) {
-            if (ORIGIN_NEG_LRU.size() >= ORIGIN_MEM_MAX) {
-                Map.Entry<String, Long> oldest = ORIGIN_NEG_LRU.entrySet().iterator().next();
-                if (oldest != null) ORIGIN_NEG_LRU.remove(oldest.getKey());
+            if (DETAIL_NEG_LRU.size() >= DETAIL_MEM_MAX) {
+                Map.Entry<String, Long> oldest = DETAIL_NEG_LRU.entrySet().iterator().next();
+                if (oldest != null) DETAIL_NEG_LRU.remove(oldest.getKey());
             }
-            ORIGIN_NEG_LRU.put(key, System.currentTimeMillis() + ORIGIN_NEG_TTL_MS);
+            DETAIL_NEG_LRU.put(key, System.currentTimeMillis() + ORIGIN_NEG_TTL_MS);
         }
     }
 
-    private static void originMemRemoveNeg(String key) {
+    private static void detailMemRemoveNeg(String key) {
         synchronized (MEM_LOCK) {
-            ORIGIN_NEG_LRU.remove(key);
+            DETAIL_NEG_LRU.remove(key);
         }
     }
 

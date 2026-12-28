@@ -12,11 +12,14 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.Call;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -41,6 +44,27 @@ public final class TmdbClient {
     /** v3.1.4：/search/multi 仅取第 1 页（低延迟/限流友好，不做翻页）。 */
     public static final int MULTI_MAX_PAGE = 1;
     private static volatile OkHttpClient sClient;
+    /** 在途 OkHttp Call 按执行线程登记，供 discover 代际取消/超时主动中断阻塞的 execute()。 */
+    private static final ConcurrentHashMap<Thread, Call> ACTIVE_CALLS =
+            new ConcurrentHashMap<Thread, Call>();
+
+    /** 主动取消指定线程上的在途 HTTP 请求（不影响其它线程，如搜索链路）。 */
+    public static void cancelCall(Thread thread) {
+        if (thread == null) return;
+        Call call = ACTIVE_CALLS.remove(thread);
+        if (call != null) {
+            try {
+                call.cancel();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** 主动取消一组线程上的在途 HTTP 请求。 */
+    public static void cancelCalls(Collection<Thread> threads) {
+        if (threads == null) return;
+        for (Thread t : threads) cancelCall(t);
+    }
 
     private TmdbClient() {
     }
@@ -118,14 +142,20 @@ public final class TmdbClient {
         return getJson(url.build().toString(), skipDisk ? null : rawKey.toString());
     }
 
+    /** 轻量详情事实：同一次请求同时取 origin_country 与 genres.id，避免重复网络请求。 */
+    public static final class DetailFacts {
+        public final List<String> originCountry = new ArrayList<>();
+        public final List<Integer> genreIds = new ArrayList<>();
+    }
+
     /**
-     * 仅取详情中的 {@code origin_country}（轻量请求，只带 {@code language=en-US}、不带 append_to_response）。
+     * 取详情中的 {@code origin_country} 与 {@code genres.id}（轻量请求，只带 {@code language=en-US}、
+     * 不带 append_to_response）。
      * <p>/discover/movie 的 results 不含 origin_country，电影国家维度客户端精确校验需逐条补取；
+     * {@code genre_ids} 缺失时也可由详情 genres 兜底判定动画；
      * 缓存键 {@code origin-country:<movie|tv>:<id>}，失败不缓存。</p>
-     *
-     * @return 国家代码列表；解析失败返回空列表（调用方保守保留）
      */
-    public static List<String> originCountry(long id, boolean movie) throws PinException {
+    public static DetailFacts detailFacts(long id, boolean movie) throws PinException {
         if (!available()) throw new PinException("TMDB 未启用", false, 0);
         if (id <= 0) throw new PinException("TMDB id 非法", false, 0);
         String path = (movie ? "/movie/" : "/tv/") + id;
@@ -133,7 +163,29 @@ public final class TmdbClient {
         url.addQueryParameter("language", "en-US");
         JSONObject detail = getJson(url.build().toString(),
                 "origin-country:" + (movie ? "movie" : "tv") + ":" + id);
-        return parseOriginCountry(detail == null ? null : detail.optJSONArray("origin_country"));
+        DetailFacts facts = new DetailFacts();
+        facts.originCountry.addAll(
+                parseOriginCountry(detail == null ? null : detail.optJSONArray("origin_country")));
+        facts.genreIds.addAll(
+                parseDetailGenreIds(detail == null ? null : detail.optJSONArray("genres")));
+        return facts;
+    }
+
+    /** 兼容旧调用：仅取详情中的 origin_country；解析失败返回空列表（调用方保守保留）。 */
+    public static List<String> originCountry(long id, boolean movie) throws PinException {
+        return detailFacts(id, movie).originCountry;
+    }
+
+    private static List<Integer> parseDetailGenreIds(JSONArray arr) {
+        List<Integer> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject g = arr.optJSONObject(i);
+            if (g == null) continue;
+            int id = g.optInt("id", 0);
+            if (id > 0 && !out.contains(id)) out.add(id);
+        }
+        return out;
     }
 
     private static List<String> parseOriginCountry(JSONArray arr) {
@@ -431,14 +483,19 @@ public final class TmdbClient {
         }
         String finalUrl = builder.build().toString();
 
+        final Thread self = Thread.currentThread();
         PinException last = null;
         for (int attempt = 0; attempt < MAX_ATTEMPT; attempt++) {
+            if (self.isInterrupted()) {
+                self.interrupt();
+                throw PinException.canceled();
+            }
             if (attempt > 0) {
                 try {
                     Thread.sleep(800L);
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new PinException("请求已取消", false, 0);
+                    self.interrupt();
+                    throw PinException.canceled();
                 }
             }
             Request.Builder rb = new Request.Builder()
@@ -446,9 +503,11 @@ public final class TmdbClient {
                     .header("Accept", "application/json")
                     .header("User-Agent", PinConfig.UA);
             if (!TextUtils.isEmpty(token)) rb.header("Authorization", "Bearer " + token);
+            Call call = client().newCall(rb.build());
+            ACTIVE_CALLS.put(self, call);
             Response response = null;
             try {
-                response = client().newCall(rb.build()).execute();
+                response = call.execute();
                 int code = response.code();
                 String text = response.body() == null ? "" : response.body().string();
                 if (code >= 400) {
@@ -466,6 +525,10 @@ public final class TmdbClient {
                 }
                 return json;
             } catch (IOException ioe) {
+                if (call.isCanceled() || self.isInterrupted()) {
+                    self.interrupt();
+                    throw PinException.canceled();
+                }
                 last = new PinException("TMDB 网络异常：" + ioe.getMessage(), ioe, true);
             } catch (PinException pe) {
                 last = pe;
@@ -474,6 +537,7 @@ public final class TmdbClient {
                 last = new PinException("TMDB 解析失败：" + th.getMessage(), false, 0);
                 throw last;
             } finally {
+                ACTIVE_CALLS.remove(self, call);
                 if (response != null) {
                     try {
                         response.close();

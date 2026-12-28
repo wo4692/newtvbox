@@ -48,12 +48,15 @@ public final class LocalFilterPanel {
                                 int pinCat, final Runnable onChanged) {
         if (context == null || root == null || sortData == null) return;
         if (sortData.filterSelect == null) sortData.filterSelect = new HashMap<>();
+        // 幂等补齐默认筛选行（接管瞬间已执行，此处兜底保证面板与查询口径一致）
+        LocalCategory.ensureDefaultRows(sortData, pinCat);
         root.removeAllViews();
 
         if (pinCat == LocalCategory.TV) {
             // 1) 类型（原「类型」行：不限 / 电视剧 / 综艺）→ channelMask
             MovieSort.SortFilter typeRow = LocalCategory.findType(sortData);
-            if (typeRow != null && typeRow.values != null && !typeRow.values.isEmpty()) {
+            if (typeRow != null && !TextUtils.isEmpty(typeRow.key)
+                    && typeRow.values != null && !typeRow.values.isEmpty()) {
                 addSingleRow(context, root, TextUtils.isEmpty(typeRow.name) ? "类型" : typeRow.name,
                         typeRow, sortData, onChanged);
             }
@@ -105,7 +108,7 @@ public final class LocalFilterPanel {
 
     private static void addSingleRowByFilter(Context context, LinearLayout root, MovieSort.SortFilter row,
                                               String fallbackTitle, MovieSort.SortData sortData, Runnable onChanged) {
-        if (row == null || row.values == null || row.values.isEmpty()) return;
+        if (row == null || TextUtils.isEmpty(row.key) || row.values == null || row.values.isEmpty()) return;
         addSingleRow(context, root, TextUtils.isEmpty(row.name) ? fallbackTitle : row.name,
                 row, sortData, onChanged);
     }
@@ -113,6 +116,7 @@ public final class LocalFilterPanel {
     private static void addSingleRow(Context context, LinearLayout root, String title,
                                      final MovieSort.SortFilter row, final MovieSort.SortData sortData,
                                      final Runnable onChanged) {
+        if (TextUtils.isEmpty(row.key)) return;
         final String key = row.key;
         final ArrayList<String> labels = new ArrayList<>(row.values.keySet());
         final ArrayList<String> values = new ArrayList<>(row.values.values());

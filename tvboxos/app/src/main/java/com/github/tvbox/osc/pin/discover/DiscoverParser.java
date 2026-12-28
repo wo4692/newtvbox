@@ -19,7 +19,10 @@ import java.util.Set;
  *
  * <p>服务端 {@code with_origin_country} 仅作粗筛（实际可命中联合出品国），
  * 最终以客户端 {@code origin_country} 精确判定为准；电影 discover 不带该字段时由
- * {@link com.github.tvbox.osc.pin.tmdb.TmdbClient#originCountry} 补取。</p>
+ * {@link com.github.tvbox.osc.pin.tmdb.TmdbClient#detailFacts} 补取。</p>
+ *
+ * <p><b>动画严格优先于「别漏掉」</b>：{@link #parse} 阶段对 {@code genre_ids} 缺失的候选项先保留
+ * 进入详情补取，{@link #accept} 严格校验时若仍缺失则一律丢弃；国家维度仍维持「别漏掉」保守策略。</p>
  */
 public final class DiscoverParser {
 
@@ -56,8 +59,9 @@ public final class DiscoverParser {
 
     /**
      * 解析 discover results：复用 {@link TmdbSearchParser#parseVideo} 口径（含 origin_country /
-     * genre_ids 透传）；去重（mediaType + tmdbId）与评分桶谓词在此先执行，origin_country 未知的条目在
-     * {@link com.github.tvbox.osc.pin.tmdb.TmdbClient#originCountry} 补取后再由 {@link #accept} 判定。
+     * genre_ids 透传）；去重（mediaType + tmdbId）与评分桶谓词在此先执行，
+     * {@code genre_ids} 缺失的候选项用 {@link #acceptBeforeDetails} 先保留进入详情补取，
+     * 补取后再由 {@link #accept} 严格判定。
      */
     public static Page parse(JSONObject json, DiscoverQuery query, Set<String> seenIds) {
         Page page = new Page();
@@ -73,7 +77,7 @@ public final class DiscoverParser {
             if (v == null) continue;
             String key = keyOf(v);
             if (seenIds.contains(key)) continue;
-            if (!accept(v, query)) continue;
+            if (!acceptBeforeDetails(v, query)) continue;
             seenIds.add(key);
             page.items.add(v);
         }
@@ -81,15 +85,28 @@ public final class DiscoverParser {
     }
 
     /**
-     * 客户端谓词（详情补取 origin_country 后调用）：评分桶左闭右开 + 综艺归属/剔除 +
-     * 动画位校验（0 排除 16 / 1 必须含 16）+ 国家地区精确校验（单国/华语/欧美必须命中
-     * origin_country，「国外」剔除 CN/HK/TW，「其它」剔除 31 国白名单）。
-     * <p>「别漏掉」：genre_ids / origin_country 为空或详情请求失败时保守保留。</p>
+     * 详情补取前的候选谓词：与 {@link #accept} 同口径，但对 {@code genre_ids} 缺失的条目先放行，
+     * 以便 {@code TmdbClient.detailFacts} 用详情 genres 兜底后再严格判定。
+     */
+    public static boolean acceptBeforeDetails(TmdbVideoItem item, DiscoverQuery query) {
+        return accept(item, query, false);
+    }
+
+    /**
+     * 客户端最终谓词（详情补取后调用）：评分桶左闭右开 + 动画严格校验（0 排除 16 / 1 必须含 16）+
+     * 综艺归属/剔除 + 国家地区精确校验（单国/华语/欧美必须命中 origin_country，
+     * 「国外」剔除 CN/HK/TW，「其它」剔除 31 国白名单）。
+     * <p><b>动画严格优先</b>：{@code animationMode} 为 0/1 时，{@code genre_ids} 缺失或详情补取失败/为空
+     * 一律丢弃，杜绝漏放动画片；国家维度仍维持「别漏掉」保守策略。</p>
      */
     public static boolean accept(TmdbVideoItem item, DiscoverQuery query) {
+        return accept(item, query, true);
+    }
+
+    private static boolean accept(TmdbVideoItem item, DiscoverQuery query, boolean strictAnimation) {
         if (item == null || item.tmdbId <= 0 || query == null) return false;
         if (!matchScore(item.voteAvg, query.scoreBuckets)) return false;
-        if (!matchAnimation(item.genreIds, query.animationMode)) return false;
+        if (!matchAnimation(item.genreIds, query.animationMode, strictAnimation)) return false;
         if (query.varietyChannel && !isVarietyGenre(item.genreIds)) return false;
         if (query.excludeVariety && hasVarietyGenre(item.genreIds)) return false;
         if (query.requiresOriginCountry() && !matchesRequiredCountry(item.originCountry, query.requiredCountryCodes)) {
@@ -100,10 +117,13 @@ public final class DiscoverParser {
         return true;
     }
 
-    /** 动画位校验：0=不含 16，1=必须含 16；genre_ids 缺失时保守保留（别漏掉）。 */
-    private static boolean matchAnimation(List<Integer> ids, int mode) {
+    /**
+     * 动画位校验：0=不含 16，1=必须含 16。
+     * 严格模式下 {@code genre_ids} 缺失一律拒绝；详情补取前的候选阶段允许缺失进入补取。
+     */
+    private static boolean matchAnimation(List<Integer> ids, int mode, boolean strict) {
         if (mode != 0 && mode != 1) return true;
-        if (ids == null || ids.isEmpty()) return true;
+        if (ids == null || ids.isEmpty()) return !strict;
         boolean hasAnimation = hasGenre(ids, GENRE_ANIMATION);
         return mode == 1 ? hasAnimation : !hasAnimation;
     }
@@ -133,8 +153,10 @@ public final class DiscoverParser {
     /** 评分桶：6~7 / 7~8 / 8~9 / [9,10.1)，左闭右开。scoreBuckets=0 表示不限。 */
     public static boolean matchScore(double voteAvg, int scoreBuckets) {
         if (scoreBuckets == 0) return true;
-        if (voteAvg < 6d) return false;
-        int bucket = (int) Math.floor(voteAvg);
+        // NaN 与 <6 一律拒绝；避免 (int) Math.floor(NaN)=0 落入 6~7 桶
+        if (!Double.isFinite(voteAvg) || !(voteAvg >= 6d)) return false;
+        // bit0=6~7 / bit1=7~8 / bit2=8~9 / bit3=9+，需减去起点 6
+        int bucket = (int) Math.floor(voteAvg) - 6;
         if (bucket > 3) bucket = 3;
         return (scoreBuckets & (1 << bucket)) != 0;
     }

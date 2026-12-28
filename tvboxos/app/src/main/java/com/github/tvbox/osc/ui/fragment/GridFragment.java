@@ -482,9 +482,10 @@ public class GridFragment extends BaseLazyFragment {
         hasActionItems = false;
         scrollTop();
         toggleFilterColor();
-        // 「电影筛选 / 电视筛选」两个分类由 TMDB discover 官方口径接管，其余分类走原站点路径
+        // 电影/电视剧筛选分类由 TMDB discover 官方口径接管，其余分类走原站点路径
         pinCat = LocalCategory.detect(sortData);
         if (pinCat != LocalCategory.NONE) {
+            LocalCategory.ensureDefaultRows(sortData, pinCat);
             isRequesting = false;
             discoverItems.clear();
             loadDiscoverPage(1);
@@ -526,6 +527,12 @@ public class GridFragment extends BaseLazyFragment {
                 if (seq != discoverSeq) return;
                 discoverLoading = false;
                 if (!isAdded()) return;
+                // 多 GridFragment 共享静态游标：其它页 cancel() 作废本页在途请求时仅复位 loading，
+                // 不提示错误、不回退本地库口径，避免翻页被 discoverLoading 永久拦截
+                if (err != null && err.canceled) {
+                    discoverFirstPagePending = false;
+                    return;
+                }
                 // 断网 / TMDB 失败：提示重试，绝不回退本地库口径
                 if (err != null) {
                     onDiscoverError(pageNo, err);
@@ -673,7 +680,11 @@ public class GridFragment extends BaseLazyFragment {
         if (pinCat == LocalCategory.NONE) {
             pinCat = LocalCategory.detect(sortData);
         }
-        // 两个接管分类确认键即时生效，关闭面板不再重复刷新；其它分类维持关闭面板才刷新
+        if (pinCat != LocalCategory.NONE) {
+            // 接管瞬间即补齐默认行，保证面板与 DiscoverFilterBuilder 参数构建可用
+            LocalCategory.ensureDefaultRows(sortData, pinCat);
+        }
+        // 接管分类确认键即时生效，关闭面板不再重复刷新；其它分类维持关闭面板才刷新
         gridFilterDialog.setDismissRefreshEnabled(pinCat == LocalCategory.NONE);
         gridFilterDialog.setOnDismiss(new GridFilterDialog.Callback() {
             @Override
