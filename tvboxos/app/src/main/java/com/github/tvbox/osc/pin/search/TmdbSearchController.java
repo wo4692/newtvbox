@@ -9,6 +9,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.github.tvbox.osc.R;
@@ -425,7 +426,11 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
                 int firstVideo = adapter.firstVideoRowPosition();
                 if (rowPos == firstVideo) {
                     int personPos = adapter.personRowPosition();
-                    if (personPos >= 0) focusRowCell(personPos, column);
+                    if (personPos >= 0) {
+                        // 从影视区回到影人区时先对齐列表顶部，保证「影人」分区标题与搜索摘要一起回到屏幕
+                        scrollToRowWithHeaders(personPos);
+                        focusRowCell(personPos, column);
+                    }
                     return true;
                 }
                 focusRowCell(rowPos - 1, column);
@@ -492,7 +497,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         if (rowPos < 0 || rowPos >= adapter.getItemCount()) return;
         if (tryFocusInRow(rowPos, column)) return;
         if (attempt >= FOCUS_RETRY) return;
-        rvResult.scrollToPosition(rowPos);
+        scrollToRowWithHeaders(rowPos);
         rvResult.post(new Runnable() {
             @Override
             public void run() {
@@ -500,6 +505,21 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
                 focusRowCell(rowPos, column, attempt + 1);
             }
         });
+    }
+
+    /** 滚动到目标行；目标在影人区时对齐列表顶部，避免「影人」分区标题被顶出屏幕。 */
+    private void scrollToRowWithHeaders(int rowPos) {
+        if (rvResult == null || adapter == null || rowPos < 0) return;
+        int firstVideo = adapter.firstVideoRowPosition();
+        if (firstVideo > 0 && rowPos < firstVideo) {
+            if (rvResult.getLayoutManager() instanceof LinearLayoutManager) {
+                ((LinearLayoutManager) rvResult.getLayoutManager()).scrollToPositionWithOffset(0, 0);
+            } else {
+                rvResult.scrollToPosition(0);
+            }
+        } else {
+            rvResult.scrollToPosition(rowPos);
+        }
     }
 
     /** 在已挂载的行 item 中聚焦第 column 列卡片；该列无卡（最后一行不足 7 张）时回退到左侧最近一张。 */
