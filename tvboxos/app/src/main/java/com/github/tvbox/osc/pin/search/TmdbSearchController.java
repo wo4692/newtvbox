@@ -51,6 +51,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
     private View root;
 
     private TextView tvEmpty;
+    private TextView btnBack;
     private TextView btnRetry;
     private ProgressBar pbLoading;
     private TvRecyclerView rvResult;
@@ -78,6 +79,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         if (!bound) return;
 
         tvEmpty = resultRoot.findViewById(R.id.tvTmdbEmpty);
+        btnBack = resultRoot.findViewById(R.id.btnTmdbBack);
         btnRetry = resultRoot.findViewById(R.id.btnTmdbRetry);
         pbLoading = resultRoot.findViewById(R.id.pbTmdbLoading);
         rvResult = resultRoot.findViewById(R.id.rvTmdbResult);
@@ -87,6 +89,18 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             rvResult.setLayoutManager(new V7LinearLayoutManager(a, V7LinearLayoutManager.VERTICAL, false));
             adapter = new TmdbSearchAdapter(this);
             rvResult.setAdapter(adapter);
+        }
+
+        if (btnBack != null) {
+            btnBack.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    FastClickCheckUtil.check(v);
+                    if (destroyed || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+                    if (onExitBack != null) onExitBack.run();
+                    else activity.onBackPressed();
+                }
+            });
         }
 
         if (btnRetry != null) {
@@ -103,6 +117,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         }
 
         if (tvEmpty != null) tvEmpty.setVisibility(View.GONE);
+        if (btnBack != null) btnBack.setVisibility(View.GONE);
         if (btnRetry != null) btnRetry.setVisibility(View.GONE);
         if (pbLoading != null) pbLoading.setVisibility(View.GONE);
     }
@@ -174,6 +189,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             tvEmpty.setText("");
             tvEmpty.setVisibility(View.GONE);
         }
+        if (btnBack != null) btnBack.setVisibility(View.GONE);
         if (btnRetry != null) btnRetry.setVisibility(View.GONE);
         if (pbLoading != null) pbLoading.setVisibility(View.GONE);
     }
@@ -198,6 +214,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         adapter = null;
         rvResult = null;
         tvEmpty = null;
+        btnBack = null;
         btnRetry = null;
         pbLoading = null;
         root = null;
@@ -219,6 +236,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             tvEmpty.setText("");
             tvEmpty.setVisibility(View.GONE);
         }
+        showBackButton(false);
         if (btnRetry != null) btnRetry.setVisibility(View.GONE);
         if (pbLoading != null) pbLoading.setVisibility(View.VISIBLE);
     }
@@ -227,6 +245,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         if (!bound) return;
         if (pbLoading != null) pbLoading.setVisibility(View.GONE);
         if (btnRetry != null) btnRetry.setVisibility(View.GONE);
+        showBackButton(false);
 
         if (result == null || result.isEmpty()) {
             if (adapter != null) {
@@ -238,6 +257,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
                 tvEmpty.setText("未找到“" + query + "”相关影人或影视");
                 tvEmpty.setVisibility(View.VISIBLE);
             }
+            showBackButton(true);
             return;
         }
 
@@ -277,6 +297,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             tvEmpty.setText("");
             tvEmpty.setVisibility(View.GONE);
         }
+        showBackButton(false);
         focusDefaultResult();
     }
 
@@ -309,6 +330,26 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
                 btnRetry.setVisibility(View.GONE);
             }
         }
+        showBackButton(!allowRetry);
+    }
+
+    /** 空态 / 失败态显示「返回」按钮并聚焦；结果态隐藏并清焦点，避免抢结果默认焦点。 */
+    private void showBackButton(boolean show) {
+        if (btnBack == null) return;
+        boolean visible = show && onExitBack != null;
+        if (!visible) {
+            btnBack.clearFocus();
+            btnBack.setVisibility(View.GONE);
+            return;
+        }
+        btnBack.setVisibility(View.VISIBLE);
+        btnBack.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!canFocusDefault() || btnBack == null || btnBack.getVisibility() != View.VISIBLE) return;
+                btnBack.requestFocus();
+            }
+        });
     }
 
     /** 搜索词展示裁剪：过长时截断，保证同一行内统计数字可见。 */
@@ -363,7 +404,13 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
     public boolean onCardKey(View card, int keyCode, KeyEvent event, int column, boolean personCard, int rowCount) {
         if (!bound || destroyed || activity == null || adapter == null || rvResult == null || card == null) return false;
         if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) return false;
-        int rowPos = rowPositionOf(card);
+        int rowPos;
+        try {
+            rowPos = rowPositionOf(card);
+        } catch (Throwable ignored) {
+            // 按键回调整体兜底：任何异常都不能让按键分发失败把搜索页带崩
+            return false;
+        }
         if (rowPos < 0) return false;
 
         switch (keyCode) {
@@ -405,8 +452,12 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         if (rvResult == null || card == null) return -1;
         View cur = card;
         for (int depth = 0; depth < 4 && cur != null; depth++) {
-            int pos = rvResult.getChildAdapterPosition(cur);
-            if (pos != RecyclerView.NO_POSITION && pos >= 0) return pos;
+            // 只有 RecyclerView 的直接子项（行容器）才持有 RecyclerView.LayoutParams；
+            // 对卡片/槽位直接调 getChildAdapterPosition 会因 LayoutParams 类型不符抛 ClassCastException（v3.1.8 回归）
+            if (cur.getParent() == rvResult) {
+                int pos = rvResult.getChildAdapterPosition(cur);
+                return (pos != RecyclerView.NO_POSITION && pos >= 0) ? pos : -1;
+            }
             if (!(cur.getParent() instanceof View)) break;
             cur = (View) cur.getParent();
         }

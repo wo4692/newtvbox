@@ -90,7 +90,7 @@ public final class TmdbPersonClient {
 
     public static TmdbPerson.Detail fetchPerson(long personId) throws PinException {
         if (personId <= 0) throw new PinException("TMDB 人物 id 非法", false, 0);
-        final String rawKey = "person:detail:" + personId + ":zh-CN";
+        final String rawKey = "person:detail:" + personId + ":zh-CN:v2";
         Object mem = memGet(rawKey);
         if (mem instanceof TmdbPerson.Detail) return (TmdbPerson.Detail) mem;
         if (!TmdbClient.available()) throw new PinException("TMDB 未启用", false, 0);
@@ -123,7 +123,7 @@ public final class TmdbPersonClient {
                 HttpUrlBuilder en = new HttpUrlBuilder(endpoint("/person/" + personId));
                 en.add("language", "en-US");
                 JSONObject enJson = TmdbClient.getJson(en.build(),
-                        "person:detail:" + personId + ":en-US");
+                        "person:detail:" + personId + ":en-US:v2");
                 if (enJson != null) {
                     d.biographyEn = PinText.jsonStr(enJson, "biography");
                     d.enName = PinText.jsonStr(enJson, "name");
@@ -141,6 +141,24 @@ public final class TmdbPersonClient {
         return PinConfig.tmdbBase() + path;
     }
 
+    /** TMDB 电视剧题材中的真人秀 / 脱口秀 / 新闻节目，不计入「电视剧作品」（避免电视剧掺杂综艺）。 */
+    private static boolean isExcludedTvGenre(int[] genreIds) {
+        if (genreIds == null || genreIds.length == 0) return false;
+        for (int g : genreIds) {
+            if (g == 10764 || g == 10767 || g == 10763) return true;
+        }
+        return false;
+    }
+
+    private static int[] parseIntArray(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return new int[0];
+        int[] out = new int[arr.length()];
+        for (int i = 0; i < arr.length(); i++) {
+            out[i] = arr.optInt(i, 0);
+        }
+        return out;
+    }
+
     private static List<TmdbCredit> parseCredits(JSONObject block, String mediaType) {
         ArrayList<TmdbCredit> out = new ArrayList<TmdbCredit>();
         if (block == null) return out;
@@ -156,18 +174,24 @@ public final class TmdbPersonClient {
                 if (o == null) continue;
                 long id = o.optLong("id", 0L);
                 if (id <= 0) continue;
-                String key = mediaType + ":" + id + ":actor";
+                int[] genres = parseIntArray(o.optJSONArray("genre_ids"));
+                if ("tv".equals(mediaType) && isExcludedTvGenre(genres)) continue;
+                // v3.1.11：按 mediaType:id 去重（演员优先于导演），同一作品不再重复出现
+                String key = mediaType + ":" + id;
                 if (!seen.add(key)) continue;
                 TmdbCredit c = new TmdbCredit();
                 c.tmdbId = id;
                 c.mediaType = mediaType;
                 c.title = PinText.jsonStr(o, titleKey);
                 c.titleOrig = PinText.jsonStr(o, origKey);
-                c.year = parseYear(PinText.jsonStr(o, dateKey));
+                c.date = PinText.jsonStr(o, dateKey);
+                c.year = parseYear(c.date);
                 c.posterPath = PinText.jsonStr(o, "poster_path");
                 c.character = PinText.jsonStr(o, "character");
                 c.job = "Actor";
                 c.popularity = o.optDouble("popularity", 0d);
+                c.voteAvg = o.optDouble("vote_average", 0d);
+                c.genreIds = genres;
                 out.add(c);
             }
         }
@@ -180,17 +204,22 @@ public final class TmdbPersonClient {
                 if (!"Director".equalsIgnoreCase(job)) continue;
                 long id = o.optLong("id", 0L);
                 if (id <= 0) continue;
-                String key = mediaType + ":" + id + ":Director";
+                int[] genres = parseIntArray(o.optJSONArray("genre_ids"));
+                if ("tv".equals(mediaType) && isExcludedTvGenre(genres)) continue;
+                String key = mediaType + ":" + id;
                 if (!seen.add(key)) continue;
                 TmdbCredit c = new TmdbCredit();
                 c.tmdbId = id;
                 c.mediaType = mediaType;
                 c.title = PinText.jsonStr(o, titleKey);
                 c.titleOrig = PinText.jsonStr(o, origKey);
-                c.year = parseYear(PinText.jsonStr(o, dateKey));
+                c.date = PinText.jsonStr(o, dateKey);
+                c.year = parseYear(c.date);
                 c.posterPath = PinText.jsonStr(o, "poster_path");
                 c.job = "Director";
                 c.popularity = o.optDouble("popularity", 0d);
+                c.voteAvg = o.optDouble("vote_average", 0d);
+                c.genreIds = genres;
                 out.add(c);
             }
         }
@@ -199,6 +228,9 @@ public final class TmdbPersonClient {
             public int compare(TmdbCredit a, TmdbCredit b) {
                 if (a.popularity != b.popularity) {
                     return a.popularity > b.popularity ? -1 : 1;
+                }
+                if (a.voteAvg != b.voteAvg) {
+                    return a.voteAvg > b.voteAvg ? -1 : 1;
                 }
                 if (a.year != b.year) return b.year - a.year;
                 return 0;

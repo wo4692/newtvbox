@@ -19,6 +19,12 @@ public final class TmdbCredit {
     public String character = "";
     public String job = "";
     public double popularity;
+    /** TMDB 评分（0~10，0 表示无评分）。 */
+    public double voteAvg;
+    /** 完整上映 / 首播日期（yyyy-MM-dd，可能为空）。 */
+    public String date = "";
+    /** TMDB 题材 ID 列表，用于电视剧剔除综艺 / 新闻节目。 */
+    public int[] genreIds = new int[0];
 
     public boolean isDirector() {
         return "Director".equalsIgnoreCase(job);

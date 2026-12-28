@@ -342,7 +342,8 @@ public class PersonDetailActivity extends BaseActivity {
             TmdbCredit c = credits.get(i);
             if (c != null) rows.add(PersonWorkAdapter.Row.work(c));
         }
-        rows.add(PersonWorkAdapter.Row.all(n));
+        // v3.1.11：作品数不超过代表作上限时无需「全部」入口，避免多余卡片
+        if (n > TOP_CREDITS) rows.add(PersonWorkAdapter.Row.all(n));
         adapter.setNewData(rows);
         rv.setVisibility(View.VISIBLE);
         empty.setVisibility(View.GONE);
