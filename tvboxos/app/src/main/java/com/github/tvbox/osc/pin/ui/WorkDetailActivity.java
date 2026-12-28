@@ -177,11 +177,23 @@ public class WorkDetailActivity extends BaseActivity {
         meta.year = b.getInt(WorkEntry.WD_YEAR, 0);
         meta.poster = safe(b.getString(WorkEntry.WD_POSTER, ""));
         meta.workType = safe(b.getString(WorkEntry.WD_WORK_TYPE, ""));
+        // v3.1.19：带季搜索带入的季信息（标题带季、季简介、季播出年、季海报已在 WD_TITLE/WD_OVERVIEW 等）
+        meta.season = b.getInt(WorkEntry.WD_SEASON, 0);
+        meta.seasonTitle = safe(b.getString(WorkEntry.WD_SEASON_TITLE, ""));
+        String seasonOverview = safe(b.getString(WorkEntry.WD_OVERVIEW, ""));
+        if (!TextUtils.isEmpty(seasonOverview)) meta.overview = seasonOverview;
         seedSourceKey = safe(b.getString(WorkEntry.WD_SEED_SOURCE_KEY, ""));
         seedVodId = safe(b.getString(WorkEntry.WD_SEED_VOD_ID, ""));
         seedVodName = meta.title;
         // seed 原接口字段（TMDB 不可用/失败时用它填同一布局）
         String seedTitle = meta.title;
+        // v3.1.19 L5：带季条目（season>0）标题先定稿为带季标题，再初始化 seedVodName / seedTitle，
+        // 避免右栏片源匹配拿无季节目名去搜
+        if (meta.season > 0 && !TextUtils.isEmpty(meta.seasonTitle)) {
+            meta.title = meta.seasonTitle;
+            seedVodName = meta.title;
+            seedTitle = meta.title;
+        }
         String seedType = safe(b.getString(WorkEntry.WD_SEED_TYPE, ""));
         String seedArea = safe(b.getString(WorkEntry.WD_SEED_AREA, ""));
         String seedLang = safe(b.getString(WorkEntry.WD_SEED_LANG, ""));
@@ -203,6 +215,16 @@ public class WorkDetailActivity extends BaseActivity {
         meta.origin = WorkMeta.ORIGIN_LOCAL;
         if (TextUtils.isEmpty(meta.title)) meta.title = seedTitle;
         if (TextUtils.isEmpty(meta.title) && !TextUtils.isEmpty(seedVodName)) meta.title = seedVodName;
+    }
+
+    /**
+     * v3.1.19：右栏片源匹配用标题。带季条目固定用 {@link WorkMeta#seasonTitle}
+     * （MetaResolver 的节目级 TMDB 详情不得把它覆盖回无季节目名）。
+     */
+    private String matchTitle(WorkMeta m) {
+        if (m == null) return "";
+        if (m.season > 0 && !TextUtils.isEmpty(m.seasonTitle)) return m.seasonTitle;
+        return TextUtils.isEmpty(m.title) ? m.titleOrig : m.title;
     }
 
     /**
@@ -709,7 +731,8 @@ public class WorkDetailActivity extends BaseActivity {
                 renderMeta(meta);
                 // 审查 I1：元数据给出更准确的片名时（含初始标题为空的情况），
                 // 只要右栏还只有 seed 条目就用新片名再匹配一次
-                String newTitle = TextUtils.isEmpty(meta.title) ? meta.titleOrig : meta.title;
+                // v3.1.19：带季条目比较/匹配都用带季标题（matchTitle）
+                String newTitle = matchTitle(meta);
                 if (!TextUtils.isEmpty(newTitle)
                         && !PinText.norm(newTitle).equals(PinText.norm(matchedTitle))
                         && !hasNonSeedChannel()) {
@@ -737,7 +760,8 @@ public class WorkDetailActivity extends BaseActivity {
             currentMatch = null;
         }
         final int gen = ++matchGeneration;
-        String title = TextUtils.isEmpty(meta.title) ? meta.titleOrig : meta.title;
+        // v3.1.19：带季条目用带季标题匹配（不被 MetaResolver 的节目级 TMDB 详情覆盖）
+        String title = matchTitle(meta);
         matchedTitle = title;
         channelLoading = true;
         seedVodName = TextUtils.isEmpty(meta.title) ? seedVodName : meta.title;
@@ -950,6 +974,9 @@ public class WorkDetailActivity extends BaseActivity {
      * 左上小窗预览跟随 {@code SHOW_PREVIEW}（默认开）、右上影片信息简介、下方线路 tab 与选集网格，
      * 由用户选线路/选集后再全屏起播；本页不再自动全屏起播（不再传 EXTRA_AUTO_PLAY /
      * EXTRA_AUTO_PLAY_FLAG / EXTRA_AUTO_PLAY_INDEX / EXTRA_FROM_WORK_DETAIL）。
+     *
+     * <p>v3.1.19：追加 {@code EXTRA_STAY_DETAIL=true}——原版详细页<b>不得自动播放任何一集</b>
+     * （不创建 PlayFragment、不自动起播、不进全屏，小窗保持静态占位，初始焦点落选集网格）。</p>
      */
     private void playDirect(ChannelEntry entry) {
         lastPlayedSourceKey = entry.sourceKey == null ? "" : entry.sourceKey;
@@ -958,6 +985,7 @@ public class WorkDetailActivity extends BaseActivity {
         intent.putExtra("sourceKey", entry.sourceKey);
         intent.putExtra("title", TextUtils.isEmpty(meta.title) ? entry.vodName : meta.title);
         intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
+        intent.putExtra(DetailActivity.EXTRA_STAY_DETAIL, true);
         startActivity(intent);
     }
 

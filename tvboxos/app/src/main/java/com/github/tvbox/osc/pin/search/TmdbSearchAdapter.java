@@ -15,6 +15,7 @@ import com.chad.library.adapter.base.BaseMultiItemQuickAdapter;
 import com.chad.library.adapter.base.BaseViewHolder;
 import com.chad.library.adapter.base.entity.MultiItemEntity;
 import com.github.tvbox.osc.R;
+import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.person.TmdbPerson;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
@@ -42,6 +43,10 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
     public static final int TYPE_SECTION = 1;
     public static final int TYPE_PERSON_ROW = 2;
     public static final int TYPE_VIDEO_ROW = 3;
+    /** v3.1.19：原版源站搜索分区卡片行（横向 7 卡，卡片为原版 Movie.Video）。 */
+    public static final int TYPE_SOURCE_ROW = 4;
+    /** v3.1.19：原版源站搜索分区状态行（分区标题 / 搜索进度 / 空态）。 */
+    public static final int TYPE_SOURCE_STATUS = 5;
 
     /** 每行槽位数 = 影视网格列数。 */
     public static final int ROW_COLUMNS = 7;
@@ -51,6 +56,9 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
         void onPersonClick(TmdbPerson.Item person);
 
         void onVideoClick(TmdbVideoItem video);
+
+        /** v3.1.19：原版源站搜索卡片点击 → 直接用 sourceKey + id 开原版详情页。 */
+        void onSourceClick(Movie.Video video, String sourceKey);
 
         /**
          * 行内卡片按键导航。
@@ -66,18 +74,29 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
         boolean onCardKey(View card, int keyCode, KeyEvent event, int column, boolean personCard, int rowCount);
     }
 
-    /** 列表中的一行：摘要 / 分区标题 / 影人行 / 影视行。 */
+    /** 列表中的一行：摘要 / 分区标题 / 影人行 / 影视行 / 源站卡片行 / 源站状态行。 */
     public static final class Row implements MultiItemEntity {
         public final int type;
         public final String text;
         public final List<TmdbPerson.Item> persons;
         public final List<TmdbVideoItem> videos;
+        /** v3.1.19：源站卡片行的条目（原版 Movie.Video）。 */
+        public final List<Movie.Video> sourceVideos;
+        /** v3.1.19：源站卡片行所属的源 key。 */
+        public final String sourceKey;
 
         private Row(int type, String text, List<TmdbPerson.Item> persons, List<TmdbVideoItem> videos) {
+            this(type, text, persons, videos, null, "");
+        }
+
+        private Row(int type, String text, List<TmdbPerson.Item> persons, List<TmdbVideoItem> videos,
+                   List<Movie.Video> sourceVideos, String sourceKey) {
             this.type = type;
             this.text = text == null ? "" : text;
             this.persons = persons;
             this.videos = videos;
+            this.sourceVideos = sourceVideos;
+            this.sourceKey = sourceKey == null ? "" : sourceKey;
         }
 
         public static Row header(String text) {
@@ -96,6 +115,16 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
             return new Row(TYPE_VIDEO_ROW, null, null, videos);
         }
 
+        /** v3.1.19：源站卡片行（最多 {@link #ROW_COLUMNS} 张卡）。 */
+        public static Row sourceRow(List<Movie.Video> items, String sourceKey) {
+            return new Row(TYPE_SOURCE_ROW, null, null, null, items, sourceKey);
+        }
+
+        /** v3.1.19：源站分区状态行（分区标题 / 进度 / 空态）。 */
+        public static Row sourceStatus(String text) {
+            return new Row(TYPE_SOURCE_STATUS, text, null, null);
+        }
+
         @Override
         public int getItemType() {
             return type;
@@ -111,6 +140,10 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
         addItemType(TYPE_SECTION, R.layout.item_tmdb_section_header);
         addItemType(TYPE_PERSON_ROW, R.layout.item_tmdb_person_row);
         addItemType(TYPE_VIDEO_ROW, R.layout.item_tmdb_video_row);
+        // v3.1.19：源站卡片行复用影视行槽位布局（slot → childAt(0) 层级不变，焦点导航可复用）
+        addItemType(TYPE_SOURCE_ROW, R.layout.item_tmdb_video_row);
+        // v3.1.19：源站分区状态行复用分区标题布局（不可聚焦）
+        addItemType(TYPE_SOURCE_STATUS, R.layout.item_tmdb_section_header);
     }
 
     /**
@@ -163,11 +196,28 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
         return -1;
     }
 
-    /** 第一个可聚焦行（影人行优先，其次首个影视行；无则 -1）。 */
+    /** v3.1.19：第一个源站卡片行所在位置（无则 -1）。 */
+    public int firstSourceRowPosition() {
+        List<Row> data = getData();
+        for (int i = 0; i < data.size(); i++) {
+            if (data.get(i).type == TYPE_SOURCE_ROW) return i;
+        }
+        return -1;
+    }
+
+    /** 指定位置是否是源站卡片行。 */
+    public boolean isSourceRow(int position) {
+        List<Row> data = getData();
+        return position >= 0 && position < data.size() && data.get(position).type == TYPE_SOURCE_ROW;
+    }
+
+    /** 第一个可聚焦行（影人行优先，其次首个影视行，再其次源站卡片行；无则 -1）。 */
     public int firstFocusableRowPosition() {
         int p = personRowPosition();
         if (p >= 0) return p;
-        return firstVideoRowPosition();
+        int v = firstVideoRowPosition();
+        if (v >= 0) return v;
+        return firstSourceRowPosition();
     }
 
     @Override
@@ -185,6 +235,13 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
                 break;
             case TYPE_VIDEO_ROW:
                 bindVideoRow(helper.itemView, row);
+                break;
+            // v3.1.19：源站分区状态行（分区标题 / 进度 / 空态）与卡片行
+            case TYPE_SOURCE_STATUS:
+                helper.setText(R.id.tvSearchSection, row.text);
+                break;
+            case TYPE_SOURCE_ROW:
+                bindSourceRow(helper.itemView, row);
                 break;
             default:
                 break;
@@ -227,6 +284,29 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
             if (item == null) continue;
             View card = inflater.inflate(R.layout.item_tmdb_search_video, slot, false);
             bindVideoCard(card, item, i, count);
+            slot.addView(card);
+        }
+    }
+
+    /** v3.1.19：绑定源站搜索卡片行（结构与影视行一致：7 个槽位，slot 内第 0 个子 View 即卡片）。 */
+    private void bindSourceRow(View rowView, Row row) {
+        if (!(rowView instanceof LinearLayout)) return;
+        LinearLayout slots = (LinearLayout) rowView;
+        ensureSlots(slots);
+        List<Movie.Video> list = row.sourceVideos == null
+                ? new ArrayList<Movie.Video>() : row.sourceVideos;
+        final int count = Math.min(list.size(), ROW_COLUMNS);
+        final String sourceKey = row.sourceKey;
+        Context ctx = slots.getContext();
+        LayoutInflater inflater = LayoutInflater.from(ctx);
+        for (int i = 0; i < ROW_COLUMNS; i++) {
+            FrameLayout slot = (FrameLayout) slots.getChildAt(i);
+            slot.removeAllViews();
+            if (i >= count) continue;
+            Movie.Video item = list.get(i);
+            if (item == null) continue;
+            View card = inflater.inflate(R.layout.item_tmdb_source_card, slot, false);
+            bindSourceCard(card, item, sourceKey, i, count);
             slot.addView(card);
         }
     }
@@ -287,7 +367,9 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
         TextView tvTitle = card.findViewById(R.id.tvVideoTitle);
         tvTitle.setText(title);
         TextView tvType = card.findViewById(R.id.tvVideoType);
-        tvType.setText(item.typeLabel());
+        // v3.1.19：季详情富化后带出集数（如「剧集 · 12集」）
+        tvType.setText(item.episodeCount > 0
+                ? (item.typeLabel() + " · " + item.episodeCount + "集") : item.typeLabel());
 
         TextView tvYear = card.findViewById(R.id.tvVideoYear);
         if (item.year > 0) {
@@ -331,5 +413,51 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
                 return listener != null && listener.onCardKey(card, keyCode, event, column, false, rowCount);
             }
         });
+    }
+
+    /**
+     * v3.1.19：源站搜索卡片（海报占位 + 源站标题 + 源名小字）。
+     * 焦点 / 点击行为与影视卡一致（card focusable/clickable + key listener）。
+     */
+    private void bindSourceCard(final View card, final Movie.Video item, final String sourceKey,
+                                final int column, final int rowCount) {
+        String title = item.name == null ? "" : item.name;
+        TextView tvTitle = card.findViewById(R.id.tvSourceTitle);
+        tvTitle.setText(title);
+        TextView tvSource = card.findViewById(R.id.tvSourceName);
+        tvSource.setText(sourceName(sourceKey));
+
+        ImageView poster = card.findViewById(R.id.ivSourcePoster);
+        int w = AutoSizeUtils.mm2px(card.getContext(), 160);
+        int h = AutoSizeUtils.mm2px(card.getContext(), 240);
+        // v3.1.19 L1：清理原先空的 else 分支 —— ImgUtil.load 遇到空/非法 URL 自身会落文字占位图
+        ImgUtil.load(item.pic == null ? "" : item.pic, poster, 6, w, h, title,
+                ImageView.ScaleType.FIT_CENTER);
+
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                if (listener != null) listener.onSourceClick(item, sourceKey);
+            }
+        });
+        card.setOnKeyListener(new View.OnKeyListener() {
+            @Override
+            public boolean onKey(View v, int keyCode, KeyEvent event) {
+                return listener != null && listener.onCardKey(card, keyCode, event, column, false, rowCount);
+            }
+        });
+    }
+
+    /** 源名（用于卡片小字）：取当前源配置名，缺失时回退 sourceKey。 */
+    private static String sourceName(String sourceKey) {
+        if (TextUtils.isEmpty(sourceKey)) return "";
+        try {
+            com.github.tvbox.osc.bean.SourceBean bean =
+                    com.github.tvbox.osc.api.ApiConfig.get().getSource(sourceKey);
+            if (bean != null && !TextUtils.isEmpty(bean.getName())) return bean.getName();
+        } catch (Throwable ignored) {
+        }
+        return sourceKey;
     }
 }

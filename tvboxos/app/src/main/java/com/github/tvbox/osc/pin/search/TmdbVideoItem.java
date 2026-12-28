@@ -21,6 +21,18 @@ public final class TmdbVideoItem {
     public int year;
     public String overview = "";
     public double voteAvg;
+    /**
+     * v3.1.19：带季查询经季详情富化后的季号（0 = 未富化）。
+     * 富化成功后 {@link #title} 会被改写为带季标题（如「现在就出发 第4季」），
+     * {@link #posterPath}/{@link #overview}/{@link #year} 换成季海报 / 季简介 / 季播出年。
+     */
+    public int seasonNumber;
+    /** v3.1.19：是否已由 TMDB 季详情富化（true 时 title 即带季标题）。 */
+    public boolean seasonEnriched;
+    /** v3.1.19：带季标题（富化后与 title 一致；未富化为空串）。 */
+    public String seasonTitle = "";
+    /** v3.1.19：季集数（仅富化后有值，卡片标签展示用）。 */
+    public int episodeCount;
     /** origin_country 列表（/discover/tv 自带；/discover/movie 需详情补取，缺失时保守保留）。 */
     public List<String> originCountry = new ArrayList<>();
     /** TMDB genre_ids（/discover 自带；供客户端综艺归属兜底判定，缺失时保守保留）。 */

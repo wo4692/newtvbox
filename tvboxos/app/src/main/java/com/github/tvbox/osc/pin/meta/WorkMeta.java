@@ -48,6 +48,13 @@ public final class WorkMeta implements Serializable {
     public String language = "";
     /** v3.1.1：本地库元数据已用 TMDB 二次覆盖（题材/海报/简介/导演/主演），来源标注「片库·TMDB」。 */
     public boolean tmdbRefined = false;
+    /**
+     * v3.1.19：带季查询带入的季号（0 = 无季）。&gt;0 时右栏片源匹配标题用 {@link #seasonTitle}，
+     * 且 {@link MetaResolver} 不得用节目级 TMDB 详情覆盖 title/overview/year/poster。
+     */
+    public int season;
+    /** v3.1.19：带季标题（如「现在就出发 第4季」）；无季为空串。 */
+    public String seasonTitle = "";
 
     public String originNote() {
         // v3.1.3：TMDB 为主元数据来源统一标注
@@ -129,6 +136,8 @@ public final class WorkMeta implements Serializable {
         m.area = area;
         m.language = language;
         m.tmdbRefined = tmdbRefined;
+        m.season = season;
+        m.seasonTitle = seasonTitle == null ? "" : seasonTitle;
         return m;
     }
 

@@ -242,10 +242,14 @@ public final class MetaResolver {
         m.origin = WorkMeta.ORIGIN_PIN_LIB;
         m.pinId = w.id;
         if (w.tmdbId > 0) m.tmdbId = w.tmdbId;
-        if (!TextUtils.isEmpty(w.title)) m.title = w.title;
-        if (!TextUtils.isEmpty(w.titleOrig)) m.titleOrig = w.titleOrig;
-        if (w.year > 0) m.year = w.year;
-        if (!TextUtils.isEmpty(w.poster)) {
+        // v3.1.19：带季条目（season>0）的标题/简介/年份/海报来自 TMDB 季详情，片库是节目级数据，
+        // 不得覆盖（否则右栏片源匹配会被冲回无季节目名）
+        if (m.season <= 0) {
+            if (!TextUtils.isEmpty(w.title)) m.title = w.title;
+            if (!TextUtils.isEmpty(w.titleOrig)) m.titleOrig = w.titleOrig;
+        }
+        if (w.year > 0 && m.season <= 0) m.year = w.year;
+        if (!TextUtils.isEmpty(w.poster) && m.season <= 0) {
             m.poster = w.poster;
             m.posterHd = w.poster;
         }
@@ -283,21 +287,24 @@ public final class MetaResolver {
         }
         String backdrop = t.backdropUrl();
         if (!TextUtils.isEmpty(backdrop)) m.backdrop = backdrop;
+        // v3.1.19：带季条目（m.season>0）的标题/简介/年份/海报来自 TMDB 季详情，
+        // 节目级 TMDB 详情不得覆盖（否则右栏片源匹配会被冲回无季节目名）；其余字段照常合并。
+        boolean keepSeason = m.season > 0;
         // v3.1.6：简介仅用 TMDB（zh-CN overview → en-US overview 回退）；不回退原接口/本地 seed 简介
         String overview = t.pickOverview("");
-        if (!TextUtils.isEmpty(overview)) m.overview = overview;
+        if (!keepSeason && !TextUtils.isEmpty(overview)) m.overview = overview;
         String title = t.pickTitle(m.title);
-        if (!TextUtils.isEmpty(title)) m.title = title;
+        if (!keepSeason && !TextUtils.isEmpty(title)) m.title = title;
         String orig = t.pickOriginalName();
-        if (!TextUtils.isEmpty(orig)) m.titleOrig = orig;
-        if (preferTmdbPoster || TextUtils.isEmpty(m.poster)) {
+        if (!keepSeason && !TextUtils.isEmpty(orig)) m.titleOrig = orig;
+        if (!keepSeason && (preferTmdbPoster || TextUtils.isEmpty(m.poster))) {
             String poster = t.posterUrl();
             if (!TextUtils.isEmpty(poster)) {
                 m.poster = poster;
                 m.posterHd = poster;
             }
         }
-        if (t.year > 0) m.year = t.year;
+        if (!keepSeason && t.year > 0) m.year = t.year;
         if (t.runtime > 0) m.runtime = t.runtime;
         if (t.directors != null && !t.directors.isEmpty()) m.directors = new ArrayList<>(t.directors);
         if (t.cast != null && !t.cast.isEmpty()) m.cast = new ArrayList<>(t.cast);

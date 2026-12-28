@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.pin.search;
 
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import com.github.tvbox.osc.pin.PinConfig;
@@ -235,9 +236,169 @@ public final class TmdbSearchRepository {
                 else merged.movies.add(v);
             }
         }
+        // v3.1.19：带季查询的基名回退结果多为「节目级 tv」，统一用 TMDB 季详情富化
+        // （季不存在/为空/接口失败 → 丢弃该条目，绝不拿节目级条目冒充）
+        enrichSeason(merged, query, flight);
         // v3.1.18-FIX：只有基名回退真的带回影视结果时才标记（仅影人非空不算）
         merged.usedBaseFallback = merged.videos != null && !merged.videos.isEmpty();
         return fillPersonsIfEmpty(merged, query);
+    }
+
+    /** v3.1.19：带季查询最多富化的候选条数（命中基名即停，避免无谓请求）。 */
+    private static final int MAX_SEASON_ENRICH = 2;
+    /** v3.1.19 N1：季富化整体墙钟预算（到点不再发起新的季详情请求，避免搜索被拖长）。 */
+    private static final long ENRICH_BUDGET_MS = 6000L;
+
+    /**
+     * v3.1.19：带季查询季详情富化。
+     *
+     * <p>归类口径与 {@link TmdbSearchParser#filterVideosBySeason} 严格一致（v3.1.19-FIX 修正）：
+     * <ul>
+     *   <li>title / originalTitle <b>任一字段</b>解析出「其它季」（{@code p.hasSeason && p.season != 季号}）
+     *       → <b>直接丢弃，不发起季详情请求</b>（防止「第3季」被改写成第4季的张冠李戴）；</li>
+     *   <li>带季且季号一致 → 独立季条目，<b>原样保留、不请求季接口</b>；</li>
+     *   <li>无季且是 tv → 调 {@link TmdbClient#seasonDetail(long, int)}：成功且 valid → 改写
+     *       title（带季标题）/posterPath/overview/year/episodeCount 并标记 {@code seasonNumber/
+     *       seasonEnriched/seasonTitle}；该季 404 / 无效 / 网络失败 → <b>丢弃该条目</b>；</li>
+     *   <li>无季非 tv（电影）条目、id 非法条目一律丢弃；</li>
+     *   <li>同一次查询最多富化 {@link #MAX_SEASON_ENRICH} 条；一旦有一条富化成功（基名已命中），
+     *       其余无季候选丢弃；富化总耗时受 {@link #ENRICH_BUDGET_MS} 墙钟预算约束，
+     *       {@code flight.cancelled} 时立即停止请求。</li>
+     * </ul>
+     */
+    private static void enrichSeason(TmdbSearchResult merged, String query, InFlight flight) {
+        if (merged == null || merged.videos == null || merged.videos.isEmpty()) return;
+        SeasonTitle.Parsed q = SeasonTitle.parseQuery(query);
+        if (!q.hasSeason) return;
+        List<TmdbVideoItem> kept = new ArrayList<TmdbVideoItem>();
+        int attempts = 0;
+        boolean enriched = false;
+        long deadline = SystemClock.uptimeMillis() + ENRICH_BUDGET_MS;
+        for (TmdbVideoItem v : merged.videos) {
+            if (v == null) continue;
+            int cls = classifyForSeason(v, q.season);
+            if (cls == SEASON_MARKED) {
+                kept.add(v);
+                continue;
+            }
+            // 其它季 / 非 tv / id 非法 → 直接丢弃（绝不发季详情请求）
+            if (cls != SEASON_UNMARKED_TV) continue;
+            if (flight != null && flight.cancelled) break;
+            if (enriched) continue;
+            if (attempts >= MAX_SEASON_ENRICH) continue;
+            // 富化总时长预算（每条季详情单请求本身已是短超时）
+            if (SystemClock.uptimeMillis() >= deadline) continue;
+            attempts++;
+            try {
+                TmdbSeasonInfo info = TmdbSearchParser.parseSeason(
+                        TmdbClient.seasonDetail(v.tmdbId, q.season), q.season);
+                if (info != null && info.valid) {
+                    applySeason(v, info, q);
+                    kept.add(v);
+                    enriched = true;
+                }
+            } catch (PinException pe) {
+                if (flight != null && flight.cancelled) break;
+                // 该季不存在（404）/网络失败 → 丢弃该条目
+            } catch (Throwable th) {
+                // 解析异常 → 丢弃该条目
+            }
+        }
+        merged.videos = kept;
+        merged.tvs = new ArrayList<TmdbVideoItem>();
+        merged.movies = new ArrayList<TmdbVideoItem>();
+        for (TmdbVideoItem v : kept) {
+            if (v.isTv()) merged.tvs.add(v);
+            else merged.movies.add(v);
+        }
+    }
+
+    /** 已带季且季号一致（独立季条目）。 */
+    private static final int SEASON_MARKED = 1;
+    /** 无季 tv（可季详情富化的候选）。 */
+    private static final int SEASON_UNMARKED_TV = 2;
+    /** 不匹配：其它季 / 非 tv / id 非法（直接丢弃）。 */
+    private static final int SEASON_UNMATCHED = 0;
+
+    /**
+     * v3.1.19-FIX：季归类（与 {@code TmdbSearchParser.classifyBySeason} 同口径）。
+     * 任一字段解析出「其它季」→ 直接判为不匹配（其它季优先丢弃）；两个字段都无季且是 tv → 需富化。
+     */
+    private static int classifyForSeason(TmdbVideoItem v, int season) {
+        if (v == null || v.tmdbId <= 0) return SEASON_UNMATCHED;
+        boolean markedSame = false;
+        String[] titles = {v.title, v.originalTitle};
+        for (int i = 0; i < titles.length; i++) {
+            String t = titles[i];
+            if (t == null || t.isEmpty()) continue;
+            SeasonTitle.Parsed p = SeasonTitle.parseCandidate(t, true);
+            if (p.hasSeason) {
+                if (p.season != season) return SEASON_UNMATCHED;
+                markedSame = true;
+            }
+        }
+        if (markedSame) return SEASON_MARKED;
+        return v.isTv() ? SEASON_UNMARKED_TV : SEASON_UNMATCHED;
+    }
+
+    /** 用季详情改写条目：带季标题 + 季海报 + 季简介 + 季播出年 + 集数。 */
+    private static void applySeason(TmdbVideoItem v, TmdbSeasonInfo info, SeasonTitle.Parsed q) {
+        String programName = v.title;
+        String seasonTitle = buildSeasonTitle(programName, info.name, q.season, q.baseNorm);
+        v.seasonNumber = q.season;
+        v.seasonEnriched = true;
+        v.seasonTitle = seasonTitle;
+        v.title = seasonTitle;
+        if (!TextUtils.isEmpty(info.posterPath)) v.posterPath = info.posterPath;
+        if (!TextUtils.isEmpty(info.overview)) v.overview = info.overview;
+        if (info.airYear > 0) v.year = info.airYear;
+        if (info.episodeCount > 0) v.episodeCount = info.episodeCount;
+    }
+
+    /**
+     * v3.1.19 拼带季标题：季名形如「第 4 季」时统一成「第4季」，拼成「节目名 第4季」；
+     * 季名本身就是完整带季剧名（含节目名）时直接用季名；季名为空时兜底「第N季」。
+     *
+     * <p>v3.1.19-FIX（L2）：季名非标准（「特别篇」「第4季 上」等）拼出的标题可能丢季号或改基名，
+     * 因此拼完回校验 {@code SeasonTitle.parseCandidate(title,true)}：季号必须等于目标季号、
+     * 基名必须等于搜索词基名，否则回退「基名 第N季」。</p>
+     */
+    private static String buildSeasonTitle(String programName, String seasonName, int season,
+                                           String baseNorm) {
+        String base = programName == null ? "" : programName.trim();
+        String suffix = compactSeasonName(seasonName);
+        if (TextUtils.isEmpty(suffix)) suffix = "第" + season + "季";
+        String candidate;
+        if (base.isEmpty()) {
+            candidate = suffix;
+        } else if (!TextUtils.isEmpty(baseNorm) && PinText.norm(suffix).contains(baseNorm)) {
+            // 季名本身已是完整剧名（含节目名）
+            candidate = suffix;
+        } else {
+            candidate = base + " " + suffix;
+        }
+        if (isSeasonTitleFor(candidate, season, baseNorm)) return candidate;
+        String fallback = TextUtils.isEmpty(base) ? ("第" + season + "季") : (base + " 第" + season + "季");
+        if (isSeasonTitleFor(fallback, season, baseNorm)) return fallback;
+        return candidate;
+    }
+
+    /** 带季标题校验：解析出季号一致，且（有基名时）基名与搜索词基名一致。 */
+    private static boolean isSeasonTitleFor(String title, int season, String baseNorm) {
+        SeasonTitle.Parsed p = SeasonTitle.parseCandidate(title, true);
+        if (!p.hasSeason || p.season != season) return false;
+        if (TextUtils.isEmpty(baseNorm)) return true;
+        return p.baseNorm.equals(baseNorm);
+    }
+
+    /** 季名压缩：TMDB 中文季名多为「第 4 季」，去掉中文字符间空格（「Season 4」等英文写法保持原样）。 */
+    private static String compactSeasonName(String seasonName) {
+        String s = seasonName == null ? "" : seasonName.trim();
+        if (s.isEmpty()) return "";
+        if (s.matches("^第\\s*\\d{1,3}\\s*季$")) {
+            return "第" + s.replaceAll("\\D", "") + "季";
+        }
+        return s;
     }
 
     /**

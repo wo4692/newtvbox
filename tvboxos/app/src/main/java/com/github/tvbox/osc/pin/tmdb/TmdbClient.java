@@ -41,9 +41,18 @@ public final class TmdbClient {
 
     private static final int MAX_ATTEMPT = 2;
     private static final int TIMEOUT_S = 8;
+    /**
+     * v3.1.19 N1：季详情（季富化）专用 —— 单次尝试 + 3s 超时。
+     * 带季搜索会在主搜索线程里串行调季详情，若沿用 8s×2+800ms 退避最坏 ~34s 才出结果，
+     * 会把「搜索中」拖到不可接受，因此季详情走独立的短超时 client 且只尝试一次。
+     */
+    private static final int SEASON_TIMEOUT_MS = 3000;
+    private static final int SEASON_MAX_ATTEMPT = 1;
     /** v3.1.4：/search/multi 仅取第 1 页（低延迟/限流友好，不做翻页）。 */
     public static final int MULTI_MAX_PAGE = 1;
     private static volatile OkHttpClient sClient;
+    /** v3.1.19 N1：季详情专用短超时 client（3s，单次尝试），不复用 8s 的常驻 client。 */
+    private static volatile OkHttpClient sSeasonClient;
     /** 在途 OkHttp Call 按执行线程登记，供 discover 代际取消/超时主动中断阻塞的 execute()。 */
     private static final ConcurrentHashMap<Thread, Call> ACTIVE_CALLS =
             new ConcurrentHashMap<Thread, Call>();
@@ -140,6 +149,46 @@ public final class TmdbClient {
         url.addQueryParameter("include_adult", "false");
         rawKey.append("|language=zh-CN|include_adult=false");
         return getJson(url.build().toString(), skipDisk ? null : rawKey.toString());
+    }
+
+    /**
+     * v3.1.19：TMDB 季详情（{@code /3/tv/{id}/season/{n}?language=zh-CN}）。
+     *
+     * <p>带季片名搜索时，{@code /search/multi} 通常只返回「节目级」tv（如「现在就出发」），
+     * 需要再用季详情补齐季海报 / 季简介 / 季播出年 / 集数；该季不存在时 TMDB 返回 404，
+     * {@link #getJson(String, String)} 会抛 {@link PinException}（non-retryable），由调用方丢弃该条目。</p>
+     *
+     * <p>缓存键约定 {@code season:<tvId>:<n>:zh-CN}（复用 30 天磁盘缓存 + 失败不缓存）。</p>
+     */
+    public static JSONObject seasonDetail(long tvId, int season) throws PinException {
+        if (!available()) throw new PinException("TMDB 未启用", false, 0);
+        if (tvId <= 0) throw new PinException("TMDB id 非法", false, 0);
+        if (season <= 0) throw new PinException("TMDB 季号非法", false, 0);
+        HttpUrl.Builder url = base("/tv/" + tvId + "/season/" + season);
+        url.addQueryParameter("language", "zh-CN");
+        // v3.1.19 N1：短超时（3s）+ 单次尝试，避免季富化把带季搜索拖到数十秒
+        return getJson(url.build().toString(), "season:" + tvId + ":" + season + ":zh-CN",
+                seasonClient(), SEASON_MAX_ATTEMPT);
+    }
+
+    /** 季详情专用短超时 client（懒加载，单例）。 */
+    private static OkHttpClient seasonClient() {
+        OkHttpClient c = sSeasonClient;
+        if (c == null) {
+            synchronized (TmdbClient.class) {
+                c = sSeasonClient;
+                if (c == null) {
+                    c = new OkHttpClient.Builder()
+                            .connectTimeout(SEASON_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            .readTimeout(SEASON_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            .writeTimeout(SEASON_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            .retryOnConnectionFailure(false)
+                            .build();
+                    sSeasonClient = c;
+                }
+            }
+        }
+        return c;
     }
 
     /** 轻量详情事实：同一次请求同时取 origin_country 与 genres.id，避免重复网络请求。 */
@@ -464,6 +513,15 @@ public final class TmdbClient {
 
     /** 供 {@code pin.person} 等 TMDB 子客户端复用（Bearer + UA + cacheScope + 30 天缓存）。 */
     public static JSONObject getJson(String url, String rawCacheKey) throws PinException {
+        return getJson(url, rawCacheKey, client(), MAX_ATTEMPT);
+    }
+
+    /**
+     * v3.1.19 N1：可指定 client（超时）与尝试次数的内部实现；既有 {@link #getJson(String, String)}
+     * 行为完全不变（默认 client + 2 次尝试）。
+     */
+    private static JSONObject getJson(String url, String rawCacheKey, OkHttpClient httpClient,
+                                      int maxAttempt) throws PinException {
         // rawCacheKey 为 null 表示跳过磁盘缓存（如 popularity.desc 热度排序）
         String cacheKey = rawCacheKey == null ? null : cacheScope() + ":" + rawCacheKey;
         String cached = cacheKey == null ? null : TmdbCache.get(cacheKey);
@@ -485,7 +543,8 @@ public final class TmdbClient {
 
         final Thread self = Thread.currentThread();
         PinException last = null;
-        for (int attempt = 0; attempt < MAX_ATTEMPT; attempt++) {
+        int attempts = Math.max(1, maxAttempt);
+        for (int attempt = 0; attempt < attempts; attempt++) {
             if (self.isInterrupted()) {
                 self.interrupt();
                 throw PinException.canceled();
@@ -503,7 +562,7 @@ public final class TmdbClient {
                     .header("Accept", "application/json")
                     .header("User-Agent", PinConfig.UA);
             if (!TextUtils.isEmpty(token)) rb.header("Authorization", "Bearer " + token);
-            Call call = client().newCall(rb.build());
+            Call call = httpClient.newCall(rb.build());
             ACTIVE_CALLS.put(self, call);
             Response response = null;
             try {

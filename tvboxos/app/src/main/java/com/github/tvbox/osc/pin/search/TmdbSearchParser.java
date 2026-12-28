@@ -151,6 +151,33 @@ public final class TmdbSearchParser {
 
     /** 解析单条 movie/tv 结果（discover 与 search 共用同一口径）。 */
     /**
+     * v3.1.19：解析 TMDB 季详情（{@code /tv/{id}/season/{n}}）。
+     *
+     * <p>valid 判据（交付总监裁决）：「该季存在且 {@code episode_count > 0} 或有 {@code air_date}」。
+     * 补充约束：响应里带 {@code season_number} 且与请求季号不一致，或响应是空对象 → valid = false；
+     * 调用方拿到 valid=false 必须丢弃整条结果，不能拿节目级条目冒充。</p>
+     */
+    public static TmdbSeasonInfo parseSeason(JSONObject json, int season) {
+        TmdbSeasonInfo info = new TmdbSeasonInfo();
+        info.season = season;
+        if (json == null || season <= 0 || json.length() == 0) return info;
+        if (json.has("season_number")) {
+            int sn = json.optInt("season_number", 0);
+            if (sn > 0 && sn != season) return info;
+        }
+        info.name = PinText.jsonStr(json, "name");
+        info.posterPath = PinText.jsonStr(json, "poster_path");
+        info.overview = PinText.jsonStr(json, "overview");
+        info.airYear = parseYear(PinText.jsonStr(json, "air_date"));
+        JSONArray episodes = json.optJSONArray("episodes");
+        int epLen = episodes == null ? 0 : episodes.length();
+        int epCount = json.optInt("episode_count", 0);
+        info.episodeCount = Math.max(epLen, epCount);
+        info.valid = info.episodeCount > 0 || info.airYear > 0;
+        return info;
+    }
+
+    /**
      * v3.1.18：按季号过滤多路搜索结果的影视列表（影人原样保留，由调用方决定是否采用）。
      *
      * <ul>

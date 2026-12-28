@@ -40,6 +40,12 @@ public final class WorkEntry {
     public static final String WD_POSTER = "wd_poster";
     public static final String WD_WORK_TYPE = "wd_work_type";
     public static final String WD_FROM = "wd_from";
+    /** v3.1.19：带季片名搜索命中 TMDB 季详情时带入的季号（0 = 无季）。 */
+    public static final String WD_SEASON = "wd_season";
+    /** v3.1.19：带季标题（如「现在就出发 第4季」），右栏片源匹配与左栏标题都用它。 */
+    public static final String WD_SEASON_TITLE = "wd_season_title";
+    /** v3.1.19：TMDB 季简介（带季查询时角色同 WD_TITLE，MetaResolver 不再覆盖）。 */
+    public static final String WD_OVERVIEW = "wd_overview";
 
     public static final String WD_SEED_SOURCE_KEY = "wd_seed_source_key";
     public static final String WD_SEED_VOD_ID = "wd_seed_vod_id";
@@ -209,15 +215,19 @@ public final class WorkEntry {
                     @Override
                     public void run() {
                         if (!activityAlive(c)) return;
-                        if (local != null) {
+                        // v3.1.19：带季条目不再走片库命中（片库是节目级、无季信息，会把带季标题冲掉）
+                        if (local != null && v.seasonNumber <= 0) {
                             openFromPin(c, local.toPinWork(),
                                     from == null ? FROM_SEARCH : from);
                             if (onOpened != null) onOpened.run();
                             return;
                         }
                         Bundle b = new Bundle();
-                        b.putLong(WD_PIN_ID, 0L);
+                        // v3.1.19 N6：带季条目不进片库命中分支（片库是节目级、无季信息），
+                        // 但仍保留 local.id 作为 pinId，以免丢收藏/观看进度
+                        b.putLong(WD_PIN_ID, local != null ? local.id : 0L);
                         b.putLong(WD_TMDB_ID, v.tmdbId);
+                        // v3.1.19：带季富化后 v.title 已是带季标题，且 year/poster/overview 均为季级数据
                         String title = TextUtils.isEmpty(v.title) ? v.originalTitle : v.title;
                         b.putString(WD_TITLE, safe(title));
                         b.putString(WD_TITLE_ORIG, safe(v.originalTitle));
@@ -227,6 +237,13 @@ public final class WorkEntry {
                         b.putString(WD_WORK_TYPE, v.isTv()
                                 ? PinConfig.CH_SERIES : PinConfig.CH_MOVIE);
                         b.putString(WD_FROM, from == null ? FROM_SEARCH : from);
+                        if (v.seasonNumber > 0 && v.seasonEnriched) {
+                            String seasonTitle = TextUtils.isEmpty(v.seasonTitle) ? title : v.seasonTitle;
+                            b.putInt(WD_SEASON, v.seasonNumber);
+                            b.putString(WD_SEASON_TITLE, safe(seasonTitle));
+                            b.putString(WD_OVERVIEW, safe(v.overview));
+                            b.putString(WD_TITLE, safe(seasonTitle));
+                        }
                         start(c, b);
                         if (onOpened != null) onOpened.run();
                     }

@@ -1002,6 +1002,10 @@ public class SourceViewModel extends ViewModel {
             return;
         }
         int type = sourceBean.getType();
+        // v3.1.19 N3：普通搜索（requestTag == "search"）且带唯一 token 时，用 token 作为 OkGo tag，
+        // 便于 LegacySourceSearchController 按 token 精确 cancelTag；其它入口（detail_fallback_search 等）
+        // 以及无 token 的老调用方（searchToken 为空）维持原固定 tag 不变。
+        String okTag = ("search".equals(requestTag) && !TextUtils.isEmpty(searchToken)) ? searchToken : requestTag;
         if (type == 3) {
             try {
                 Spider sp = ApiConfig.get().getCSP(sourceBean);
@@ -1020,7 +1024,7 @@ public class SourceViewModel extends ViewModel {
             OkGo.<String>get(sourceBean.getApi())
                     .params("wd", wd)
                     .params(type == 1 ? "ac" : null, type == 1 ? "detail" : null)
-                    .tag(requestTag)
+                    .tag(okTag)
                     .execute(new AbsCallback<String>() {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
@@ -1063,7 +1067,7 @@ public class SourceViewModel extends ViewModel {
             }
 
             GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
-                    .tag(requestTag)
+                    .tag(okTag)
                     .params("wd", queryWd)
                     .params("ac" ,"detail")
                     .params("quick" ,"false");
