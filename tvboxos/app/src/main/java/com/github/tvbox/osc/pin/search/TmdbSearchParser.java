@@ -162,7 +162,33 @@ public final class TmdbSearchParser {
         v.year = parseYear(PinText.jsonStr(o, tv ? "first_air_date" : "release_date"));
         v.overview = PinText.jsonStr(o, "overview");
         v.voteAvg = o.optDouble("vote_average", 0d);
+        // discover / search 结果中若自带 origin_country（TV discover 必带）与 genre_ids，统一透传
+        v.originCountry = parseOriginCountry(o.optJSONArray("origin_country"));
+        v.genreIds = parseGenreIds(o.optJSONArray("genre_ids"));
         return v;
+    }
+
+    /** ISO 国家代码归一化：去空格、转大写、去重。 */
+    private static List<String> parseOriginCountry(JSONArray arr) {
+        List<String> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            String code = arr.optString(i, "");
+            if (TextUtils.isEmpty(code)) continue;
+            String upper = code.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!upper.isEmpty() && !out.contains(upper)) out.add(upper);
+        }
+        return out;
+    }
+
+    private static List<Integer> parseGenreIds(JSONArray arr) {
+        List<Integer> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            int id = arr.optInt(i, 0);
+            if (id > 0 && !out.contains(id)) out.add(id);
+        }
+        return out;
     }
 
     private static int parseYear(String date) {

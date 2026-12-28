@@ -120,7 +120,7 @@ public final class TmdbClient {
 
     /**
      * 仅取详情中的 {@code origin_country}（轻量请求，只带 {@code language=en-US}、不带 append_to_response）。
-     * <p>/discover/movie 的 results 不含 origin_country，电影「国外」筛选需逐条补取；
+     * <p>/discover/movie 的 results 不含 origin_country，电影国家维度客户端精确校验需逐条补取；
      * 缓存键 {@code origin-country:<movie|tv>:<id>}，失败不缓存。</p>
      *
      * @return 国家代码列表；解析失败返回空列表（调用方保守保留）

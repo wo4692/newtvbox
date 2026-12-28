@@ -11,6 +11,7 @@ import com.github.tvbox.osc.pin.local.TmdbGenreZh;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -32,31 +33,47 @@ public final class DiscoverFilterBuilder {
         DiscoverQuery.Builder b = new DiscoverQuery.Builder().movie(movie);
 
         if (s == null) {
-            return b.sortBy("popularity.desc").build();
+            // 默认动画模式 0（不显示动画片）：服务端下发 without_genres=16，与客户端 animationMode=0 校验同口径；
+            // 频道为 CH_MOVIE / CH_TV_ALL，不需要额外剔除综艺
+            return b.withoutGenres(Collections.singletonList(DiscoverParser.GENRE_ANIMATION))
+                    .sortBy("popularity.desc").build();
         }
 
-        // 1) 题材（TMDB 19 / 16 位图 → 官方 genre id，多选 AND 用逗号）
+        // 1) 题材（TMDB 19 / 16 位图 → 官方 genre id，多选 AND 用逗号）；
+        //    动画位按 TmdbGenreZh 定位（电影 bit2 / 剧集 bit1，均映射 TMDB 16），单独处理并从普通映射移除，避免重复
         int genreChannel = movie ? 0 : 1;
+        int animationBit = TmdbGenreZh.indexOf(genreChannel, "动画");
+        boolean animationSelected = animationBit >= 0 && (s.pinGenreMask & (1 << animationBit)) != 0;
+        int animationMode = animationSelected ? 1 : 0;
         List<Integer> genreIds = TmdbGenreZh.ids(genreChannel, s.pinGenreMask);
+        genreIds.remove(Integer.valueOf(DiscoverParser.GENRE_ANIMATION));
         if (!genreIds.isEmpty()) b.withGenres(genreIds);
 
-        // 2) 频道（仅电视分类有「类型」行）
+        // 2) 频道（仅电视分类有「类型」行）；未勾选动画时默认排除 16（纯竖线 OR NOT）
+        List<Integer> withoutGenres = new ArrayList<>();
+        if (animationMode == 0) withoutGenres.add(DiscoverParser.GENRE_ANIMATION);
         if (!movie) {
             int channelMask = LocalFilterBuilder.channelOfTypeRow(s);
             if (channelMask == LocalFilterQuery.CH_VARIETY) {
-                if (genreIds.isEmpty()) {
+                if (genreIds.isEmpty() && animationMode == 0) {
                     b.withGenresOr(VARIETY_GENRES);
                 } else {
                     // 综艺频道 + 题材多选：服务端用 with_genres AND，客户端校验综艺归属，互不覆盖
                     b.varietyChannel(true);
                 }
             } else if (channelMask == (LocalFilterQuery.CH_SERIES | LocalFilterQuery.CH_ANIME)) {
-                b.withoutGenres(VARIETY_GENRES).excludeVariety(true);
+                withoutGenres.addAll(VARIETY_GENRES);
+                b.excludeVariety(true);
             }
             // CH_TV_ALL：不约束
         }
 
-        // 3) 地区 → with_origin_country（国外走客户端逐条过滤）
+        // 3) 动画位单独处理：未勾选 → without_genres OR NOT 16；已勾选 → with_genres AND 16
+        b.animationMode(animationMode);
+        if (animationMode == 1) b.withGenresAnd(DiscoverParser.GENRE_ANIMATION);
+        if (!withoutGenres.isEmpty()) b.withoutGenres(withoutGenres);
+
+        // 4) 地区 → with_origin_country 粗筛 + 客户端 origin_country 精确校验（国外/其它走客户端逐条过滤）
         MovieSort.SortFilter areaRow = LocalCategory.findArea(s);
         if (areaRow != null) {
             FilterMaps.CountrySel sel = LocalFilterBuilder.countryOfRow(s, areaRow);
@@ -69,11 +86,14 @@ public final class DiscoverFilterBuilder {
                 b.onlyOtherCountry(true);
             } else if (!sel.empty && sel.mask != 0) {
                 List<String> codes = countryCodes(sel.mask);
-                if (!codes.isEmpty()) b.withOriginCountry(codes);
+                if (!codes.isEmpty()) {
+                    b.withOriginCountry(codes);
+                    b.requiredOriginCountry(codes);
+                }
             }
         }
 
-        // 4) 排序
+        // 5) 排序
         MovieSort.SortFilter sortRow = LocalCategory.findSort(s);
         if (sortRow != null) {
             String value = LocalFilterBuilder.valueOf(s, sortRow);
@@ -81,7 +101,7 @@ public final class DiscoverFilterBuilder {
             b.sortBy(sortBy(FilterMaps.sortOf(label, value), movie));
         }
 
-        // 5) 年代
+        // 6) 年代
         MovieSort.SortFilter yearRow = LocalCategory.findYear(s);
         if (yearRow != null) {
             FilterMaps.YearSel ys = LocalFilterBuilder.yearOfRow(s, yearRow);
@@ -92,7 +112,7 @@ public final class DiscoverFilterBuilder {
             }
         }
 
-        // 6) 评分（多桶并集外框 + 客户端左闭右开桶谓词；不加 vote_count 门槛）
+        // 7) 评分（多桶并集外框 + 客户端左闭右开桶谓词；不加 vote_count 门槛）
         // M4：TMDB vote_average 保留 1 位小数，上界用 .999 避免 7.0/8.0/9.0 边界漏片
         int scoreMask = s.pinScoreMask;
         if (scoreMask != 0) {

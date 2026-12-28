@@ -1,6 +1,7 @@
 package com.github.tvbox.osc.pin.discover;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,7 +15,11 @@ import java.util.Map;
  *   <li>国家单选 / 华语 / 欧美 → {@code with_origin_country=US} 或 {@code CN|HK|TW} / 19 国 {@code |}</li>
  *   <li>「国外」→ 不传负向国家参数（实测被 TMDB 忽略），改由客户端逐条查 origin_country 剔除 CN/HK/TW</li>
  *   <li>「其它」→ 不传 with_origin_country，客户端按 31 国白名单剔除已知国家</li>
- *   <li>电视剧频道剔除综艺 → {@code without_genres=10764|10767|10763}（OR NOT）+ 客户端兜底</li>
+ *   <li>动画未勾选（默认不显示动画片）→ {@code without_genres} 追加 {@code 16}（OR NOT），
+ *       电视剧频道合并为 {@code 16|10764|10767|10763}（纯竖线 OR NOT，逗号与竖线混用会被 TMDB 解析错）+ 客户端兜底</li>
+ *   <li>动画位单独处理：已勾选 → {@code with_genres} 追加 {@code 16}（与其它已选题材逗号 AND，如 {@code 16,18}）
+ *       + 客户端校验 {@code genre_ids} 含 16；未勾选 → 客户端校验不含 16</li>
+ *   <li>国家维度服务端 {@code with_origin_country} 仅粗筛，客户端按 {@code origin_country} 精确判定</li>
  *   <li>年代 → 电影 {@code primary_release_date.gte/lte}、剧集 {@code first_air_date.gte/lte}</li>
  *   <li>评分多桶 → 单桶/多桶外框均用小数上界（6~6.999 / 7~7.999 / 8~8.999 / 9 以上仅 gte=9）+ 客户端桶谓词</li>
  * </ul>
@@ -31,7 +36,7 @@ public final class DiscoverQuery {
     public final String sortBy;
     /** TMDB with_genres，逗号分隔（AND 交集）。 */
     public final String withGenres;
-    /** TMDB without_genres（TV 频道剔除综艺，竖线 OR NOT）。 */
+    /** TMDB without_genres（未勾选动画排除 16 / TV 频道剔除综艺，竖线 OR NOT）。 */
     public final String withoutGenres;
     /** TMDB with_origin_country，竖线分隔（OR 并集）。 */
     public final String withOriginCountry;
@@ -47,6 +52,10 @@ public final class DiscoverQuery {
     public final boolean excludeVariety;
     /** 「其它」地区：客户端按 31 国白名单排除已知国家。 */
     public final boolean onlyOtherCountry;
+    /** 客户端国家精确校验白名单（单国 / 华语 CN|HK|TW / 欧美 19 国），origin_country 至少含其一。 */
+    public final List<String> requiredCountryCodes;
+    /** 动画位单独处理结果：0=不勾选（排除 16），1=已勾选（必须含 16）。 */
+    public final int animationMode;
     /** 评分桶位图（bit0 6~7 / bit1 7~8 / bit2 8~9 / bit3 9+）。 */
     public final int scoreBuckets;
     /** 选项无法识别 → 返回空页，不查网络、不回退本地库。 */
@@ -68,6 +77,8 @@ public final class DiscoverQuery {
         this.varietyChannel = b.varietyChannel;
         this.excludeVariety = b.excludeVariety;
         this.onlyOtherCountry = b.onlyOtherCountry;
+        this.requiredCountryCodes = Collections.unmodifiableList(new ArrayList<>(b.requiredCountryCodes));
+        this.animationMode = b.animationMode;
         this.scoreBuckets = b.scoreBuckets;
         this.impossible = b.impossible;
         this.signature = buildSignature(this);
@@ -75,6 +86,11 @@ public final class DiscoverQuery {
 
     public String signature() {
         return signature;
+    }
+
+    /** 是否需要逐条补取 / 客户端校验 origin_country（任何国家维度精确校验均触发）。 */
+    public boolean requiresOriginCountry() {
+        return !requiredCountryCodes.isEmpty() || excludeCn || onlyOtherCountry;
     }
 
     /** 组装 TMDB discover 请求参数（不含 language/include_adult，由 TmdbClient.discover 统一追加）。 */
@@ -111,6 +127,8 @@ public final class DiscoverQuery {
                 .append(q.varietyChannel ? "1" : "0").append('|')
                 .append(q.excludeVariety ? "1" : "0").append('|')
                 .append(q.onlyOtherCountry ? "1" : "0").append('|')
+                .append(Builder.join(q.requiredCountryCodes, ',')).append('|')
+                .append(q.animationMode).append('|')
                 .append(q.scoreBuckets).append('|')
                 .append(q.impossible ? "1" : "0");
         return sb.toString();
@@ -131,6 +149,8 @@ public final class DiscoverQuery {
         boolean varietyChannel;
         boolean excludeVariety;
         boolean onlyOtherCountry;
+        List<String> requiredCountryCodes = new ArrayList<>();
+        int animationMode;
         int scoreBuckets;
         boolean impossible;
 
@@ -156,7 +176,14 @@ public final class DiscoverQuery {
             return this;
         }
 
-        /** 排除任一命中（竖线 OR NOT，如 10764|10767|10763）；逗号是 AND NOT 会漏剔。 */
+        /** 对当前 with_genres 追加 AND 条件（逗号分隔，如 {@code 16,18}）。 */
+        public Builder withGenresAnd(int id) {
+            if (id <= 0) return this;
+            this.withGenres = this.withGenres.isEmpty() ? String.valueOf(id) : this.withGenres + "," + id;
+            return this;
+        }
+
+        /** 排除任一命中（竖线 OR NOT，如 16|10764|10767|10763）；逗号与竖线混用会被 TMDB 解析错。 */
         public Builder withoutGenres(List<Integer> ids) {
             this.withoutGenres = joinIds(ids, '|');
             return this;
@@ -196,6 +223,19 @@ public final class DiscoverQuery {
 
         public Builder onlyOtherCountry(boolean onlyOtherCountry) {
             this.onlyOtherCountry = onlyOtherCountry;
+            return this;
+        }
+
+        /** 客户端 origin_country 精确校验白名单（单国 / 华语 / 欧美）。 */
+        public Builder requiredOriginCountry(List<String> codes) {
+            this.requiredCountryCodes.clear();
+            if (codes != null) this.requiredCountryCodes.addAll(codes);
+            return this;
+        }
+
+        /** 动画位单独处理结果：0=不勾选（排除 16），1=已勾选（必须含 16）。 */
+        public Builder animationMode(int mode) {
+            this.animationMode = mode == 1 ? 1 : 0;
             return this;
         }
 

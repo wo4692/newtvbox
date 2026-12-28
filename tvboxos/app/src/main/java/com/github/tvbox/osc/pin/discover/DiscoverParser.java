@@ -15,9 +15,16 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * TMDB discover JSON → {@link TmdbVideoItem} + 客户端谓词（评分桶 / 「国外」过滤 / 去重）。
+ * TMDB discover JSON → {@link TmdbVideoItem} + 客户端谓词（评分桶 / 国家地区精确校验 / 动画位校验 / 去重）。
+ *
+ * <p>服务端 {@code with_origin_country} 仅作粗筛（实际可命中联合出品国），
+ * 最终以客户端 {@code origin_country} 精确判定为准；电影 discover 不带该字段时由
+ * {@link com.github.tvbox.osc.pin.tmdb.TmdbClient#originCountry} 补取。</p>
  */
 public final class DiscoverParser {
+
+    /** TMDB 动画 genre id（电影与剧集共用）。 */
+    public static final int GENRE_ANIMATION = 16;
 
     private static final Set<String> CN_COUNTRIES;
     /** FilterMaps.COUNTRY_CODES 中前 31 个已知国家（不含「其它」），用于「其它」地区客户端判定。 */
@@ -48,8 +55,8 @@ public final class DiscoverParser {
     }
 
     /**
-     * 解析 discover results：复用 {@link TmdbSearchParser#parseVideo} 口径；
-     * 去重（mediaType + tmdbId）与评分桶谓词在此先执行，origin_country 未知的条目在
+     * 解析 discover results：复用 {@link TmdbSearchParser#parseVideo} 口径（含 origin_country /
+     * genre_ids 透传）；去重（mediaType + tmdbId）与评分桶谓词在此先执行，origin_country 未知的条目在
      * {@link com.github.tvbox.osc.pin.tmdb.TmdbClient#originCountry} 补取后再由 {@link #accept} 判定。
      */
     public static Page parse(JSONObject json, DiscoverQuery query, Set<String> seenIds) {
@@ -64,10 +71,6 @@ public final class DiscoverParser {
             if (o == null) continue;
             TmdbVideoItem v = TmdbSearchParser.parseVideo(o, mediaType);
             if (v == null) continue;
-            v.genreIds = parseGenreIds(o.optJSONArray("genre_ids"));
-            if (!query.movie) {
-                v.originCountry = parseOriginCountry(o.optJSONArray("origin_country"));
-            }
             String key = keyOf(v);
             if (seenIds.contains(key)) continue;
             if (!accept(v, query)) continue;
@@ -79,17 +82,52 @@ public final class DiscoverParser {
 
     /**
      * 客户端谓词（详情补取 origin_country 后调用）：评分桶左闭右开 + 综艺归属/剔除 +
-     * 「国外」剔除 CN/HK/TW +「其它」剔除 31 国白名单。
+     * 动画位校验（0 排除 16 / 1 必须含 16）+ 国家地区精确校验（单国/华语/欧美必须命中
+     * origin_country，「国外」剔除 CN/HK/TW，「其它」剔除 31 国白名单）。
      * <p>「别漏掉」：genre_ids / origin_country 为空或详情请求失败时保守保留。</p>
      */
     public static boolean accept(TmdbVideoItem item, DiscoverQuery query) {
         if (item == null || item.tmdbId <= 0 || query == null) return false;
         if (!matchScore(item.voteAvg, query.scoreBuckets)) return false;
+        if (!matchAnimation(item.genreIds, query.animationMode)) return false;
         if (query.varietyChannel && !isVarietyGenre(item.genreIds)) return false;
         if (query.excludeVariety && hasVarietyGenre(item.genreIds)) return false;
+        if (query.requiresOriginCountry() && !matchesRequiredCountry(item.originCountry, query.requiredCountryCodes)) {
+            return false;
+        }
         if (query.excludeCn && containsCn(item.originCountry)) return false;
         if (query.onlyOtherCountry && containsKnownCountry(item.originCountry)) return false;
         return true;
+    }
+
+    /** 动画位校验：0=不含 16，1=必须含 16；genre_ids 缺失时保守保留（别漏掉）。 */
+    private static boolean matchAnimation(List<Integer> ids, int mode) {
+        if (mode != 0 && mode != 1) return true;
+        if (ids == null || ids.isEmpty()) return true;
+        boolean hasAnimation = hasGenre(ids, GENRE_ANIMATION);
+        return mode == 1 ? hasAnimation : !hasAnimation;
+    }
+
+    private static boolean hasGenre(List<Integer> ids, int genreId) {
+        if (ids == null) return false;
+        for (Integer id : ids) {
+            if (id != null && id == genreId) return true;
+        }
+        return false;
+    }
+
+    /** 指定国家/华语/欧美：origin_country 至少命中一个；为空/未知时保守保留（别漏掉）。 */
+    private static boolean matchesRequiredCountry(List<String> codes, List<String> required) {
+        if (required == null || required.isEmpty()) return true;
+        if (codes == null || codes.isEmpty()) return true;
+        for (String code : codes) {
+            if (code == null) continue;
+            String upper = code.trim().toUpperCase(Locale.ROOT);
+            for (String want : required) {
+                if (want != null && upper.equals(want.trim().toUpperCase(Locale.ROOT))) return true;
+            }
+        }
+        return false;
     }
 
     /** 评分桶：6~7 / 7~8 / 8~9 / [9,10.1)，左闭右开。scoreBuckets=0 表示不限。 */

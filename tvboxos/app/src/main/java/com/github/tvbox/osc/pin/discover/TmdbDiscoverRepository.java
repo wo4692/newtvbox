@@ -210,7 +210,7 @@ public final class TmdbDiscoverRepository {
                 int rawCount = json.optJSONArray("results") == null
                         ? 0 : json.optJSONArray("results").length();
                 c.onPage(tmdbPage, parsed.totalPages, rawCount);
-                if ((c.query.excludeCn || c.query.onlyOtherCountry) && !parsed.items.isEmpty()) {
+                if (c.query.requiresOriginCountry() && !parsed.items.isEmpty()) {
                     try {
                         fillOriginCountries(parsed.items, c.query.movie, myEpoch);
                     } catch (Throwable ignored) {
@@ -258,7 +258,8 @@ public final class TmdbDiscoverRepository {
     }
 
     /**
-     * 电影「国外」/「其它」模式逐条补取 origin_country（TV 仅在自带数组缺失时补取）；
+     * 任何需要客户端国家校验的 query（单国 / 华语 / 欧美 / 国外 / 其它）逐条补取 origin_country：
+     * 电影 discover 不带该字段，TV 仅在自带数组缺失时补取；
      * 请求失败 / 超时 / 无数据时保守保留，遵循「别漏掉」，并对失败结果做 30s 负缓存。
      */
     private static void fillOriginCountries(List<TmdbVideoItem> items, boolean movie, long myEpoch) {
