@@ -50,6 +50,10 @@ public class VodInfo implements Serializable {
     public String sourceKey;
     public String playerCfg = "";
     public boolean reverseSort = false;
+    /** v3.1.21：跨片源续播规范化锚点（由简介页透传，0 表示未知）。 */
+    public long canonTmdbId;
+    public int canonYear;
+    public int canonSeason;
 
     public void setVideo(Movie.Video video) {
         last = video.last;

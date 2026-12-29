@@ -38,11 +38,17 @@ public final class WorkMeta implements Serializable {
     /** 后端原始评分来源（豆瓣/IMDb/tmdb/综合…），仅作内部参考。 */
     public String scoreSource = "";
     public List<String> genres = new ArrayList<>();
+    /** v3.1.21：原产国中文名（信息行最前拼最多 2 个）。 */
+    public List<String> countries = new ArrayList<>();
     public List<String> directors = new ArrayList<>();
     public List<String> cast = new ArrayList<>();
+    /** v3.1.21：制片人姓名列表（与 producerPersons 同步，无 id 时兜底展示）。 */
+    public List<String> producers = new ArrayList<>();
     /** v3.1.4：导演/主演人物引用（带 TMDB id，简介页超链接用）；本地库/seed 无 id 时为空，退姓名文本。 */
     public List<TmdbPersonRef> directorPersons = new ArrayList<>();
     public List<TmdbPersonRef> castPersons = new ArrayList<>();
+    /** v3.1.21：制片人引用（job=Producer，≤5，置于导演上方）。 */
+    public List<TmdbPersonRef> producerPersons = new ArrayList<>();
     /** 原接口下发的地区 / 语言（字段保留但 v3.1.1 起不再用于左栏信息行）。 */
     public String area = "";
     public String language = "";
@@ -82,10 +88,15 @@ public final class WorkMeta implements Serializable {
         return year > 0 ? year : 0;
     }
 
-    /** 详情页信息行：年份 · 题材（≤3，/ 分隔）· 评分（v3.1.1 起不再拼地区/语言）。 */
+    /** 详情页信息行：国别（≤2，/ 分隔）· 年份 · 题材（≤3，/ 分隔）· 评分（v3.1.21 起国别置最前）。 */
     public String metaLine() {
         StringBuilder sb = new StringBuilder();
-        if (year > 0) sb.append(year);
+        String countryText = join(countries, 2, " / ");
+        if (!TextUtils.isEmpty(countryText)) sb.append(countryText);
+        if (year > 0) {
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append(year);
+        }
         String genreText = join(genres, 3, " / ");
         if (!TextUtils.isEmpty(genreText)) {
             if (sb.length() > 0) sb.append("  ·  ");
@@ -129,10 +140,13 @@ public final class WorkMeta implements Serializable {
         m.scoreLabel = scoreLabel;
         m.scoreSource = scoreSource;
         m.genres = new ArrayList<>(genres);
+        m.countries = new ArrayList<>(countries);
         m.directors = new ArrayList<>(directors);
         m.cast = new ArrayList<>(cast);
+        m.producers = new ArrayList<>(producers);
         m.directorPersons = copyRefs(directorPersons);
         m.castPersons = copyRefs(castPersons);
+        m.producerPersons = copyRefs(producerPersons);
         m.area = area;
         m.language = language;
         m.tmdbRefined = tmdbRefined;

@@ -31,38 +31,134 @@ import java.util.List;
  */
 public final class TmdbSearchParser {
 
+    /** v3.1.21：宽松召回结果上限（影人 12 / 影视 40）。 */
+    private static final int MAX_PERSONS = 12;
+    private static final int MAX_VIDEOS = 40;
+
     private TmdbSearchParser() {
     }
 
     public static TmdbSearchResult parseMulti(JSONObject json, String query) {
-        TmdbSearchResult out = new TmdbSearchResult();
-        out.query = query == null ? "" : query;
-        String qNorm = PinText.norm(out.query);
-        // G6：纯标点/emoji 归一化为空前置拦截，不发请求/不解析
-        if (json == null || qNorm.isEmpty()) return out;
-        JSONArray results = json.optJSONArray("results");
-        if (results == null) return out;
+        TmdbSearchResult raw = new TmdbSearchResult();
+        collectMulti(json, query, raw);
+        return finalizeMulti(raw, query);
+    }
 
+    /**
+     * v3.1.21：把一次 {@code /search/multi}（或 {@code /search/person} 转换后的}响应收集到累加器，
+     * 按 {@code person.id} 与 {@code mediaType:tmdbId} 并集去重；不做相关性过滤，留待
+     * {@link #finalizeMulti} 用原始查询统一打分排序，供宽松召回多路合并使用。
+     */
+    public static void collectMulti(JSONObject json, String query, TmdbSearchResult out) {
+        if (out == null) return;
+        if (TextUtils.isEmpty(out.query)) out.query = query == null ? "" : query;
+        if (json == null) return;
+        JSONArray results = json.optJSONArray("results");
+        if (results == null) return;
         LinkedHashMap<Long, TmdbPerson.Item> personMap = new LinkedHashMap<>();
+        for (TmdbPerson.Item p : out.persons) {
+            if (p != null && p.id > 0) personMap.put(p.id, p);
+        }
         LinkedHashMap<String, TmdbVideoItem> videoMap = new LinkedHashMap<>();
+        for (TmdbVideoItem v : out.videos) {
+            if (v != null && v.tmdbId > 0) videoMap.put(v.mediaType + ":" + v.tmdbId, v);
+        }
         for (int i = 0; i < results.length(); i++) {
             JSONObject o = results.optJSONObject(i);
             if (o == null) continue;
             String mediaType = PinText.jsonStr(o, "media_type");
             if ("person".equals(mediaType)) {
                 TmdbPerson.Item item = parsePerson(o);
-                if (item == null || personMap.containsKey(item.id)) continue;
-                if (!matchQuery(qNorm, item.name, item.originalName, item.enName)) continue;
-                personMap.put(item.id, item);
+                if (item != null && !personMap.containsKey(item.id)) {
+                    personMap.put(item.id, item);
+                    out.persons.add(item);
+                }
             } else if ("movie".equals(mediaType) || "tv".equals(mediaType)) {
                 TmdbVideoItem v = parseVideo(o, mediaType);
                 if (v == null) continue;
                 String key = v.mediaType + ":" + v.tmdbId;
-                if (!videoMap.containsKey(key)) videoMap.put(key, v);
+                if (!videoMap.containsKey(key)) {
+                    videoMap.put(key, v);
+                    out.videos.add(v);
+                }
             }
         }
-        out.persons = prunePersons(sortPersons(personMap.values()));
-        for (TmdbVideoItem v : videoMap.values()) {
+    }
+
+    /** 对多路合并的原始数据按原始查询打分、过滤、排序并截断上限。 */
+    public static TmdbSearchResult finalizeMulti(TmdbSearchResult raw, String query) {
+        TmdbSearchResult out = new TmdbSearchResult();
+        out.query = query == null ? "" : query;
+        out.usedBaseFallback = raw != null && raw.usedBaseFallback;
+        String qNorm = PinText.norm(out.query);
+        // G6：纯标点/emoji 归一化为空前置拦截，不发请求/不解析
+        if (raw == null || qNorm.isEmpty()) return out;
+
+        List<Scored<TmdbPerson.Item>> scoredPersons = new ArrayList<>();
+        LinkedHashMap<Long, TmdbPerson.Item> personSeen = new LinkedHashMap<>();
+        if (raw.persons != null) {
+            for (TmdbPerson.Item item : raw.persons) {
+                if (item == null || item.id <= 0 || personSeen.containsKey(item.id)) continue;
+                int score = scoreOf(qNorm, item.name, item.originalName, item.enName);
+                if (score <= 0) continue;
+                personSeen.put(item.id, item);
+                scoredPersons.add(new Scored<TmdbPerson.Item>(item, score));
+            }
+        }
+        Collections.sort(scoredPersons, new Comparator<Scored<TmdbPerson.Item>>() {
+            @Override
+            public int compare(Scored<TmdbPerson.Item> a, Scored<TmdbPerson.Item> b) {
+                if (a.score != b.score) return b.score - a.score;
+                boolean pa = !TextUtils.isEmpty(a.value.profilePath);
+                boolean pb = !TextUtils.isEmpty(b.value.profilePath);
+                if (pa != pb) return pa ? -1 : 1;
+                if (a.value.popularity != b.value.popularity) {
+                    return a.value.popularity > b.value.popularity ? -1 : 1;
+                }
+                return a.value.id < b.value.id ? -1 : (a.value.id == b.value.id ? 0 : 1);
+            }
+        });
+        // v3.1.21-FIX：恢复有头像优先裁剪，但仅在超过上限时才优先保留有头像者，
+        // 保证「爱德华」「刘易斯」等 token 命中的相关影人在未超限时不被裁掉
+        if (scoredPersons.size() <= MAX_PERSONS) {
+            for (Scored<TmdbPerson.Item> sp : scoredPersons) out.persons.add(sp.value);
+        } else {
+            for (Scored<TmdbPerson.Item> sp : scoredPersons) {
+                if (out.persons.size() >= MAX_PERSONS) break;
+                if (!TextUtils.isEmpty(sp.value.profilePath)) out.persons.add(sp.value);
+            }
+            for (Scored<TmdbPerson.Item> sp : scoredPersons) {
+                if (out.persons.size() >= MAX_PERSONS) break;
+                if (TextUtils.isEmpty(sp.value.profilePath)) out.persons.add(sp.value);
+            }
+        }
+
+        List<Scored<TmdbVideoItem>> scoredVideos = new ArrayList<>();
+        LinkedHashMap<String, TmdbVideoItem> videoSeen = new LinkedHashMap<>();
+        if (raw.videos != null) {
+            for (TmdbVideoItem v : raw.videos) {
+                if (v == null || v.tmdbId <= 0) continue;
+                String key = v.mediaType + ":" + v.tmdbId;
+                if (videoSeen.containsKey(key)) continue;
+                videoSeen.put(key, v);
+                int score = scoreOf(qNorm, v.title, v.originalTitle);
+                // v3.1.21-FIX：完全无关的影视条目一律不进结果（双字滑窗召回的噪声）
+                if (score <= 0) continue;
+                scoredVideos.add(new Scored<TmdbVideoItem>(v, score));
+            }
+        }
+        Collections.sort(scoredVideos, new Comparator<Scored<TmdbVideoItem>>() {
+            @Override
+            public int compare(Scored<TmdbVideoItem> a, Scored<TmdbVideoItem> b) {
+                if (a.score != b.score) return b.score - a.score;
+                if (a.value.popularity != b.value.popularity) {
+                    return a.value.popularity > b.value.popularity ? -1 : 1;
+                }
+                return a.value.tmdbId < b.value.tmdbId ? -1 : (a.value.tmdbId == b.value.tmdbId ? 0 : 1);
+            }
+        });
+        for (int i = 0; i < scoredVideos.size() && out.videos.size() < MAX_VIDEOS; i++) {
+            TmdbVideoItem v = scoredVideos.get(i).value;
             out.videos.add(v);
             if (v.isTv()) out.tvs.add(v);
             else out.movies.add(v);
@@ -70,68 +166,62 @@ public final class TmdbSearchParser {
         return out;
     }
 
+    private static final class Scored<T> {
+        final T value;
+        final int score;
+
+        Scored(T value, int score) {
+            this.value = value;
+            this.score = score;
+        }
+    }
+
     /**
      * 过滤 + 去重 + 排序影人列表（供 multi 解析与 {@code /search/person} 补查共用）。
      */
     public static List<TmdbPerson.Item> filterAndSortPersons(String query, List<TmdbPerson.Item> source) {
-        List<TmdbPerson.Item> out = new ArrayList<>();
-        if (source == null || source.isEmpty()) return out;
-        String qNorm = PinText.norm(query);
-        if (qNorm.isEmpty()) return out;
-        LinkedHashMap<Long, TmdbPerson.Item> map = new LinkedHashMap<>();
-        for (TmdbPerson.Item item : source) {
-            if (item == null || item.id <= 0) continue;
-            if (!matchQuery(qNorm, item.name, item.originalName, item.enName)) continue;
-            if (!map.containsKey(item.id)) map.put(item.id, item);
-        }
-        out.addAll(prunePersons(sortPersons(map.values())));
-        return out;
+        TmdbSearchResult raw = new TmdbSearchResult();
+        raw.query = query == null ? "" : query;
+        if (source != null) raw.persons.addAll(source);
+        return finalizeMulti(raw, query).persons;
     }
 
-    private static List<TmdbPerson.Item> sortPersons(java.util.Collection<TmdbPerson.Item> items) {
-        List<TmdbPerson.Item> out = new ArrayList<>(items);
-        Collections.sort(out, new Comparator<TmdbPerson.Item>() {
-            @Override
-            public int compare(TmdbPerson.Item a, TmdbPerson.Item b) {
-                boolean pa = !TextUtils.isEmpty(a.profilePath);
-                boolean pb = !TextUtils.isEmpty(b.profilePath);
-                if (pa != pb) return pa ? -1 : 1;
-                if (a.popularity != b.popularity) return a.popularity > b.popularity ? -1 : 1;
-                return a.id < b.id ? -1 : (a.id == b.id ? 0 : 1);
-            }
-        });
-        return out;
-    }
-
-    /**
-     * v3.1.6：影人区只保留有 TMDB 头像的条目。TMDB 人物搜索常混入同名的低热度脏条目
-     * （无头像、代表作是无关节目/工种），例如搜索「刘德华」会带出 2 个无头像同名条目；
-     * 有头像条目存在时全部剔除无头像条目，全都没有头像时只保留排序第一（热度最高）的一条。
-     */
-    private static List<TmdbPerson.Item> prunePersons(List<TmdbPerson.Item> sorted) {
-        List<TmdbPerson.Item> out = new ArrayList<>();
-        if (sorted == null || sorted.isEmpty()) return out;
-        List<TmdbPerson.Item> withProfile = new ArrayList<>();
-        for (TmdbPerson.Item it : sorted) {
-            if (it != null && !TextUtils.isEmpty(it.profilePath)) withProfile.add(it);
-        }
-        if (!withProfile.isEmpty()) return withProfile;
-        out.add(sorted.get(0));
-        return out;
-    }
-
-    /** query 归一化后与任一姓名归一化结果互为子串才保留（空姓名字段忽略）；G6：过短 query 只接受精确同名。 */
-    private static boolean matchQuery(String qNorm, String... names) {
-        if (qNorm.isEmpty()) return false;
-        boolean tooShort = qNorm.length() < 2;
+    /** 相关性打分：精确 100 &gt; 前缀 80 &gt; 包含 60 &gt; bigram/首字 token 30；0 表示不匹配。 */
+    private static int scoreOf(String qNorm, String... names) {
+        if (qNorm.isEmpty()) return 0;
+        int best = 0;
         for (String raw : names) {
             String n = PinText.norm(raw);
             if (n.isEmpty()) continue;
-            if (n.equals(qNorm)) return true;
-            if (tooShort) continue;
-            if (n.contains(qNorm) || qNorm.contains(n)) return true;
+            int s;
+            if (n.equals(qNorm)) {
+                s = 100;
+            } else if (n.startsWith(qNorm)) {
+                s = 80;
+            } else if (n.contains(qNorm) || (qNorm.length() >= 2 && qNorm.contains(n))) {
+                s = 60;
+            } else if (shareBigram(qNorm, n) || qNorm.charAt(0) == n.charAt(0)) {
+                s = 30;
+            } else {
+                s = 0;
+            }
+            if (s > best) best = s;
+            if (best == 100) return 100;
+        }
+        return best;
+    }
+
+    /** 共享 CJK/字母双字滑窗（bigram）判定。 */
+    private static boolean shareBigram(String qNorm, String n) {
+        for (int i = 0; i + 2 <= qNorm.length(); i++) {
+            if (n.contains(qNorm.substring(i, i + 2))) return true;
         }
         return false;
+    }
+
+    /** 宽松匹配：互为子串 ∨ 共享 bigram ∨ 首字命中（空姓名字段忽略）。 */
+    private static boolean matchQuery(String qNorm, String... names) {
+        return scoreOf(qNorm, names) > 0;
     }
 
     private static TmdbPerson.Item parsePerson(JSONObject o) {
@@ -261,6 +351,7 @@ public final class TmdbSearchParser {
         v.year = parseYear(v.releaseDate);
         v.overview = PinText.jsonStr(o, "overview");
         v.voteAvg = o.optDouble("vote_average", 0d);
+        v.popularity = o.optDouble("popularity", 0d);
         v.voteCount = o.optInt("vote_count", 0);
         // discover / search 结果中若自带 origin_country（TV discover 必带）与 genre_ids，统一透传
         v.originCountry = parseOriginCountry(o.optJSONArray("origin_country"));

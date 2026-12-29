@@ -48,6 +48,11 @@ public final class TmdbPersonClient {
     }
 
     public static List<TmdbPerson.Item> searchPerson(String query, int page) throws PinException {
+        return searchPerson(query, page, false);
+    }
+
+    /** v3.1.21-FIX：fast=true 时走 3s 短超时 + 单次尝试，供宽松召回子查询使用。 */
+    public static List<TmdbPerson.Item> searchPerson(String query, int page, boolean fast) throws PinException {
         final String q = PinText.safe(query);
         if (TextUtils.isEmpty(q)) return new ArrayList<TmdbPerson.Item>();
         int p = page < 1 ? 1 : page;
@@ -63,7 +68,8 @@ public final class TmdbPersonClient {
         url.add("language", "zh-CN");
         url.add("include_adult", "false");
         url.add("page", String.valueOf(p));
-        JSONObject json = TmdbClient.getJson(url.build(), rawKey);
+        JSONObject json = fast ? TmdbClient.getJsonFast(url.build(), rawKey)
+                : TmdbClient.getJson(url.build(), rawKey);
         JSONArray results = json == null ? null : json.optJSONArray("results");
         ArrayList<TmdbPerson.Item> out = new ArrayList<TmdbPerson.Item>();
         if (results != null) {

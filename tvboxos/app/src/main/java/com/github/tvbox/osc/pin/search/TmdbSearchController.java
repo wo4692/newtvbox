@@ -24,7 +24,6 @@ import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
-import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.SeasonTitle;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
@@ -41,9 +40,7 @@ import java.util.Map;
  *   <li>结果页 = 垂直行列表：首行搜索摘要单独一行；上半「影人」分区（标题 + 一行头像卡，图片下只写人名）；
  *   下半「影视」分区（标题 + 每行 7 张海报）；整页上下滚动；</li>
  *   <li>方向键：行内左右移动，首列/末列表边界吞掉不跳走；上下按行/列对齐移动，影人 ↔ 影视分区准确切换；</li>
- *   <li>唯一结果直达：仅 1 部影视且无影人、标题与搜索词匹配时，不展示结果列表，直接打开影片简介，
- *   并在详情页启动成功后关闭搜索页（{@link WorkEntry#openFromTmdbResult(android.content.Context,
- *   TmdbVideoItem, String, Runnable)}）；</li>
+ *   <li>v3.1.21：搜索页一律展示结果列表，由用户确认条目后再打开简介页（取消唯一结果直达）；</li>
  *   <li>空态 / 加载 / 失败 / 重试 / 历史记录等行为沿用既有逻辑。</li>
  * </ul>
  */
@@ -316,28 +313,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             return;
         }
 
-        // v3.1.8：只有 1 部影视、没有影人，且标题与搜索词匹配 → 不显示结果列表，直接进影片简介
-        // v3.1.19：带季查询禁用唯一结果直达（否则看不到源站分区）；无季查询保持直达
-        final TmdbVideoItem only = SeasonTitle.queryHasSeason(query) ? null : directOpenVideo(query, result);
-        if (only != null && activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
-            String from = activity instanceof FastSearchActivity
-                    ? WorkEntry.FROM_FAST_SEARCH : WorkEntry.FROM_SEARCH;
-            if (onExitBack != null) {
-                // 整页搜索：页面随后会关闭，不渲染单卡片结果，避免跳转前闪一下多余列表
-                baseRows = new ArrayList<TmdbSearchAdapter.Row>();
-                baseRows.add(TmdbSearchAdapter.Row.header("搜索“" + shortQuery(query) + "” · 正在打开…"));
-                legacyActive = false;
-                renderRows();
-                if (tvEmpty != null) tvEmpty.setVisibility(View.GONE);
-            } else {
-                // 原地搜索模式页面不会关闭，先渲染列表，详情页返回后仍可看到结果
-                legacyActive = false;
-                renderList(query, result);
-            }
-            // 详情页启动成功后由 onExitBack 关闭搜索页（先 finish 会导致 WorkEntry 的 activityAlive 检查失败）
-            WorkEntry.openFromTmdbResult(activity, only, from, onExitBack);
-            return;
-        }
+        // v3.1.21：搜索页一律展示结果列表，用户确认后再进简介页（取消唯一结果直达）
         resetLegacyBuckets();
         legacyActive = needLegacy;
         renderList(query, result);
@@ -684,40 +660,6 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         String q = query == null ? "" : query.trim();
         if (q.length() <= QUERY_MAX_CHARS) return q;
         return q.substring(0, QUERY_MAX_CHARS) + "…";
-    }
-
-    /**
-     * 唯一结果直达判定：无影人 + 恰好 1 部影视 + 归一化标题与搜索词互相包含（防空搜索误跳）。
-     *
-     * @return 可直达的影视条目；不满足返回 null
-     */
-    private static TmdbVideoItem directOpenVideo(String query, TmdbSearchResult result) {
-        if (result == null) return null;
-        if (result.persons != null && !result.persons.isEmpty()) return null;
-        if (result.videos == null || result.videos.size() != 1) return null;
-        TmdbVideoItem v = result.videos.get(0);
-        if (v == null) return null;
-        // v3.1.18：带季查询走季号匹配——有独立季条目时要求季号+基名一致；
-        // 基名回退的无季条目（result.usedBaseFallback）只有 tv 才允许直达（交付总监裁决①）。
-        if (SeasonTitle.queryHasSeason(query)) {
-            boolean matched = SeasonTitle.matchesTmdb(query, v.title, true)
-                    || SeasonTitle.matchesTmdb(query, v.originalTitle, true);
-            if (!matched) return null;
-            boolean marked = SeasonTitle.parseCandidate(v.title, true).hasSeason
-                    || SeasonTitle.parseCandidate(v.originalTitle, true).hasSeason;
-            if (!marked && !v.isTv()) return null;
-            return v;
-        }
-        String q = FilterEngine.normalizeTitle(query);
-        if (q.isEmpty()) return null;
-        return (titleMatches(q, v.title) || titleMatches(q, v.originalTitle)) ? v : null;
-    }
-
-    private static boolean titleMatches(String qNorm, String rawTitle) {
-        String t = FilterEngine.normalizeTitle(rawTitle);
-        if (t.isEmpty()) return false;
-        if (t.equals(qNorm)) return true;
-        return t.length() >= 2 && (t.contains(qNorm) || qNorm.contains(t));
     }
 
     // ---------------- 卡片回调 ----------------

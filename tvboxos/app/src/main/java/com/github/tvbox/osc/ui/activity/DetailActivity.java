@@ -117,6 +117,13 @@ public class DetailActivity extends BaseActivity {
      * 小窗预览保持静态占位（海报）；用户自己点线路/选集后才按 showPreview 行为播放。
      */
     public static final String EXTRA_STAY_DETAIL = "stayDetail";
+    /** v3.1.21：简介页透传的跨片源续播锚点（TMDB id / 年份 / 季号）。 */
+    public static final String EXTRA_CANON_TMDB_ID = "canonTmdbId";
+    public static final String EXTRA_CANON_YEAR = "canonYear";
+    public static final String EXTRA_CANON_SEASON = "canonSeason";
+    private long canonTmdbId;
+    private int canonYear;
+    private int canonSeason;
     private boolean stayDetail = false;
     /**
      * v3.1.19：stayDetail 下用户是否已主动起播。起播后恢复原版 showPreview 行为
@@ -233,11 +240,17 @@ public class DetailActivity extends BaseActivity {
             autoPlayIndex = bundle.getInt(EXTRA_AUTO_PLAY_INDEX, 0);
             // v3.1.19：来自简介页 / 源站搜索结果的「不自动播放」标记（其它入口无此标记，行为不变）
             stayDetail = bundle.getBoolean(EXTRA_STAY_DETAIL, false);
+            canonTmdbId = bundle.getLong(EXTRA_CANON_TMDB_ID, 0L);
+            canonYear = bundle.getInt(EXTRA_CANON_YEAR, 0);
+            canonSeason = bundle.getInt(EXTRA_CANON_SEASON, 0);
         } else {
             autoPlayPending = false;
             autoPlayFlag = "";
             autoPlayIndex = 0;
             stayDetail = false;
+            canonTmdbId = 0L;
+            canonYear = 0;
+            canonSeason = 0;
         }
         showPreview = Hawk.get(HawkConfig.SHOW_PREVIEW, true);
         // v3.1.19 M4：stayDetail 且尚未主动起播时，不存在可全屏的播放器；忽略残留的 fullWindows 恢复值
@@ -826,6 +839,9 @@ public class DetailActivity extends BaseActivity {
         previewVodInfo.playerCfg = vodInfo.playerCfg;
         previewVodInfo.playFlag = vodInfo.playFlag;
         previewVodInfo.playIndex = vodInfo.playIndex;
+        previewVodInfo.canonTmdbId = vodInfo.canonTmdbId;
+        previewVodInfo.canonYear = vodInfo.canonYear;
+        previewVodInfo.canonSeason = vodInfo.canonSeason;
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -1087,6 +1103,10 @@ public class DetailActivity extends BaseActivity {
                     }
                     vodInfo.setVideo(mVideo);
                     vodInfo.sourceKey = mVideo.sourceKey;
+                    // v3.1.21：回写跨片源续播锚点，供 PlayFragment 生成规范进度键
+                    vodInfo.canonTmdbId = canonTmdbId;
+                    vodInfo.canonYear = canonYear;
+                    vodInfo.canonSeason = canonSeason;
                     sourceKey = mVideo.sourceKey;
 
                     tvName.setText(mVideo.name);

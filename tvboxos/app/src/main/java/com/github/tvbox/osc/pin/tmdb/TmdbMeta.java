@@ -24,11 +24,15 @@ public final class TmdbMeta implements Serializable {
     public double voteAvg;
     public int voteCount;
     public List<String> genres = new ArrayList<>();
+    /** v3.1.21：原产国中文名（最多前 2 个用于详情页信息行）。 */
+    public List<String> countries = new ArrayList<>();
     public List<String> directors = new ArrayList<>();
     public List<String> cast = new ArrayList<>();
     /** v3.1.4：导演/主演带 TMDB id 的引用（与 {@link #directors}/{@link #cast} 姓名列表同步）。 */
     public List<TmdbPersonRef> directorRefs = new ArrayList<>();
     public List<TmdbPersonRef> castRefs = new ArrayList<>();
+    /** v3.1.21：制片人（job=Producer，不含 Executive Producer，≤5）。 */
+    public List<TmdbPersonRef> producerRefs = new ArrayList<>();
 
     public boolean isMovie() {
         return "movie".equals(mediaType);

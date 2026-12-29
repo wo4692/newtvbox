@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.github.tvbox.osc.bean.MovieSort;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -133,22 +134,28 @@ public final class LocalFilterBuilder {
         return sel != null ? sel : FilterMaps.country("");
     }
 
-    /** 年代行 → YearSel：文案优先，文案解析不了（或识别不出）再用 value 兜底。 */
+    /**
+     * v3.1.21：年代行 → YearSel（支持 1~2 项区间）。
+     * 优先读 {@code filterMultiSelect[row.key]}（点击序，≤2 个 value）；
+     * 空时兼容旧单选 {@code filterSelect[row.key]}；每项「文案优先、value 兜底」后交给 {@link FilterMaps#yearRange}。
+     */
     public static FilterMaps.YearSel yearOfRow(MovieSort.SortData s, MovieSort.SortFilter row) {
-        String value = valueOf(s, row);
-        String label = labelOf(row, value);
-        FilterMaps.YearSel sel = null;
-        if (!TextUtils.isEmpty(label)) {
-            if (FilterMaps.isAllLabel(label)) return FilterMaps.year("");
-            sel = FilterMaps.year(label);
-            if (!sel.impossible) return sel;
+        if (s == null || row == null || row.key == null) return FilterMaps.year("");
+        List<String> selected = null;
+        if (s.filterMultiSelect != null) selected = s.filterMultiSelect.get(row.key);
+        if (selected == null || selected.isEmpty()) {
+            String legacy = valueOf(s, row);
+            if (TextUtils.isEmpty(legacy) || FilterMaps.isAllLabel(legacy)) return FilterMaps.year("");
+            selected = java.util.Collections.singletonList(legacy);
         }
-        if (!TextUtils.isEmpty(value) && !value.equals(label)) {
-            FilterMaps.YearSel byValue = FilterMaps.year(value);
-            if (!byValue.impossible) return byValue;
-            if (sel == null) sel = byValue;
+        List<String> texts = new java.util.ArrayList<String>();
+        for (String v : selected) {
+            String val = v == null ? "" : v.trim();
+            if (val.isEmpty() || FilterMaps.isAllLabel(val)) continue;
+            String label = labelOf(row, val);
+            texts.add(TextUtils.isEmpty(label) ? val : label);
         }
-        return sel != null ? sel : FilterMaps.year("");
+        return FilterMaps.yearRange(texts);
     }
 
     // ---------------- 工具 ----------------

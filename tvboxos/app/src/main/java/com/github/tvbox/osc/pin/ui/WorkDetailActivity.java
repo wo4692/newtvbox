@@ -70,7 +70,8 @@ public class WorkDetailActivity extends BaseActivity {
     private TextView tvAltTitle;
     private TextView tvMetaLine;
     private TextView tvOverview;
-    /** v3.1.17：演职员角色容器（导演 / 主演），内部由 bindPersonRow() 动态填充。 */
+    /** v3.1.21：演职员角色容器（制片人 / 导演 / 主演），内部由 bindPersonRow() 动态填充。 */
+    private LinearLayout llProducers;
     private LinearLayout llDirectors;
     private LinearLayout llCast;
     private TextView tvOriginNote;
@@ -133,6 +134,7 @@ public class WorkDetailActivity extends BaseActivity {
         tvAltTitle = findViewById(R.id.tvAltTitle);
         tvMetaLine = findViewById(R.id.tvMetaLine);
         tvOverview = findViewById(R.id.tvOverview);
+        llProducers = findViewById(R.id.llProducers);
         llDirectors = findViewById(R.id.llDirectors);
         llCast = findViewById(R.id.llCast);
         tvOriginNote = findViewById(R.id.tvOriginNote);
@@ -270,12 +272,14 @@ public class WorkDetailActivity extends BaseActivity {
             tvOverview.setText("暂无简介");
         }
 
-        // v3.1.17：演职员区（导演 → 主演），人名重建为可聚焦标签。
+        // v3.1.21：演职员区（制片人 → 导演 → 主演），人名重建为可聚焦标签。
         // 重建会移除旧 View（连带焦点），所以先记住「当前聚焦的人名」，重建 + 重连焦点链后按人名还原焦点。
         String focusedPerson = focusedPersonName();
         creditRows.clear();
+        bindPersonRow(llProducers, "制片人：", m.producerPersons, m.producers, 5);
         bindPersonRow(llDirectors, "导演：", m.directorPersons, m.directors, 5);
         bindPersonRow(llCast, "主演：", m.castPersons, m.cast, 8);
+        applyCreditRowSpacing();
         linkFocusChain();
         restorePersonFocus(focusedPerson);
         tvOriginNote.setText(m.originNote());
@@ -299,6 +303,23 @@ public class WorkDetailActivity extends BaseActivity {
         } else {
             lastImageUrl = "";
             ivBackdrop.setImageDrawable(ImgUtil.createTextDrawable(TextUtils.isEmpty(m.title) ? "TVBox" : m.title));
+        }
+    }
+
+    /** v3.1.21-FIX：首个可见演职员行距上方 10dp，其余可见行统一 6dp。 */
+    private void applyCreditRowSpacing() {
+        LinearLayout[] rows = {llProducers, llDirectors, llCast};
+        int firstGap = getResources().getDimensionPixelSize(R.dimen.vs_10);
+        int nextGap = getResources().getDimensionPixelSize(R.dimen.vs_6);
+        boolean seenVisible = false;
+        for (LinearLayout row : rows) {
+            if (row == null || row.getVisibility() != View.VISIBLE) continue;
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) row.getLayoutParams();
+            if (lp != null) {
+                lp.topMargin = seenVisible ? nextGap : firstGap;
+                row.setLayoutParams(lp);
+            }
+            seenVisible = true;
         }
     }
 
@@ -986,6 +1007,10 @@ public class WorkDetailActivity extends BaseActivity {
         intent.putExtra("title", TextUtils.isEmpty(meta.title) ? entry.vodName : meta.title);
         intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
         intent.putExtra(DetailActivity.EXTRA_STAY_DETAIL, true);
+        // v3.1.21：把已匹配到的 TMDB id / 年份 / 季号透传给详细页，作为跨片源续播键锚点
+        intent.putExtra(DetailActivity.EXTRA_CANON_TMDB_ID, meta == null ? 0L : meta.tmdbId);
+        intent.putExtra(DetailActivity.EXTRA_CANON_YEAR, meta == null ? 0 : meta.year);
+        intent.putExtra(DetailActivity.EXTRA_CANON_SEASON, meta == null ? 0 : meta.season);
         startActivity(intent);
     }
 

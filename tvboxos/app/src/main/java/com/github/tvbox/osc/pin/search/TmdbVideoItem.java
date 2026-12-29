@@ -21,6 +21,8 @@ public final class TmdbVideoItem {
     public int year;
     public String overview = "";
     public double voteAvg;
+    /** v3.1.21：TMDB popularity（宽松召回同档排序用）。 */
+    public double popularity;
     /** v3.1.20：TMDB vote_count（discover 客户端票数门槛兜底；搜索条目同样透传）。 */
     public int voteCount;
     /** v3.1.20：首映/首播日期（movie: release_date / tv: first_air_date，yyyy-MM-dd，缺失为空串）。 */

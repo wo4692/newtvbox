@@ -65,7 +65,7 @@ public final class LocalFilterPanel {
             // 3~5) 地区 / 排序 / 年代
             addSingleRowByFilter(context, root, LocalCategory.findArea(sortData), "地区", sortData, onChanged);
             addSingleRowByFilter(context, root, LocalCategory.findSort(sortData), "排序", sortData, onChanged);
-            addSingleRowByFilter(context, root, LocalCategory.findYear(sortData), "年代", sortData, onChanged);
+            addYearRangeRow(context, root, LocalCategory.findYear(sortData), sortData, onChanged);
             // 6) 平台（原行保留，但点击不生效、不过滤）
             addPlatformRow(context, root, LocalCategory.findPlatform(sortData), sortData);
             // 7) 评分（多选并集）
@@ -75,7 +75,7 @@ public final class LocalFilterPanel {
             addGenreRow(context, root, "类型（可多选）", 0, sortData, onChanged);
             addSingleRowByFilter(context, root, LocalCategory.findArea(sortData), "地区", sortData, onChanged);
             addSingleRowByFilter(context, root, LocalCategory.findSort(sortData), "排序", sortData, onChanged);
-            addSingleRowByFilter(context, root, LocalCategory.findYear(sortData), "年代", sortData, onChanged);
+            addYearRangeRow(context, root, LocalCategory.findYear(sortData), sortData, onChanged);
             addScoreRow(context, root, sortData, onChanged);
         }
     }
@@ -141,6 +141,91 @@ public final class LocalFilterPanel {
                         if (onChanged != null) onChanged.run();
                     }
                 });
+    }
+
+    /**
+     * v3.1.21：年代区间行（≤2 项，按点击序存 {@code filterMultiSelect[row.key]}）：
+     * <ul>
+     *   <li>点已选项 = 取消；选「全部/不限」= 清空；</li>
+     *   <li>已选 2 项时再选第 3 项 = 取代第 2 项（认为第二个选错）；</li>
+     *   <li>1 项为单年/单年代，2 项按年份取 min(min)/max(max) 合并为连续区间。</li>
+     * </ul>
+     */
+    private static void addYearRangeRow(Context context, LinearLayout root,
+                                        final MovieSort.SortFilter row,
+                                        final MovieSort.SortData sortData,
+                                        final Runnable onChanged) {
+        if (row == null || TextUtils.isEmpty(row.key) || row.values == null || row.values.isEmpty()) return;
+        final String key = row.key;
+        final ArrayList<String> labels = new ArrayList<>(row.values.keySet());
+        final ArrayList<String> values = new ArrayList<>(row.values.values());
+        addRow(context, root, TextUtils.isEmpty(row.name) ? "年代" : row.name, labels, values,
+                selectedYearLabels(row, sortData), new Picker() {
+                    @Override
+                    public void onPick(int position, GridFilterKVAdapter adapter, TvRecyclerView rv) {
+                        if (position < 0 || position >= values.size()) return;
+                        String pick = values.get(position) == null ? "" : values.get(position);
+                        if (sortData.filterMultiSelect == null) sortData.filterMultiSelect = new HashMap<>();
+                        ArrayList<String> cur = sortData.filterMultiSelect.get(key);
+                        if (cur == null) {
+                            cur = new ArrayList<>();
+                            sortData.filterMultiSelect.put(key, cur);
+                        }
+                        if (TextUtils.isEmpty(pick) || FilterMaps.isAllLabel(pick)) {
+                            sortData.filterMultiSelect.remove(key);
+                        } else if (isEarlierOption(row, pick)) {
+                            // v3.1.21-FIX：「更早」是开放下界（min=-1），与任何具体年代互斥，选中即独占
+                            cur.clear();
+                            cur.add(pick);
+                        } else if (!cur.isEmpty() && isEarlierOption(row, cur.get(0))) {
+                            // 已有「更早」再选具体年代 → 替换第 1 项
+                            cur.clear();
+                            cur.add(pick);
+                        } else if (cur.contains(pick)) {
+                            cur.remove(pick);
+                            if (cur.isEmpty()) sortData.filterMultiSelect.remove(key);
+                        } else if (cur.size() >= 2) {
+                            // 第三个年代取代第二个年代（第二个视为选错）
+                            cur.set(1, pick);
+                        } else {
+                            cur.add(pick);
+                        }
+                        // 年代区间状态统一由 filterMultiSelect 承载，清掉旧单选值避免串扰
+                        if (sortData.filterSelect != null) sortData.filterSelect.remove(key);
+                        adapter.setSelectedKeepFocus(selectedYearLabels(row, sortData), rv);
+                        if (onChanged != null) onChanged.run();
+                    }
+                });
+    }
+
+    /** 「更早 / 1970年前」开放下界选项（value 或 label 任一命中即视为更早）。 */
+    private static boolean isEarlierOption(MovieSort.SortFilter row, String value) {
+        if (TextUtils.isEmpty(value)) return false;
+        if (value.contains("更早") || value.contains("1970年前")) return true;
+        String label = LocalFilterBuilder.labelOf(row, value);
+        return !TextUtils.isEmpty(label) && (label.contains("更早") || label.contains("1970年前"));
+    }
+
+    /** 年代行高亮文案：兼容由旧单选 filterSelect 迁移过来的初始值。 */
+    private static List<String> selectedYearLabels(MovieSort.SortFilter row, MovieSort.SortData sortData) {
+        ArrayList<String> out = new ArrayList<>();
+        if (sortData == null || row == null || row.key == null) return out;
+        ArrayList<String> selected = sortData.filterMultiSelect == null
+                ? null : sortData.filterMultiSelect.get(row.key);
+        if (selected == null && sortData.filterSelect != null) {
+            String legacy = sortData.filterSelect.get(row.key);
+            if (!TextUtils.isEmpty(legacy)) {
+                selected = new ArrayList<>();
+                selected.add(legacy);
+            }
+        }
+        if (selected == null) return out;
+        for (String v : selected) {
+            String label = LocalFilterBuilder.labelOf(row, v);
+            if (TextUtils.isEmpty(label)) label = v;
+            if (!TextUtils.isEmpty(label) && !out.contains(label)) out.add(label);
+        }
+        return out;
     }
 
     private static void addGenreRow(Context context, LinearLayout root, String title, final int genreChannel,

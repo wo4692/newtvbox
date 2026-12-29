@@ -56,6 +56,7 @@ import com.github.tvbox.osc.cache.CacheManager;
 import com.github.tvbox.osc.dlna.CastVideo;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.meta.ProgressKey;
 import com.github.tvbox.osc.player.ExoPlayer;
 import com.github.tvbox.osc.player.IjkMediaPlayer;
 import com.github.tvbox.osc.player.MyVideoView;
@@ -261,7 +262,18 @@ public class PlayFragment extends BaseLazyFragment {
             e.printStackTrace();
         }
         long skip = st * 1000L;
-        Object theCache=CacheManager.getCache(MD5.string2MD5(url));
+        String canon = effectiveProgressKey(url);
+        String legacy = url == null ? "" : url;
+        Object theCache = CacheManager.getCache(MD5.string2MD5(canon));
+        if (theCache == null && !TextUtils.equals(canon, legacy)) {
+            // v3.1.21：一次性把旧片源键的进度迁移到规范键，后续读写只在规范键上进行
+            Object oldCache = CacheManager.getCache(MD5.string2MD5(legacy));
+            if (oldCache != null) {
+                CacheManager.save(MD5.string2MD5(canon), oldCache);
+                CacheManager.delete(MD5.string2MD5(legacy), 0);
+                theCache = oldCache;
+            }
+        }
         if (theCache == null) {
             return skip;
         }
@@ -323,7 +335,7 @@ public class PlayFragment extends BaseLazyFragment {
         ProgressManager progressManager = new ProgressManager() {
             @Override
             public void saveProgress(String url, long progress) {
-                CacheManager.save(MD5.string2MD5(url), progress);
+                CacheManager.save(MD5.string2MD5(effectiveProgressKey(url)), progress);
                 if (webPlayUrl != null && progress > 0) {
                     markPlaybackStarted();
                     hideTipOnUiThread();
@@ -403,10 +415,15 @@ public class PlayFragment extends BaseLazyFragment {
 
             @Override
             public void playNext(boolean rmProgress) {
+                // v3.1.21-FIX：playNext() 会更新 progressKey/canonProgressKey，必须在调用前同时快照两个键
                 String preProgressKey = progressKey;
+                String preCanon = canonProgressKey;
                 PlayFragment.this.playNext(rmProgress);
-                if (rmProgress && preProgressKey != null)
+                if (rmProgress && preProgressKey != null) {
                     CacheManager.delete(MD5.string2MD5(preProgressKey), 0);
+                    String target = TextUtils.isEmpty(preCanon) ? preProgressKey : preCanon;
+                    CacheManager.delete(MD5.string2MD5(target), 0);
+                }
             }
 
             @Override
@@ -2257,7 +2274,7 @@ public class PlayFragment extends BaseLazyFragment {
             if (reusePlayer) {
                 long previousPosition = mVideoView.getCurrentPosition();
                 if (previousPosition > 0 && !TextUtils.isEmpty(progressKey)) {
-                    CacheManager.save(MD5.string2MD5(progressKey), previousPosition);
+                    CacheManager.save(MD5.string2MD5(effectiveProgressKey(progressKey)), previousPosition);
                 }
                 AbstractPlayer mediaPlayer = mVideoView.getMediaPlayer();
                 if (mediaPlayer != null) {
@@ -2270,10 +2287,13 @@ public class PlayFragment extends BaseLazyFragment {
         ImgUtil.clearMemoryCache();
         subtitleCacheKey = mVodInfo.sourceKey + "-" + mVodInfo.id + "-" + mVodInfo.playFlag + "-" + mVodInfo.playIndex+ "-" + vs.name + "-subt";
         progressKey = mVodInfo.sourceKey + mVodInfo.id + mVodInfo.playFlag + mVodInfo.playIndex + vs.name;
+        canonProgressKey = ProgressKey.build(mVodInfo, mVodInfo.playFlag, mVodInfo.playIndex);
         startResolvePlayUrlTimeout();
         //重新播放清除现有进度
         if (reset) {
-            CacheManager.delete(MD5.string2MD5(progressKey), 0);
+            if (!TextUtils.isEmpty(progressKey)) CacheManager.delete(MD5.string2MD5(progressKey), 0);
+            // v3.1.21-FIX：写 0 值墓碑而非仅删除规范键，阻止切回旧源时 getSavedProgress 迁移残留旧键导致进度复活
+            CacheManager.save(MD5.string2MD5(effectiveProgressKey(progressKey)), 0L);
             CacheManager.delete(MD5.string2MD5(subtitleCacheKey), 0);
         }else{
             inheritProgressIfNeeded();
@@ -2329,9 +2349,11 @@ public class PlayFragment extends BaseLazyFragment {
             if (TextUtils.isEmpty(inheritProgressKey) || TextUtils.isEmpty(progressKey)) return;
             if (TextUtils.equals(inheritProgressKey, progressKey)) return;
             if (inheritProgress <= 0) return;
-            Object targetCache = CacheManager.getCache(MD5.string2MD5(progressKey));
+            String target = effectiveProgressKey(progressKey);
+            Object targetCache = CacheManager.getCache(MD5.string2MD5(target));
+            // 0 值墓碑（明确从头播放 / 重播）也是「已有明确进度 0」，不得被旧源继承覆盖
             if (targetCache == null) {
-                CacheManager.save(MD5.string2MD5(progressKey), inheritProgress);
+                CacheManager.save(MD5.string2MD5(target), inheritProgress);
             }
         } finally {
             inheritProgressKey = null;
@@ -2339,9 +2361,23 @@ public class PlayFragment extends BaseLazyFragment {
         }
     }
 
+    /**
+     * v3.1.21：返回实际用于进度读写的键。规范键存在时一律使用规范键；
+     * 字幕 / 歌词 / 弹幕 / 音轨仍使用 {@link #progressKey} 旧源键，避免跨源资源串扰。
+     */
+    private String effectiveProgressKey(String url) {
+        if (!TextUtils.isEmpty(canonProgressKey)
+                && (TextUtils.isEmpty(url) || TextUtils.equals(url, progressKey))) {
+            return canonProgressKey;
+        }
+        return url == null ? "" : url;
+    }
+
     private String playSubtitle;
     private String subtitleCacheKey;
     private String progressKey;
+    /** v3.1.21：跨片源规范进度键（为空时退回 {@link #progressKey}）。 */
+    private String canonProgressKey = "";
     private String inheritProgressKey;
     private long inheritProgress;
     private String parseFlag;

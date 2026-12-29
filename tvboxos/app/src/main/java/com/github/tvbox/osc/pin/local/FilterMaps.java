@@ -2,7 +2,9 @@ package com.github.tvbox.osc.pin.local;
 
 import android.text.TextUtils;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -230,6 +232,57 @@ public final class FilterMaps {
             }
         }
         sel.impossible = true;
+        return sel;
+    }
+
+    /**
+     * v3.1.21：年代区间（≤2 个选项）→ 合并闭区间。
+     * 单选与 {@link #year(String)} 完全一致；两取按年份排序取 min(各项 min) / max(各项 max)，
+     * 形成覆盖两个时间期间的连续区间；任一项无法识别 → impossible。
+     */
+    public static YearSel yearRange(List<String> options) {
+        YearSel sel = new YearSel();
+        if (options == null || options.isEmpty()) {
+            sel.empty = true;
+            return sel;
+        }
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        YearSel earlier = null;
+        List<YearSel> sels = new ArrayList<YearSel>();
+        for (String raw : options) {
+            YearSel one = year(raw);
+            if (one.impossible) {
+                YearSel bad = new YearSel();
+                bad.impossible = true;
+                return bad;
+            }
+            if (one.empty) continue;
+            // v3.1.21-FIX：「更早」(min=-1) 与具体年代互斥，不能与其它年代合并成闭区间
+            if (one.min < 0) {
+                if (earlier == null || (one.max >= 0 && one.max < earlier.max)) earlier = one;
+                continue;
+            }
+            sels.add(one);
+        }
+        if (earlier != null) return earlier;
+        // 两个时间期间组合时，单选具体年份代表其所属年代（如 2020 → 2020..2029），
+        // 再取 min(min)/max(max)；单个有效选项仍保持「该年度或该年代」不变
+        if (sels.size() >= 2) {
+            for (YearSel one : sels) {
+                if (one.min == one.max && one.min >= 1900) one.max = Math.min(one.min + 9, 2100);
+            }
+        }
+        for (YearSel one : sels) {
+            if (one.min < min) min = one.min;
+            if (one.max >= 0 && one.max > max) max = one.max;
+        }
+        if (min == Integer.MAX_VALUE && max == Integer.MIN_VALUE) {
+            sel.empty = true;
+            return sel;
+        }
+        sel.min = min == Integer.MAX_VALUE ? -1 : min;
+        sel.max = max == Integer.MIN_VALUE ? -1 : max;
         return sel;
     }
 

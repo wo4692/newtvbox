@@ -11,6 +11,7 @@ import com.github.tvbox.osc.pin.local.LocalWork;
 import com.github.tvbox.osc.pin.local.TmdbGenreZh;
 import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbMeta;
+import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -314,6 +315,18 @@ public final class MetaResolver {
         }
         if (t.castRefs != null && !t.castRefs.isEmpty()) {
             m.castPersons = new ArrayList<>(t.castRefs);
+        }
+        // v3.1.21：国别 / 制片人即使带季（keepSeason）也允许合并，不覆盖带季的 title/overview/year/poster
+        if (t.countries != null && !t.countries.isEmpty()) {
+            m.countries = new ArrayList<>(t.countries);
+        }
+        if (t.producerRefs != null && !t.producerRefs.isEmpty()) {
+            m.producerPersons = new ArrayList<>(t.producerRefs);
+            List<String> names = new ArrayList<>();
+            for (TmdbPersonRef r : t.producerRefs) {
+                if (r != null && !TextUtils.isEmpty(r.name) && !names.contains(r.name)) names.add(r.name);
+            }
+            m.producers = names;
         }
         if (m.score <= 0 && t.voteAvg > 0) {
             m.score = t.voteAvg;
