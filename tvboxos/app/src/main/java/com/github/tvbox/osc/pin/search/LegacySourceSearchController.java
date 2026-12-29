@@ -22,7 +22,6 @@ import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -55,8 +54,8 @@ import java.util.concurrent.Executors;
  *       v3.1.19 N3：token 已作为 OkGo tag（{@code SourceViewModel.getSearch(sourceKey, wd, token)}
  *       的 requestTag），取消/单源结束时按 token 精确 {@code cancelTag(token)} 取消在途请求，
  *       不触碰其它搜索链路；同时仍以 seq 丢弃已到达的迟到回调；</li>
- *   <li>排序：带季查询时，与搜索词「季号 + 基名」一致的条目在同一源内置顶（稳定排序），
- *       但<b>不硬过滤</b>其它条目。</li>
+ *   <li>v3.1.22：带季查询在 {@link #collect} 阶段即按 {@link SeasonTitle#matches} 硬过滤，
+ *       只保留季号一致 + 基名一致的条目（中文数字与阿拉伯数字等价），绝不再回退无季或相似影片。</li>
  * </ul>
  *
  * <p>线程模型：所有状态只在主线程读写（start / EventBus MAIN 回调 / Handler 主线程超时）；
@@ -352,41 +351,28 @@ public final class LegacySourceSearchController {
         if (slot == null || slot.finished) return;
         collect(slot, data);
         slot.pending.remove(token);
-        reorder(slot);
         if (callback != null) callback.onItems(snapshot(slot), sourceKey, false);
         if (slot.pending.isEmpty()) finishSource(slot, false);
     }
 
-    /** 归集单个响应里的条目：过滤 folder / 空 id，按 sourceKey|id 去重，单源最多 20 条。 */
+    /**
+     * v3.1.22：归集单个响应里的条目 —— 过滤 folder / 空 id；带季查询在去重与 20 条上限前
+     * 按 {@link SeasonTitle#matches} 硬过滤（季号一致 + 基名一致，中文/阿拉伯数字等价）；
+     * 按 sourceKey|id 去重，单源最多 20 条。不带季行为不变。
+     */
     private void collect(SourceSlot slot, AbsXml data) {
         if (data == null || data.movie == null || data.movie.videoList == null) return;
+        boolean seasonQuery = SeasonTitle.queryHasSeason(query);
         for (Movie.Video v : data.movie.videoList) {
             if (v == null) continue;
             if ("folder".equals(v.tag)) continue;
             if (TextUtils.isEmpty(v.id)) continue;
+            if (seasonQuery && !SeasonTitle.matches(query, v.name)) continue;
             if (slot.items.size() >= MAX_ITEMS_PER_SOURCE) break;
             String key = slot.sourceKey + "|" + v.id;
             if (!slot.seen.add(key)) continue;
             if (TextUtils.isEmpty(v.sourceKey)) v.sourceKey = slot.sourceKey;
             slot.items.add(v);
-        }
-    }
-
-    /** 带季查询：季号 + 基名一致的条目置顶（稳定排序，其余条目保留不硬过滤）。 */
-    private void reorder(SourceSlot slot) {
-        if (slot == null || slot.items.size() < 2) return;
-        if (!SeasonTitle.queryHasSeason(query)) return;
-        final String q = query;
-        try {
-            Collections.sort(slot.items, new Comparator<Movie.Video>() {
-                @Override
-                public int compare(Movie.Video a, Movie.Video b) {
-                    int ma = (a != null && SeasonTitle.matches(q, a.name)) ? 0 : 1;
-                    int mb = (b != null && SeasonTitle.matches(q, b.name)) ? 0 : 1;
-                    return ma - mb;
-                }
-            });
-        } catch (Throwable ignored) {
         }
     }
 
@@ -406,7 +392,6 @@ public final class LegacySourceSearchController {
             tokenToSource.remove(token);
         }
         slot.pending.clear();
-        reorder(slot);
         if (callback != null) {
             callback.onItems(snapshot(slot), slot.sourceKey, true);
             callback.onProgress(done, total);

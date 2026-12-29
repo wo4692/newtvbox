@@ -73,6 +73,8 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
     // ---------------- v3.1.19 原版源站搜索分区（兜底） ----------------
     /** 当前查询是否追加了「源站搜索」分区。 */
     private boolean legacyActive;
+    /** v3.1.22：源站分区对应的查询词（用于带季空态文案）。 */
+    private String legacyQuery = "";
     /** 源站分区是否已结束（全部源返回 / 总超时）。 */
     private boolean legacyDone;
     private boolean legacyTimedOut;
@@ -516,6 +518,10 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             return text;
         }
         if (count <= 0) {
+            // v3.1.22-FIX：仅全部源正常完成（有源、未超时、0 命中）才断言「暂无此季」
+            if (SeasonTitle.queryHasSeason(legacyQuery) && legacyTotal > 0 && !legacyTimedOut) {
+                return "源站搜索 · 暂无此季";
+            }
             return legacyTimedOut ? "源站搜索暂无结果（搜索超时）" : "源站搜索暂无结果";
         }
         return "源站搜索 · 已找到 " + count + " 条" + (legacyTimedOut ? "（部分源超时）" : "");
@@ -548,6 +554,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             legacy = null;
         }
         legacyActive = false;
+        legacyQuery = "";
         resetLegacyBuckets();
     }
 
@@ -561,6 +568,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             legacy = null;
         }
         final int myLegacySeq = ++legacySeq;
+        this.legacyQuery = query == null ? "" : query;
         legacy = new LegacySourceSearchController();
         legacy.start(activity, query, new LegacySourceSearchController.Callback() {
             @Override
@@ -612,7 +620,11 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             tvEmpty.setVisibility(View.GONE);
             return;
         }
-        tvEmpty.setText("未找到“" + query + "”相关影人或影视");
+        // v3.1.22-FIX：仅带季查询在有源、全部正常完成且未超时仍全空时 → 「暂无此季」
+        boolean seasonNoResult = legacyDone && !legacyTimedOut && legacyTotal > 0
+                && SeasonTitle.queryHasSeason(query) && legacyItemCount() == 0;
+        tvEmpty.setText(seasonNoResult ? "暂无此季"
+                : ("未找到“" + query + "”相关影人或影视"));
         tvEmpty.setVisibility(View.VISIBLE);
     }
 

@@ -53,9 +53,6 @@ public final class TmdbClient {
     private static volatile OkHttpClient sClient;
     /** v3.1.19 N1：季详情专用短超时 client（3s，单次尝试），不复用 8s 的常驻 client。 */
     private static volatile OkHttpClient sSeasonClient;
-    /** v3.1.21-FIX：搜索宽松召回子查询专用短超时 client（3s，单次尝试）。 */
-    private static volatile OkHttpClient sFastClient;
-    private static final int FAST_TIMEOUT_MS = 3000;
     /** 在途 OkHttp Call 按执行线程登记，供 discover 代际取消/超时主动中断阻塞的 execute()。 */
     private static final ConcurrentHashMap<Thread, Call> ACTIVE_CALLS =
             new ConcurrentHashMap<Thread, Call>();
@@ -126,51 +123,6 @@ public final class TmdbClient {
         url.addQueryParameter("include_adult", "false");
         url.addQueryParameter("page", String.valueOf(p));
         return getJson(url.build().toString(), "multi:" + p + ":" + PinText.norm(q));
-    }
-
-    /**
-     * v3.1.21-FIX：宽松召回子查询专用 {@code /search/multi}（3s 短超时 + 单次尝试），
-     * 缓存键与主查询一致（共享 30 天磁盘缓存），失败不缓存。
-     */
-    public static JSONObject searchMultiFast(String query, int page) throws PinException {
-        if (!available()) throw new PinException("TMDB 未启用", false, 0);
-        String q = PinText.safe(query);
-        if (TextUtils.isEmpty(q) || PinText.norm(q).isEmpty()) {
-            throw new PinException("搜索词为空", false, 0);
-        }
-        int p = page < 1 ? 1 : page;
-        if (p > MULTI_MAX_PAGE) p = MULTI_MAX_PAGE;
-        HttpUrl.Builder url = base("/search/multi");
-        url.addQueryParameter("query", q);
-        url.addQueryParameter("language", "zh-CN");
-        url.addQueryParameter("include_adult", "false");
-        url.addQueryParameter("page", String.valueOf(p));
-        return getJsonFast(url.build().toString(), "multi:" + p + ":" + PinText.norm(q));
-    }
-
-    /** 3s 短超时 + 单次尝试的 JSON 请求（供搜索放宽召回子查询复用）。 */
-    public static JSONObject getJsonFast(String url, String rawCacheKey) throws PinException {
-        return getJson(url, rawCacheKey, fastClient(), 1);
-    }
-
-    /** 短超时 client（懒加载，单例）。 */
-    private static OkHttpClient fastClient() {
-        OkHttpClient c = sFastClient;
-        if (c == null) {
-            synchronized (TmdbClient.class) {
-                c = sFastClient;
-                if (c == null) {
-                    c = new OkHttpClient.Builder()
-                            .connectTimeout(FAST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                            .readTimeout(FAST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                            .writeTimeout(FAST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                            .retryOnConnectionFailure(false)
-                            .build();
-                    sFastClient = c;
-                }
-            }
-        }
-        return c;
     }
 
     /**

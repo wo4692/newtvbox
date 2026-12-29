@@ -924,6 +924,9 @@ public class WorkDetailActivity extends BaseActivity {
             tip = "部分频道响应超时，可返回后重试";
         } else if (!TextUtils.isEmpty(failureReason)) {
             tip = "部分频道" + failureReason + "，可返回后重试";
+        } else if (meta != null && meta.season > 0) {
+            // v3.1.22-FIX：仅「全部频道正常完成且 0 命中」才断言「暂无此季」，绝不回退无季节目级条目
+            tip = "暂无此季";
         } else {
             tip = "该影片在已启用频道中暂无播放源";
         }

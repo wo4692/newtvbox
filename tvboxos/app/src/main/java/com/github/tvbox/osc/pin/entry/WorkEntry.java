@@ -17,6 +17,7 @@ import com.github.tvbox.osc.pin.model.PinWork;
 import com.github.tvbox.osc.pin.person.TmdbCredit;
 import com.github.tvbox.osc.pin.search.TmdbVideoItem;
 import com.github.tvbox.osc.pin.ui.WorkDetailActivity;
+import com.github.tvbox.osc.util.SeasonTitle;
 
 /**
  * 进入 {@link WorkDetailActivity} 的唯一跳转出口（禁止各页面自行拼 extra）。
@@ -86,6 +87,7 @@ public final class WorkEntry {
         b.putString(WD_POSTER, safe(v.pic));
         b.putString(WD_WORK_TYPE, workType);
         b.putString(WD_FROM, from == null ? "" : from);
+        putSeasonFromTitle(b, raw, title);
         putSeed(b, v);
         start(c, b);
     }
@@ -98,13 +100,15 @@ public final class WorkEntry {
     public static void openFromCollect(Context c, VodCollect v, boolean sourceAlive) {
         if (c == null || v == null) return;
         String raw = safe(v.name);
+        String title = cleanedTitleForEntry(raw);
         Bundle b = new Bundle();
         b.putLong(WD_PIN_ID, 0L);
-        b.putString(WD_TITLE, cleanedTitleForEntry(raw));
+        b.putString(WD_TITLE, title);
         b.putInt(WD_YEAR, entryYear(raw, 0));
         b.putString(WD_POSTER, safe(v.pic));
         b.putString(WD_WORK_TYPE, entryWorkType(raw, ""));
         b.putString(WD_FROM, FROM_COLLECT);
+        putSeasonFromTitle(b, raw, title);
         b.putString(WD_SEED_PIC, safe(v.pic));
         if (sourceAlive && !TextUtils.isEmpty(v.sourceKey) && !TextUtils.isEmpty(v.vodId)) {
             b.putString(WD_SEED_SOURCE_KEY, v.sourceKey);
@@ -117,13 +121,15 @@ public final class WorkEntry {
     public static void openFromHistory(Context c, VodInfo v, boolean sourceAlive) {
         if (c == null || v == null) return;
         String raw = safe(v.name);
+        String title = cleanedTitleForEntry(raw);
         Bundle b = new Bundle();
         b.putLong(WD_PIN_ID, 0L);
-        b.putString(WD_TITLE, cleanedTitleForEntry(raw));
+        b.putString(WD_TITLE, title);
         b.putInt(WD_YEAR, entryYear(raw, v.year));
         b.putString(WD_POSTER, safe(v.pic));
         b.putString(WD_WORK_TYPE, entryWorkType(raw, v.type));
         b.putString(WD_FROM, FROM_HISTORY);
+        putSeasonFromTitle(b, raw, title);
         b.putString(WD_SEED_PIC, safe(v.pic));
         b.putString(WD_SEED_NOTE, safe(v.note));
         b.putString(WD_SEED_TYPE, safe(v.type));
@@ -258,6 +264,37 @@ public final class WorkEntry {
     private static String cleanedTitleForEntry(String raw) {
         String clean = PinText.cleanTitleForTmdb(raw);
         return clean.isEmpty() ? safe(raw) : clean;
+    }
+
+    /**
+     * v3.1.22：收藏 / 历史 / 首页片单入口与带季搜索保持一致 —— 标题带季号时写入
+     * {@link #WD_SEASON} / {@link #WD_SEASON_TITLE}，右栏只显示该季片源。
+     *
+     * <p>v3.1.22-FIX：清洗前先对 {@code raw} 调 {@link SeasonTitle#parseQuery}，避免
+     * {@code 现在就出发 S04 / Season 4} 被 {@code PinText.cleanTitleForTmdb} 剥离季标后漏识别；
+     * 若清洗后标题已无显式季标，则用「清洗基名 + 第N季」还原中文季标。尾随数字（庆余年2）
+     * 与无基名季标（S02）由 {@link SeasonTitle#parseQuery} 口径天然排除。</p>
+     */
+    private static void putSeasonFromTitle(Bundle b, String raw, String title) {
+        if (b == null) return;
+        SeasonTitle.Parsed rp = SeasonTitle.parseQuery(raw);
+        SeasonTitle.Parsed tp = SeasonTitle.parseQuery(title);
+        if (rp.hasSeason && rp.season > 0) {
+            b.putInt(WD_SEASON, rp.season);
+            if (tp.hasSeason && tp.season > 0) {
+                b.putString(WD_SEASON_TITLE, title);
+            } else {
+                String base = TextUtils.isEmpty(title) ? rp.baseRaw : title;
+                if (!TextUtils.isEmpty(base)) {
+                    b.putString(WD_SEASON_TITLE, base + " 第" + rp.season + "季");
+                }
+            }
+            return;
+        }
+        if (tp.hasSeason && tp.season > 0) {
+            b.putInt(WD_SEASON, tp.season);
+            b.putString(WD_SEASON_TITLE, title);
+        }
     }
 
     /** 已有年份优先，否则从片名提取。 */

@@ -191,12 +191,7 @@ public final class TmdbSearchRepository {
         // v3.1.18：带季查询两阶段搜索
         // 阶段1：原词直搜 + 严格季号过滤（季号一致 + 基名一致）；videos 非空或无季查询 → 直接返回。
         boolean seasonQuery = SeasonTitle.queryHasSeason(query);
-        long relaxedDeadline = SystemClock.uptimeMillis() + RELAXED_BUDGET_MS;
         JSONObject json = TmdbClient.searchMulti(query, 1);
-        // v3.1.21：无季查询在原词 /search/multi 后做 ≤3 次短超时宽松召回子查询，受总墙钟预算约束
-        if (!seasonQuery) {
-            return relaxedRecall(query, json, flight, relaxedDeadline);
-        }
         TmdbSearchResult result = TmdbSearchParser.parseMulti(json, query);
         if (seasonQuery) {
             result = TmdbSearchParser.filterVideosBySeason(result, query, false);
@@ -233,9 +228,10 @@ public final class TmdbSearchRepository {
         }
         TmdbSearchResult merged = new TmdbSearchResult();
         merged.query = result == null ? query : result.query;
-        merged.persons = (result != null && result.persons != null && !result.persons.isEmpty())
-                ? result.persons
-                : (baseResult.persons == null ? new ArrayList<TmdbPerson.Item>() : baseResult.persons);
+        // v3.1.22-FIX：阶段2按基名搜索，其影人只含基名、不含原带季词；丢弃以免破坏严格包含口径
+        // （空结果时 fillPersonsIfEmpty 会用原带季 query 复筛影人兜底）
+        merged.persons = (result != null && result.persons != null)
+                ? result.persons : new ArrayList<TmdbPerson.Item>();
         if (baseResult.videos != null) {
             for (TmdbVideoItem v : baseResult.videos) {
                 if (v == null) continue;
@@ -250,97 +246,6 @@ public final class TmdbSearchRepository {
         // v3.1.18-FIX：只有基名回退真的带回影视结果时才标记（仅影人非空不算）
         merged.usedBaseFallback = merged.videos != null && !merged.videos.isEmpty();
         return fillPersonsIfEmpty(merged, query);
-    }
-
-    // ---------------- v3.1.21 宽松召回 ----------------
-
-    /** 最多追加 3 次子查询（CJK 双字滑窗 + 首字影人查询）。 */
-    private static final int MAX_SUB_QUERIES = 3;
-    /** v3.1.21-FIX：无季查询（主查询 + 子查询）总墙钟预算，超时立即停止发起新子查询。 */
-    private static final long RELAXED_BUDGET_MS = 12000L;
-
-    private static final class SubQuery {
-        final String text;
-        final boolean personOnly;
-
-        SubQuery(String text, boolean personOnly) {
-            this.text = text;
-            this.personOnly = personOnly;
-        }
-    }
-
-    /**
-     * 原词 /search/multi 结果 + 最多 3 次宽松子查询并集去重，按原始查询打分排序并限流。
-     * 子查询失败一律静默忽略；{@code flight.cancelled} 时立即中止，绝不让搜索页卡住或报错。
-     */
-    private static TmdbSearchResult relaxedRecall(String query, JSONObject primaryJson, InFlight flight,
-                                                  long deadline) {
-        TmdbSearchResult raw = new TmdbSearchResult();
-        raw.query = query;
-        if (primaryJson != null) TmdbSearchParser.collectMulti(primaryJson, query, raw);
-        List<SubQuery> subs = buildSubQueries(query);
-        int executed = 0;
-        for (SubQuery sub : subs) {
-            if (executed >= MAX_SUB_QUERIES) break;
-            if (flight != null && flight.cancelled) return null;
-            if (SystemClock.uptimeMillis() >= deadline) break;
-            executed++;
-            try {
-                if (sub.personOnly) {
-                    List<TmdbPerson.Item> extra = TmdbPersonClient.searchPerson(sub.text, 1, true);
-                    if (extra != null && !extra.isEmpty()) {
-                        for (TmdbPerson.Item it : extra) {
-                            if (it != null && it.id > 0 && !containsPerson(raw, it.id)) {
-                                raw.persons.add(it);
-                            }
-                        }
-                    }
-                } else {
-                    JSONObject sj = TmdbClient.searchMultiFast(sub.text, 1);
-                    TmdbSearchParser.collectMulti(sj, query, raw);
-                }
-            } catch (Throwable ignored) {
-                // 子查询失败静默忽略：主查询与已成功的子查询照常展示
-            }
-            if (flight != null && flight.cancelled) return null;
-        }
-        return TmdbSearchParser.finalizeMulti(raw, query);
-    }
-
-    private static boolean containsPerson(TmdbSearchResult r, long id) {
-        if (r == null || r.persons == null) return false;
-        for (TmdbPerson.Item p : r.persons) {
-            if (p != null && p.id == id) return true;
-        }
-        return false;
-    }
-
-    /** 生成 CJK 双字滑窗（最多 2 个 /search/multi 子查询）+ 首字（仅 /search/person）。 */
-    private static List<SubQuery> buildSubQueries(String query) {
-        List<SubQuery> out = new ArrayList<SubQuery>();
-        String src = PinText.safe(query);
-        String origNorm = PinText.norm(src);
-        java.util.HashSet<String> seen = new java.util.HashSet<String>();
-        seen.add(origNorm);
-        char firstCjk = 0;
-        for (int i = 0; i < src.length(); i++) {
-            char c = src.charAt(i);
-            if (!isCjk(c)) continue;
-            if (firstCjk == 0) firstCjk = c;
-            if (i + 1 < src.length() && isCjk(src.charAt(i + 1)) && out.size() < 2) {
-                String pair = String.valueOf(c) + src.charAt(i + 1);
-                String norm = PinText.norm(pair);
-                if (!norm.isEmpty() && seen.add(norm)) out.add(new SubQuery(pair, false));
-            }
-        }
-        if (firstCjk != 0 && seen.add(String.valueOf(firstCjk))) {
-            out.add(new SubQuery(String.valueOf(firstCjk), true));
-        }
-        return out;
-    }
-
-    private static boolean isCjk(char c) {
-        return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
     }
 
     /** v3.1.19：带季查询最多富化的候选条数（命中基名即停，避免无谓请求）。 */
