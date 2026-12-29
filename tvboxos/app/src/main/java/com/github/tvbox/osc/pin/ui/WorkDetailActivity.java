@@ -70,11 +70,10 @@ public class WorkDetailActivity extends BaseActivity {
     private TextView tvAltTitle;
     private TextView tvMetaLine;
     private TextView tvOverview;
-    /** v3.1.21：演职员角色容器（制片人 / 导演 / 主演），内部由 bindPersonRow() 动态填充。 */
-    private LinearLayout llProducers;
+    /** v3.1.23：演职员角色容器（编剧 / 导演 / 主演），内部由 bindPersonRow() 动态填充。 */
+    private LinearLayout llWriters;
     private LinearLayout llDirectors;
     private LinearLayout llCast;
-    private TextView tvOriginNote;
     private TextView tvChannelHeader;
     private TextView tvChannelEmpty;
     private ProgressBar pbChannelLoading;
@@ -106,7 +105,7 @@ public class WorkDetailActivity extends BaseActivity {
     private int personLookupSeq;
     private long lastPersonClickAt;
     /**
-     * v3.1.17：演职员标签折行结构（行 → 该行的人名标签 View），顺序为 导演 → 主演。
+     * v3.1.17：演职员标签折行结构（行 → 该行的人名标签 View），顺序为 编剧 → 导演 → 主演。
      * 每次 renderMeta 重建后由 {@link #linkFocusChain()} 据此重建焦点链。
      */
     private final List<List<View>> creditRows = new ArrayList<>();
@@ -134,10 +133,9 @@ public class WorkDetailActivity extends BaseActivity {
         tvAltTitle = findViewById(R.id.tvAltTitle);
         tvMetaLine = findViewById(R.id.tvMetaLine);
         tvOverview = findViewById(R.id.tvOverview);
-        llProducers = findViewById(R.id.llProducers);
+        llWriters = findViewById(R.id.llWriters);
         llDirectors = findViewById(R.id.llDirectors);
         llCast = findViewById(R.id.llCast);
-        tvOriginNote = findViewById(R.id.tvOriginNote);
         tvChannelHeader = findViewById(R.id.tvChannelHeader);
         tvChannelEmpty = findViewById(R.id.tvChannelEmpty);
         pbChannelLoading = findViewById(R.id.pbChannelLoading);
@@ -272,17 +270,16 @@ public class WorkDetailActivity extends BaseActivity {
             tvOverview.setText("暂无简介");
         }
 
-        // v3.1.21：演职员区（制片人 → 导演 → 主演），人名重建为可聚焦标签。
+        // v3.1.23：演职员区（编剧 → 导演 → 主演），人名重建为可聚焦标签。
         // 重建会移除旧 View（连带焦点），所以先记住「当前聚焦的人名」，重建 + 重连焦点链后按人名还原焦点。
         String focusedPerson = focusedPersonName();
         creditRows.clear();
-        bindPersonRow(llProducers, "制片人：", m.producerPersons, m.producers, 5);
+        bindPersonRow(llWriters, "编剧：", m.writerPersons, m.writers, 5);
         bindPersonRow(llDirectors, "导演：", m.directorPersons, m.directors, 5);
         bindPersonRow(llCast, "主演：", m.castPersons, m.cast, 8);
         applyCreditRowSpacing();
         linkFocusChain();
         restorePersonFocus(focusedPerson);
-        tvOriginNote.setText(m.originNote());
 
         // v3.1.1：16:9 容器；有横图（TMDB backdrop / seed backdrop）→ 满铺 CENTER_CROP；
         // 只有竖版海报 → FIT_CENTER 完整显示不裁切（左右露容器底色）
@@ -308,7 +305,7 @@ public class WorkDetailActivity extends BaseActivity {
 
     /** v3.1.21-FIX：首个可见演职员行距上方 10dp，其余可见行统一 6dp。 */
     private void applyCreditRowSpacing() {
-        LinearLayout[] rows = {llProducers, llDirectors, llCast};
+        LinearLayout[] rows = {llWriters, llDirectors, llCast};
         int firstGap = getResources().getDimensionPixelSize(R.dimen.vs_10);
         int nextGap = getResources().getDimensionPixelSize(R.dimen.vs_6);
         boolean seenVisible = false;
@@ -323,14 +320,14 @@ public class WorkDetailActivity extends BaseActivity {
         }
     }
 
-    // ---------------- v3.1.17：演职员（导演 / 主演）可聚焦人名标签 ----------------
+    // ---------------- v3.1.17：演职员（编剧 / 导演 / 主演）可聚焦人名标签 ----------------
 
     /**
      * 渲染一个角色行：清空容器后重建「角色标签（不可聚焦）+ 每人一个可聚焦人名标签」。
      *
      * <p>refs（带 TMDB id）优先，为空退化纯姓名列表（id=0，点击走 TMDB 反查）；两者都空 → 整行 GONE。
      * 人名较多时按左栏可用宽度自动折行（每个折行是容器内的一个横向 LinearLayout），
-     * 折行结果按 导演 → 主演 的先后顺序记录到 {@link #creditRows}，
+     * 折行结果按 编剧 → 导演 → 主演 的先后顺序记录到 {@link #creditRows}，
      * 由 {@link #linkFocusChain()} 据此建立遥控器焦点链。</p>
      */
     private void bindPersonRow(LinearLayout row, String label, List<TmdbPersonRef> refs,
@@ -626,7 +623,7 @@ public class WorkDetailActivity extends BaseActivity {
         return best != null ? best : firstCreditChip();
     }
 
-    /** 点击导演/主演：有 TMDB id 直接进人物页；无 id（本地库/seed 姓名）走 TMDB 反查后打开。 */
+    /** 点击编剧/导演/主演：有 TMDB id 直接进人物页；无 id（本地库/seed 姓名）走 TMDB 反查后打开。 */
     private void onPersonLinkClick(final TmdbPersonRef ref) {
         if (ref == null || destroyed || isFinishing()) return;
         long now = SystemClock.uptimeMillis();

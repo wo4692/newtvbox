@@ -24,8 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <pre>
  * ① 本地库命中（pinId，或片名+年份）→ 立即回调（题材/评分/标题/海报，不等网络）
  * ② 命中后若 TMDB 可用 → 按 tmdbId 或 标题+年份 查 TMDB，用官方 genres（中文）整体覆盖，
- *    并覆盖 backdrop/overview/导演/主演/英文名 → 第二次回调（{@code origin=TMDB}，
- *    {@code originNote()="元数据来源 TMDB"}）
+ *    并覆盖 backdrop/overview/导演/主演/英文名 → 第二次回调（{@code origin=TMDB}）
  * ③ 库外影片（本地未命中）→ TMDB 实时取 → 再退 seed 原接口字段
  * </pre>
  * 回调在主线程，可被调用 1~2 次（单调变好）；首次回调受 8s 预算约束，第二次不再受超时约束。
@@ -316,17 +315,17 @@ public final class MetaResolver {
         if (t.castRefs != null && !t.castRefs.isEmpty()) {
             m.castPersons = new ArrayList<>(t.castRefs);
         }
-        // v3.1.21：国别 / 制片人即使带季（keepSeason）也允许合并，不覆盖带季的 title/overview/year/poster
+        // v3.1.23：国别 / 编剧即使带季（keepSeason）也允许合并，不覆盖带季的 title/overview/year/poster
         if (t.countries != null && !t.countries.isEmpty()) {
             m.countries = new ArrayList<>(t.countries);
         }
-        if (t.producerRefs != null && !t.producerRefs.isEmpty()) {
-            m.producerPersons = new ArrayList<>(t.producerRefs);
+        if (t.writerRefs != null && !t.writerRefs.isEmpty()) {
+            m.writerPersons = new ArrayList<>(t.writerRefs);
             List<String> names = new ArrayList<>();
-            for (TmdbPersonRef r : t.producerRefs) {
+            for (TmdbPersonRef r : t.writerRefs) {
                 if (r != null && !TextUtils.isEmpty(r.name) && !names.contains(r.name)) names.add(r.name);
             }
-            m.producers = names;
+            m.writers = names;
         }
         if (m.score <= 0 && t.voteAvg > 0) {
             m.score = t.voteAvg;

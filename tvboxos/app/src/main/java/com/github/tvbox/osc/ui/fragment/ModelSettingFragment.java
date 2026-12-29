@@ -4,7 +4,6 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
-import android.os.Bundle;
 import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -64,7 +63,6 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-import okhttp3.HttpUrl;
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 import com.github.tvbox.osc.ui.activity.SourceManageActivity;
 import com.github.tvbox.osc.util.SourceManager;
@@ -124,9 +122,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
         super.onResume();
         if (tvSourceManage != null) tvSourceManage.setText(SourceManager.summary());
         if (tvHomeApi != null) tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
-        // v3.1.1 审查 I7：回到设置页时刷新「片库数据」（首次启动可能还在解压/打开）
-        pinLibRetry = 0;
-        if (tvPinLib != null) refreshPinAndTmdbText();
     }
 
     @Override
@@ -832,221 +827,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
         findViewById(R.id.llIjkCachePlay).setOnClickListener((view -> onClickIjkCachePlay(view)));
         findViewById(R.id.llClearCache).setOnClickListener((view -> onClickClearCache(view)));
-
-        initPinAndTmdbSettings();
-    }
-
-    // ---------------- v3.1.0 片库与元数据 ----------------
-
-    private TextView tvPinBase;
-    private TextView tvTmdbBase;
-    private TextView tvTmdbToken;
-    private TextView tvTmdbEnabled;
-    private TextView tvPinLib;
-    /** v3.1.1 审查 I7：「片库数据」加载中轮询计数与任务（最多 20 次 × 500ms）。 */
-    private int pinLibRetry = 0;
-    private final Runnable pinLibRetryTask = new Runnable() {
-        @Override
-        public void run() {
-            if (tvPinLib != null && isAdded()) refreshPinAndTmdbText();
-        }
-    };
-
-    private void initPinAndTmdbSettings() {
-        tvPinBase = findViewById(R.id.tvPinBase);
-        tvTmdbBase = findViewById(R.id.tvTmdbBase);
-        tvTmdbToken = findViewById(R.id.tvTmdbToken);
-        tvTmdbEnabled = findViewById(R.id.tvTmdbEnabled);
-        tvPinLib = findViewById(R.id.tvPinLib);
-        refreshPinAndTmdbText();
-
-        // v3.1.1：只读「片库数据」信息行（内置库版本 / 条数 / 生成时间）
-        View llPinLib = findViewById(R.id.llPinLib);
-        if (llPinLib != null) {
-            llPinLib.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    FastClickCheckUtil.check(v);
-                    String info = com.github.tvbox.osc.pin.local.LocalLibrary.libInfo();
-                    Toast.makeText(mContext, info + "\n当前版本片库随安装包内置（只读），后续版本支持在线更新",
-                            Toast.LENGTH_LONG).show();
-                }
-            });
-        }
-
-        View llPinBase = findViewById(R.id.llPinBase);
-        if (llPinBase != null) {
-            llPinBase.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    FastClickCheckUtil.check(v);
-                    com.github.tvbox.osc.pin.ui.dialog.PinTextDialog dialog =
-                            new com.github.tvbox.osc.pin.ui.dialog.PinTextDialog(mContext,
-                                    "片库地址",
-                                    "默认 " + com.github.tvbox.osc.pin.PinConfig.DEF_PIN_BASE
-                                            + "；仅用于本地库不可用时的搜索兜底与后续在线更新，与 TVBox 播放源接口无关",
-                                    com.github.tvbox.osc.pin.PinConfig.pinBase(), false);
-                    dialog.setOnSave(new com.github.tvbox.osc.pin.ui.dialog.PinTextDialog.OnSave() {
-                        @Override
-                        public boolean onSave(String text) {
-                            String value = text == null ? "" : text.trim();
-                            if (value.isEmpty()) {
-                                Hawk.delete(HawkConfig.PIN_API_BASE);
-                            } else if (!isValidBaseUrl(value)) {
-                                // 审查 I7/I11：HttpUrl 校验（scheme+host 必须合法），失败保留弹窗
-                                Toast.makeText(mContext, "地址不合法，请填写 https://主机名 形式的地址", Toast.LENGTH_SHORT).show();
-                                return false;
-                            } else {
-                                Hawk.put(HawkConfig.PIN_API_BASE, value);
-                            }
-                            com.github.tvbox.osc.pin.api.PinRepository.clearMemoryCache();
-                            refreshPinAndTmdbText();
-                            Toast.makeText(mContext, "片库地址已更新", Toast.LENGTH_SHORT).show();
-                            return true;
-                        }
-                    });
-                    dialog.show();
-                }
-            });
-        }
-
-        View llTmdbBase = findViewById(R.id.llTmdbBase);
-        if (llTmdbBase != null) {
-            llTmdbBase.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    FastClickCheckUtil.check(v);
-                    com.github.tvbox.osc.pin.ui.dialog.PinTextDialog dialog =
-                            new com.github.tvbox.osc.pin.ui.dialog.PinTextDialog(mContext,
-                                    "TMDB API 地址",
-                                    "默认 " + com.github.tvbox.osc.pin.PinConfig.DEF_TMDB_BASE
-                                            + "；留空恢复默认",
-                                    com.github.tvbox.osc.pin.PinConfig.tmdbBase(), false);
-                    dialog.setOnSave(new com.github.tvbox.osc.pin.ui.dialog.PinTextDialog.OnSave() {
-                        @Override
-                        public boolean onSave(String text) {
-                            String value = text == null ? "" : text.trim();
-                            if (value.isEmpty()) {
-                                Hawk.delete(HawkConfig.TMDB_API_BASE);
-                            } else if (!isValidBaseUrl(value)) {
-                                Toast.makeText(mContext, "地址不合法，请填写 https://主机名 形式的地址", Toast.LENGTH_SHORT).show();
-                                return false;
-                            } else {
-                                Hawk.put(HawkConfig.TMDB_API_BASE, value);
-                            }
-                            // 审查 I8：TMDB 地址变更后清掉 TMDB 响应缓存（缓存 key 也含地址，双保险）
-                            com.github.tvbox.osc.pin.tmdb.TmdbCache.clear();
-                            refreshPinAndTmdbText();
-                            if (value.toLowerCase(java.util.Locale.ROOT).startsWith("http://")) {
-                                Toast.makeText(mContext, "TMDB 地址已更新（当前为明文 http，密钥可能被中间人截获）", Toast.LENGTH_LONG).show();
-                            } else {
-                                Toast.makeText(mContext, "TMDB 地址已更新", Toast.LENGTH_SHORT).show();
-                            }
-                            return true;
-                        }
-                    });
-                    dialog.show();
-                }
-            });
-        }
-
-        View llTmdbToken = findViewById(R.id.llTmdbToken);
-        if (llTmdbToken != null) {
-            llTmdbToken.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    FastClickCheckUtil.check(v);
-                    String current = Hawk.get(HawkConfig.TMDB_TOKEN, "");
-                    com.github.tvbox.osc.pin.ui.dialog.PinTextDialog dialog =
-                            new com.github.tvbox.osc.pin.ui.dialog.PinTextDialog(mContext,
-                                    "TMDB 密钥（Bearer Token）",
-                                    "留空则使用安装包内置密钥；填自定义值将覆盖内置值",
-                                    current, true);
-                    dialog.setOnSave(new com.github.tvbox.osc.pin.ui.dialog.PinTextDialog.OnSave() {
-                        @Override
-                        public boolean onSave(String text) {
-                            String value = text == null ? "" : text.trim();
-                            if (value.isEmpty()) {
-                                Hawk.delete(HawkConfig.TMDB_TOKEN);
-                            } else {
-                                Hawk.put(HawkConfig.TMDB_TOKEN, value);
-                            }
-                            // 审查 I8：密钥变更后清掉 TMDB 响应缓存
-                            com.github.tvbox.osc.pin.tmdb.TmdbCache.clear();
-                            refreshPinAndTmdbText();
-                            Toast.makeText(mContext, "TMDB 密钥已更新", Toast.LENGTH_SHORT).show();
-                            return true;
-                        }
-                    });
-                    dialog.show();
-                }
-            });
-        }
-
-        View llTmdbEnabled = findViewById(R.id.llTmdbEnabled);
-        if (llTmdbEnabled != null) {
-            llTmdbEnabled.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    FastClickCheckUtil.check(v);
-                    boolean next = !Hawk.get(HawkConfig.TMDB_ENABLED, true);
-                    Hawk.put(HawkConfig.TMDB_ENABLED, next);
-                    refreshPinAndTmdbText();
-                }
-            });
-        }
-    }
-
-    /**
-     * 审查 I7：用 HttpUrl 校验基础地址（必须能被 OkHttp 解析、scheme ∈ http/https、host 非空）。
-     * 不含空值判断（空值表示恢复默认，由调用方处理）。
-     */
-    private static boolean isValidBaseUrl(String value) {
-        if (value == null || value.trim().isEmpty()) return false;
-        try {
-            okhttp3.HttpUrl parsed = okhttp3.HttpUrl.parse(value.trim());
-            if (parsed == null) return false;
-            String scheme = parsed.scheme();
-            if (!"http".equals(scheme) && !"https".equals(scheme)) return false;
-            return parsed.host() != null && !parsed.host().isEmpty();
-        } catch (Throwable th) {
-            return false;
-        }
-    }
-
-    private void refreshPinAndTmdbText() {
-        // v3.1.1 审查 I7：「片库数据」行不要永久停在「内置库加载中…」——还在加载就轻量轮询（500ms × 20 次）
-        if (tvPinLib != null) {
-            String info = com.github.tvbox.osc.pin.local.LocalLibrary.libInfo();
-            tvPinLib.setText(info);
-            tvPinLib.removeCallbacks(pinLibRetryTask);
-            if (info != null && info.endsWith("加载中…") && pinLibRetry < 20) {
-                pinLibRetry++;
-                tvPinLib.postDelayed(pinLibRetryTask, 500);
-            } else {
-                pinLibRetry = 0;
-            }
-        }
-        if (tvPinBase != null) tvPinBase.setText(com.github.tvbox.osc.pin.PinConfig.pinBase());
-        if (tvTmdbBase != null) tvTmdbBase.setText(com.github.tvbox.osc.pin.PinConfig.tmdbBase());
-        if (tvTmdbToken != null) tvTmdbToken.setText(maskToken(com.github.tvbox.osc.pin.PinConfig.tmdbToken()));
-        if (tvTmdbEnabled != null) {
-            boolean enabled = Hawk.get(HawkConfig.TMDB_ENABLED, true);
-            if (!enabled) {
-                tvTmdbEnabled.setText("关闭");
-            } else if (!com.github.tvbox.osc.pin.tmdb.TmdbClient.available()) {
-                tvTmdbEnabled.setText("开启（未配置密钥）");
-            } else {
-                tvTmdbEnabled.setText("开启");
-            }
-        }
-    }
-
-    /** 密钥脱敏显示：只保留后 4 位。 */
-    private static String maskToken(String token) {
-        if (token == null || token.isEmpty()) return "未配置";
-        if (token.length() <= 4) return "****";
-        return "****" + token.substring(token.length() - 4);
     }
 
     private void restartAppAfterConfigChanged() {

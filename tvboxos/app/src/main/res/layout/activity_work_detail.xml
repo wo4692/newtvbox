@@ -93,7 +93,7 @@
                     android:textColor="@color/color_FFFFFF"
                     android:textSize="@dimen/ts_20" />
 
-                <!-- v3.1.17：演职员（制片人 / 导演 / 主演）可聚焦超链接标签区。
+                <!-- v3.1.17：演职员（编剧 / 导演 / 主演）可聚焦超链接标签区。
                      每个角色容器由 WorkDetailActivity.bindPersonRow() 动态填充「角色标签 + 人名标签」，
                      行内标签会按左栏宽度自动折行（每个折行是容器内的一个横向 LinearLayout）；
                      无数据时容器整体 GONE。容器常驻 XML 便于 bindViews 固定 id。 -->
@@ -106,7 +106,7 @@
                     android:orientation="vertical">
 
                     <LinearLayout
-                        android:id="@+id/llProducers"
+                        android:id="@+id/llWriters"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="@dimen/vs_10"
@@ -135,15 +135,6 @@
                         android:orientation="vertical"
                         android:visibility="gone" />
                 </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvOriginNote"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/vs_20"
-                    android:focusable="false"
-                    android:textColor="@color/color_6CFFFFFF"
-                    android:textSize="@dimen/ts_16" />
             </LinearLayout>
         </ScrollView>
     </LinearLayout>

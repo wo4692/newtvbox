@@ -374,8 +374,8 @@ public final class TmdbClient {
                 parseOriginCountry(o.optJSONArray("origin_country")));
         List<String> directors = new ArrayList<>();
         List<TmdbPersonRef> directorRefs = new ArrayList<>();
-        List<String> producerNames = new ArrayList<>();
-        List<TmdbPersonRef> producerRefs = new ArrayList<>();
+        List<String> writerNames = new ArrayList<>();
+        List<TmdbPersonRef> writerRefs = new ArrayList<>();
         JSONObject credits = o.optJSONObject("credits");
         if (credits != null) {
             JSONArray crew = credits.optJSONArray("crew");
@@ -384,17 +384,20 @@ public final class TmdbClient {
                     JSONObject c = crew.optJSONObject(i);
                     if (c == null) continue;
                     String job = PinText.jsonStr(c, "job");
-                    if (directorRefs.size() < 5 && "Director".equalsIgnoreCase(job)) {
+                    String writerJob = writerJob(job);
+                    if (writerJob == null && directorRefs.size() < 5
+                            && "Director".equalsIgnoreCase(job)) {
                         addPersonRef(directorRefs, directors, c.optLong("id", 0L),
                                 PinText.jsonStr(c, "name"), "Director");
-                    } else if (producerRefs.size() < 5 && "Producer".equalsIgnoreCase(job)) {
-                        addPersonRef(producerRefs, producerNames, c.optLong("id", 0L),
-                                PinText.jsonStr(c, "name"), "Producer");
+                    } else if (writerJob != null && writerRefs.size() < 5) {
+                        // v3.1.23：编剧收 Screenplay / Writer（token 精确匹配，排除 Story / Storyboard Artist）
+                        addPersonRef(writerRefs, writerNames, c.optLong("id", 0L),
+                                PinText.jsonStr(c, "name"), writerJob);
                     }
                 }
             }
         }
-        m.producerRefs = producerRefs;
+        m.writerRefs = writerRefs;
         if (directorRefs.isEmpty() && tv) {
             // 审查 Q6：剧集的 created_by 兜底不依赖 credits 是否存在
             JSONArray createdBy = o.optJSONArray("created_by");
@@ -430,6 +433,17 @@ public final class TmdbClient {
     /**
      * 追加人物引用与姓名（v3.1.4）：同 id 或同名去重，空名跳过；数量上限由调用方循环条件控制。
      */
+    /** v3.1.23-FIX：兼容 TMDB 逗号/斜杠/分号合并写法，仅按 token 精确匹配 Screenplay / Writer。 */
+    private static String writerJob(String job) {
+        if (TextUtils.isEmpty(job)) return null;
+        String[] tokens = job.split("[,/;]");
+        for (String raw : tokens) {
+            String t = raw == null ? "" : raw.trim();
+            if ("Screenplay".equalsIgnoreCase(t) || "Writer".equalsIgnoreCase(t)) return t;
+        }
+        return null;
+    }
+
     private static void addPersonRef(List<TmdbPersonRef> refs, List<String> names,
                                      long id, String name, String role) {
         if (TextUtils.isEmpty(name)) return;

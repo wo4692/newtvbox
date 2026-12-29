@@ -112,7 +112,7 @@
                 android:padding="@dimen/vs_5"
                 android:text="Title"
                 android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_22" />
+                android:textSize="@dimen/ts_18" />
 
             <TextView
                 android:id="@+id/tvActor"

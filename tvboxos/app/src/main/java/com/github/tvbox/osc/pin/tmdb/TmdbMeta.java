@@ -31,8 +31,8 @@ public final class TmdbMeta implements Serializable {
     /** v3.1.4：导演/主演带 TMDB id 的引用（与 {@link #directors}/{@link #cast} 姓名列表同步）。 */
     public List<TmdbPersonRef> directorRefs = new ArrayList<>();
     public List<TmdbPersonRef> castRefs = new ArrayList<>();
-    /** v3.1.21：制片人（job=Producer，不含 Executive Producer，≤5）。 */
-    public List<TmdbPersonRef> producerRefs = new ArrayList<>();
+    /** v3.1.23：编剧（job=Screenplay / Writer，不含 Story，≤5）。 */
+    public List<TmdbPersonRef> writerRefs = new ArrayList<>();
 
     public boolean isMovie() {
         return "movie".equals(mediaType);

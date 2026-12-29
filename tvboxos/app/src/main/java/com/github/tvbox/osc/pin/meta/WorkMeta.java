@@ -42,13 +42,13 @@ public final class WorkMeta implements Serializable {
     public List<String> countries = new ArrayList<>();
     public List<String> directors = new ArrayList<>();
     public List<String> cast = new ArrayList<>();
-    /** v3.1.21：制片人姓名列表（与 producerPersons 同步，无 id 时兜底展示）。 */
-    public List<String> producers = new ArrayList<>();
+    /** v3.1.23：编剧姓名列表（与 writerPersons 同步，无 id 时兜底展示）。 */
+    public List<String> writers = new ArrayList<>();
     /** v3.1.4：导演/主演人物引用（带 TMDB id，简介页超链接用）；本地库/seed 无 id 时为空，退姓名文本。 */
     public List<TmdbPersonRef> directorPersons = new ArrayList<>();
     public List<TmdbPersonRef> castPersons = new ArrayList<>();
-    /** v3.1.21：制片人引用（job=Producer，≤5，置于导演上方）。 */
-    public List<TmdbPersonRef> producerPersons = new ArrayList<>();
+    /** v3.1.23：编剧引用（job=Screenplay / Writer，≤5，置于导演上方）。 */
+    public List<TmdbPersonRef> writerPersons = new ArrayList<>();
     /** 原接口下发的地区 / 语言（字段保留但 v3.1.1 起不再用于左栏信息行）。 */
     public String area = "";
     public String language = "";
@@ -61,18 +61,6 @@ public final class WorkMeta implements Serializable {
     public int season;
     /** v3.1.19：带季标题（如「现在就出发 第4季」）；无季为空串。 */
     public String seasonTitle = "";
-
-    public String originNote() {
-        // v3.1.3：TMDB 为主元数据来源统一标注
-        if (origin == ORIGIN_TMDB || tmdbRefined) return "元数据来源 TMDB";
-        switch (origin) {
-            case ORIGIN_PIN_LIB:
-            case ORIGIN_PIN_SEARCH:
-                return "元数据来源 片库";
-            default:
-                return "元数据来源 原接口";
-        }
-    }
 
     /** 仅当明确是电影时才返回 true；空/未知类型不得默认电影（审查 S5）。 */
     public boolean isMovie() {
@@ -143,10 +131,10 @@ public final class WorkMeta implements Serializable {
         m.countries = new ArrayList<>(countries);
         m.directors = new ArrayList<>(directors);
         m.cast = new ArrayList<>(cast);
-        m.producers = new ArrayList<>(producers);
+        m.writers = new ArrayList<>(writers);
         m.directorPersons = copyRefs(directorPersons);
         m.castPersons = copyRefs(castPersons);
-        m.producerPersons = copyRefs(producerPersons);
+        m.writerPersons = copyRefs(writerPersons);
         m.area = area;
         m.language = language;
         m.tmdbRefined = tmdbRefined;
