@@ -9,4 +9,18 @@
     <string name="_more_">更 多</string>
     <string name="_00_00">00:00</string>
     <string name="pin_person_section_title">影人 · 演员 / 导演</string>
+
+    <!-- v3.1.24：关于弹窗（纯文本、无上游链接、不启用 Linkify） -->
+    <string name="about_title">NEW TVBOX</string>
+    <string name="about_version">版本：%1$s</string>
+    <string name="about_statement">本应用仅 fork 自 TVBoxOSC，全部功能修改均由 AI 自动完成；仅供非商业学习交流用途，不支持任何盗版链接行为，不提供任何播放源接口、订阅地址或端口，除本页所示项目地址外无任何外部链接，与其它 TVBox 客户端及配置仓库无关联。\n\n打包分发请保留出处</string>
+    <string name="about_repo">https://github.com/wo4692/newtvbox</string>
+    <string name="about_tmdb_disclaimer">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+
+    <!-- v3.1.24：NEW TVBOX 设置页锁定入口与自有信息面板（不含任何外链） -->
+    <string name="new_tvbox_settings_entry">NEW TVBOX 设置页</string>
+    <string name="new_tvbox_info_title">NEW TVBOX</string>
+    <string name="new_tvbox_info_version">版本：%1$s</string>
+    <string name="new_tvbox_info_features">功能说明：提供影视分类筛选、全站搜索、影人关联（演员 / 导演）、收藏与观看历史等本地化浏览能力，交互针对电视遥控器与鼠标优化。</string>
+    <string name="new_tvbox_info_statement">声明：本应用仅供非商业学习交流使用，不支持任何盗版链接行为，不提供任何播放源接口、订阅地址或网络端口，与其它 TVBox 客户端及配置仓库无关联。</string>
 </resources>

@@ -2,6 +2,7 @@ package com.github.tvbox.osc.ui.fragment;
 
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
@@ -33,6 +34,7 @@ import com.github.tvbox.osc.ui.dialog.ApiDialog;
 import com.github.tvbox.osc.ui.dialog.ApiHistoryDialog;
 import com.github.tvbox.osc.ui.dialog.BackupDialog;
 import com.github.tvbox.osc.ui.dialog.DanmuApiDialog;
+import com.github.tvbox.osc.ui.dialog.NewTvboxInfoDialog;
 import com.github.tvbox.osc.ui.dialog.SearchRemoteTvDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
@@ -44,6 +46,7 @@ import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.PlayerHelper;
+import com.github.tvbox.osc.util.RepeatTapUnlockController;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.lzy.okgo.OkGo;
 import com.lzy.okgo.callback.FileCallback;
@@ -74,6 +77,9 @@ import com.github.tvbox.osc.util.SourceManager;
  */
 public class ModelSettingFragment extends BaseLazyFragment {
     private static final int REQUEST_LOCAL_CONFIG = 1001;
+    /** v3.1.24：NEW TVBOX 设置页首行解锁手势参数 */
+    private static final int UNLOCK_TAPS = 8;
+    private static final long UNLOCK_WINDOW_MS = 2000L;
     private TextView tvDebugOpen;
     private TextView tvMediaCodec;
     private TextView tvParseWebView;
@@ -83,8 +89,13 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvApi;
     private TextView tvApiLine;
     private View llApi;
+    private View llApiRightGroup;
     private View llApiHistory;
     private View llApiLine;
+    private View llNewTvboxEntry;
+    private boolean apiRowUnlocked;
+    private RepeatTapUnlockController unlockController;
+    private NewTvboxInfoDialog infoDialog;
     private TextView tvHomeApi;
     private TextView tvSourceManage;
     private TextView tvDns;
@@ -122,6 +133,12 @@ public class ModelSettingFragment extends BaseLazyFragment {
         super.onResume();
         if (tvSourceManage != null) tvSourceManage.setText(SourceManager.summary());
         if (tvHomeApi != null) tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
+        // 只做状态对齐，避免每次 onResume 抢焦点
+        boolean want = isApiRowUnlocked();
+        if (want != apiRowUnlocked) {
+            apiRowUnlocked = want;
+            applyApiRowMode(want);
+        }
     }
 
     @Override
@@ -147,6 +164,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvRender = findViewById(R.id.tvRenderType);
         tvScale = findViewById(R.id.tvScaleType);
         llApi = findViewById(R.id.llApi);
+        llApiRightGroup = findViewById(R.id.llApiRightGroup);
         llApiHistory = findViewById(R.id.llApiHistory);
         llApiLine = findViewById(R.id.llApiLine);
         tvApi = findViewById(R.id.tvApi);
@@ -827,6 +845,104 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
         findViewById(R.id.llIjkCachePlay).setOnClickListener((view -> onClickIjkCachePlay(view)));
         findViewById(R.id.llClearCache).setOnClickListener((view -> onClickClearCache(view)));
+
+        // v3.1.24：全新安装首行锁定入口与 8 连击解锁（原 llApi / llApiHistory 监听器一行不改）
+        llNewTvboxEntry = findViewById(R.id.llNewTvboxEntry);
+        llNewTvboxEntry.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (!hasFocus) {
+                    if (unlockController != null) unlockController.reset();
+                    dismissNewTvboxInfo();
+                }
+            }
+        });
+        unlockController = new RepeatTapUnlockController(
+                llNewTvboxEntry, UNLOCK_TAPS, UNLOCK_WINDOW_MS,
+                new RepeatTapUnlockController.Listener() {
+                    @Override
+                    public void onStep(int count) {
+                        showNewTvboxInfo();
+                    }
+
+                    @Override
+                    public void onUnlocked() {
+                        Hawk.put(HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED, true);
+                        dismissNewTvboxInfo();
+                        applyApiRowMode(true);
+                    }
+
+                    @Override
+                    public boolean onBackPressed() {
+                        if (infoDialog != null && infoDialog.isShowing()) {
+                            dismissNewTvboxInfo();
+                            return true;
+                        }
+                        return false;
+                    }
+                });
+        apiRowUnlocked = isApiRowUnlocked();
+        applyApiRowMode(apiRowUnlocked);
+    }
+
+    /** 已解锁返回 true；否则按覆盖安装策略（lastUpdateTime > firstInstallTime 且有历史配置数据）为升级老用户自动解锁 */
+    private boolean isApiRowUnlocked() {
+        try {
+            if (Hawk.get(HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED, false)) return true;
+            PackageInfo info = mContext.getPackageManager()
+                    .getPackageInfo(mContext.getPackageName(), 0);
+            // 清数据只清 Hawk、不重置安装/更新时间戳：无历史配置数据时一律视作新用户
+            boolean hasLegacyData = !Hawk.get(HawkConfig.API_URL, "").isEmpty()
+                    || !Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>()).isEmpty();
+            if (info.lastUpdateTime > info.firstInstallTime && hasLegacyData) {
+                Hawk.put(HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED, true);
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /** 首行互斥切换：锁定态仅 NEW TVBOX 入口，解锁态恢复配置地址 + 配置历史 */
+    private void applyApiRowMode(boolean unlocked) {
+        apiRowUnlocked = unlocked;
+        if (llNewTvboxEntry == null || llApi == null || llApiRightGroup == null) return;
+        if (unlocked) {
+            llApi.setVisibility(View.VISIBLE);
+            llApiRightGroup.setVisibility(View.VISIBLE);
+            llNewTvboxEntry.setVisibility(View.GONE);
+            refreshApiLineText();
+            llApi.requestFocus();
+            if (unlockController != null) unlockController.reset();
+        } else {
+            llApi.setVisibility(View.GONE);
+            llApiRightGroup.setVisibility(View.GONE);
+            llNewTvboxEntry.setVisibility(View.VISIBLE);
+            llNewTvboxEntry.requestFocus();
+        }
+    }
+
+    private void showNewTvboxInfo() {
+        if (mActivity == null || mActivity.isFinishing()) return;
+        if (infoDialog == null) {
+            infoDialog = new NewTvboxInfoDialog(mActivity);
+        }
+        if (!infoDialog.isShowing()) {
+            infoDialog.show();
+        }
+    }
+
+    private void dismissNewTvboxInfo() {
+        if (infoDialog != null && infoDialog.isShowing()) {
+            infoDialog.dismiss();
+        }
+    }
+
+    @Override
+    protected void onFragmentPause() {
+        if (unlockController != null) unlockController.reset();
+        dismissNewTvboxInfo();
+        infoDialog = null;
     }
 
     private void restartAppAfterConfigChanged() {
@@ -1106,6 +1222,12 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
     @Override
     public void onDestroyView() {
+        if (unlockController != null) {
+            unlockController.destroy();
+            unlockController = null;
+        }
+        dismissNewTvboxInfo();
+        infoDialog = null;
         super.onDestroyView();
         SettingActivity.callback = null;
     }

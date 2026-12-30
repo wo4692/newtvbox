@@ -67,6 +67,8 @@ public class HawkConfig {
     public static final String DANMU_SIZE_SCALE = "danmu_size_scale";
     public static final String DANMU_RANDOM_COLOR = "danmu_random_color";
     public static final String DANMU_API = "danmu_api";
+    /** v3.1.24：NEW TVBOX 设置页首行解锁状态（全新安装隐藏配置入口，升级老用户自动解锁） */
+    public static final String NEW_TVBOX_SETTINGS_UNLOCKED = "new_tvbox_settings_unlocked";
 
     // ===== v3.1.0 片库 / 元数据（Settings 可覆盖）=====
     /** 片库 API Base（默认 https://api.truegrid.cc.cd） */

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_gravity="center"
+    android:background="@drawable/shape_danmu_setting_bg"
+    android:orientation="vertical"
+    android:padding="@dimen/vs_30">
+
+    <TextView
+        android:id="@+id/tvNewTvboxInfoTitle"
+        android:layout_width="@dimen/vs_600"
+        android:layout_height="wrap_content"
+        android:clickable="false"
+        android:focusable="false"
+        android:linksClickable="false"
+        android:text="@string/new_tvbox_info_title"
+        android:textColor="@color/dialog_text_primary"
+        android:textSize="@dimen/ts_24" />
+
+    <TextView
+        android:id="@+id/tvNewTvboxInfoVersion"
+        android:layout_width="@dimen/vs_600"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_10"
+        android:clickable="false"
+        android:focusable="false"
+        android:linksClickable="false"
+        android:textColor="@color/dialog_text_primary"
+        android:textSize="@dimen/ts_20" />
+
+    <TextView
+        android:id="@+id/tvNewTvboxInfoFeatures"
+        android:layout_width="@dimen/vs_600"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_20"
+        android:clickable="false"
+        android:focusable="false"
+        android:lineSpacingExtra="@dimen/vs_5"
+        android:linksClickable="false"
+        android:text="@string/new_tvbox_info_features"
+        android:textColor="@color/dialog_text_primary"
+        android:textSize="@dimen/ts_20" />
+
+    <TextView
+        android:id="@+id/tvNewTvboxInfoStatement"
+        android:layout_width="@dimen/vs_600"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vs_20"
+        android:clickable="false"
+        android:focusable="false"
+        android:lineSpacingExtra="@dimen/vs_5"
+        android:linksClickable="false"
+        android:text="@string/new_tvbox_info_statement"
+        android:textColor="@color/dialog_text_hint"
+        android:textSize="@dimen/ts_20" />
+
+</LinearLayout>
