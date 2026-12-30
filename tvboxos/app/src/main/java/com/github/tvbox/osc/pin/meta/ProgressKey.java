@@ -89,6 +89,8 @@ public final class ProgressKey {
         if (tmdbId > 0) {
             film = "tmdb:" + tmdbId;
         } else if (year > 0) {
+            // v3.1.25 修订：保持 v3.1.21 跨片源规范键，禁止切断无 tmdbId 场景的跨源续播；
+            // 同名同年隔离由 canonTmdbId 覆盖率与简介页身份锁定保障（不产生 sv: 键）
             film = "ty:" + PinText.norm(name) + ":" + year;
         } else {
             return legacy(v, flag, idx);

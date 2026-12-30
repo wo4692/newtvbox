@@ -101,6 +101,8 @@ public class WorkDetailActivity extends BaseActivity {
     private String lastImageUrl = "";
     /** v3.1.3：上次从本页起播的源，返回时优先聚焦该条目。 */
     private String lastPlayedSourceKey = "";
+    /** v3.1.25：上次起播条目的 vodId，用于同源自名不同 id 并列时精确回焦。 */
+    private String lastPlayedVodId = "";
     /** v3.1.4：简介页演职员无 TMDB id 时异步反查人物（seq 屏蔽过期回调 + 防重复点击）。 */
     private int personLookupSeq;
     private long lastPersonClickAt;
@@ -177,6 +179,8 @@ public class WorkDetailActivity extends BaseActivity {
         meta.year = b.getInt(WorkEntry.WD_YEAR, 0);
         meta.poster = safe(b.getString(WorkEntry.WD_POSTER, ""));
         meta.workType = safe(b.getString(WorkEntry.WD_WORK_TYPE, ""));
+        // v3.1.25：身份命名空间（movie/tv），与 wd_tmdb_id 一起贯通到 MetaResolver
+        meta.mediaType = safe(b.getString(WorkEntry.WD_MEDIA_TYPE, ""));
         // v3.1.19：带季搜索带入的季信息（标题带季、季简介、季播出年、季海报已在 WD_TITLE/WD_OVERVIEW 等）
         meta.season = b.getInt(WorkEntry.WD_SEASON, 0);
         meta.seasonTitle = safe(b.getString(WorkEntry.WD_SEASON_TITLE, ""));
@@ -207,6 +211,7 @@ public class WorkDetailActivity extends BaseActivity {
         // v3.1.6：详情页简介仅使用 TMDB 简介（MetaResolver 用 TMDB overview/overviewEn 覆盖）；
         // 原接口 seed 的简介（seedDes）不再采用，属于脏数据。
         if (TextUtils.isEmpty(meta.workType) && !seedType.isEmpty()) meta.workType = mapSeedType(seedType);
+        if (!meta.hasMediaType()) meta.mediaType = WorkMeta.mediaTypeOfWorkType(meta.workType);
         if (!TextUtils.isEmpty(seedDirector)) meta.directors = splitNames(seedDirector);
         if (!TextUtils.isEmpty(seedActor)) meta.cast = splitNames(seedActor);
         // 审查 I5/Q10：地区 / 语言放独立字段，不再塞进题材区（genres 只放真正的题材）
@@ -851,11 +856,13 @@ public class WorkDetailActivity extends BaseActivity {
             if (!currentFocusValid()) focusFirstChannel();
             return;
         }
-        // 同 sourceKey 非 seed 条目原位替换（不移动、不抢焦、不动 header）
+        // v3.1.25：按 (sourceKey, vodId) 去重——同源自名不同 id 允许并列，避免误合并成另一部作品。
+        // 原位替换不移动、不抢焦、不动 header；seed 置顶逻辑见上方分支。
         for (int i = 0; i < data.size(); i++) {
             ChannelEntry old = data.get(i);
             if (old == null || old.seed) continue;
-            if (TextUtils.equals(old.sourceKey, entry.sourceKey)) {
+            if (TextUtils.equals(old.sourceKey, entry.sourceKey)
+                    && TextUtils.equals(safe(old.vodId), safe(entry.vodId))) {
                 data.set(i, entry);
                 channelAdapter.notifyItemChanged(i);
                 updateChannelEmpty(false, null);
@@ -1001,6 +1008,7 @@ public class WorkDetailActivity extends BaseActivity {
      */
     private void playDirect(ChannelEntry entry) {
         lastPlayedSourceKey = entry.sourceKey == null ? "" : entry.sourceKey;
+        lastPlayedVodId = entry.vodId == null ? "" : entry.vodId;
         Intent intent = new Intent(mContext, DetailActivity.class);
         intent.putExtra("id", entry.vodId);
         intent.putExtra("sourceKey", entry.sourceKey);
@@ -1011,6 +1019,7 @@ public class WorkDetailActivity extends BaseActivity {
         intent.putExtra(DetailActivity.EXTRA_CANON_TMDB_ID, meta == null ? 0L : meta.tmdbId);
         intent.putExtra(DetailActivity.EXTRA_CANON_YEAR, meta == null ? 0 : meta.year);
         intent.putExtra(DetailActivity.EXTRA_CANON_SEASON, meta == null ? 0 : meta.season);
+        intent.putExtra(DetailActivity.EXTRA_CANON_MEDIA_TYPE, meta == null ? "" : meta.mediaType);
         startActivity(intent);
     }
 
@@ -1072,13 +1081,19 @@ public class WorkDetailActivity extends BaseActivity {
         if (TextUtils.isEmpty(sourceKey) || channelAdapter.getData().isEmpty()) return false;
         List<ChannelEntry> data = channelAdapter.getData();
         int pos = -1;
+        int fallback = -1;
+        // v3.1.25：同源自名不同 id 并列时优先 (sourceKey, vodId)，找不到再退 sourceKey
         for (int i = 0; i < data.size(); i++) {
             ChannelEntry e = data.get(i);
-            if (e != null && sourceKey.equals(e.sourceKey)) {
+            if (e == null || !sourceKey.equals(e.sourceKey)) continue;
+            if (fallback < 0) fallback = i;
+            if (!TextUtils.isEmpty(lastPlayedVodId)
+                    && lastPlayedVodId.equals(e.vodId == null ? "" : e.vodId)) {
                 pos = i;
                 break;
             }
         }
+        if (pos < 0) pos = fallback;
         if (pos < 0) return false;
         final int target = pos;
         rvChannels.post(new Runnable() {

@@ -115,17 +115,35 @@ public final class MetaResolver {
     // ---------------- 状态机 ----------------
 
     private static void resolveBlocking(final WorkMeta seed, final Callback cb, final AtomicBoolean delivered) {
-        // ① 本地库命中
+        // v3.1.25 A1 身份锁定：tmdbId > 0 时禁止任何按名称查库，只按 (tmdbId, mediaType) 补 pinId/评分
+        final boolean idLocked = seed.tmdbId > 0;
+        String resolvedType = normalizeMediaType(seed.mediaType);
+        if (resolvedType.isEmpty()) resolvedType = WorkMeta.mediaTypeOfWorkType(seed.workType);
+        final String mediaType = resolvedType;
         LocalWork lw = null;
         try {
-            if (seed.pinId != 0) lw = LocalLibrary.byId(seed.pinId);
-            if (lw == null && (!TextUtils.isEmpty(seed.title) || !TextUtils.isEmpty(seed.titleOrig))) {
-                lw = LocalLibrary.findByTitle(seed.title, seed.titleOrig, seed.year);
-                // v3.1.1 审查 I1：按片名命中时若 seed 已有明确类型且与本地行冲突（同名片误配，如「小丑」），
-                // 视为未命中 —— 以 seed/TMDB 类型为准，宁可不命中也不要张冠李戴。
-                if (lw != null && !TextUtils.isEmpty(seed.workType)
-                        && !seed.workType.equals(lw.channelLiteral())) {
+            if (idLocked) {
+                if (!TextUtils.isEmpty(mediaType)) {
+                    lw = LocalLibrary.findByTmdbId(seed.tmdbId, mediaType);
+                } else {
+                    lw = LocalLibrary.findByTmdbId(seed.tmdbId, "movie");
+                    if (lw == null) lw = LocalLibrary.findByTmdbId(seed.tmdbId, "tv");
+                }
+                if (lw != null && (lw.tmdbId != seed.tmdbId
+                        || (!TextUtils.isEmpty(mediaType) && !mediaType.equals(mediaTypeOfLocal(lw))))) {
                     lw = null;
+                }
+            } else {
+                // ① 无 id 入口：本地库严格命中（年份≤1 / 媒体类型一致 / 原名归一相等 / 唯一最优）
+                if (seed.pinId != 0) lw = LocalLibrary.byId(seed.pinId);
+                if (lw == null && (!TextUtils.isEmpty(seed.title) || !TextUtils.isEmpty(seed.titleOrig))) {
+                    lw = LocalLibrary.findByTitle(seed.title, seed.titleOrig, seed.year, mediaType);
+                    // v3.1.1 审查 I1：按片名命中时若 seed 已有明确类型且与本地行冲突（同名片误配，如「小丑」），
+                    // 视为未命中 —— 以 seed/TMDB 类型为准，宁可不命中也不要张冠李戴。
+                    if (lw != null && !TextUtils.isEmpty(seed.workType)
+                            && !seed.workType.equals(lw.channelLiteral())) {
+                        lw = null;
+                    }
                 }
             }
         } catch (Throwable ignored) {
@@ -134,10 +152,10 @@ public final class MetaResolver {
         if (lw != null) {
             WorkMeta meta = fromLocal(lw, seed);
             deliverOnce(meta, cb, delivered);
-            // ② TMDB 二次覆盖（失败静默忽略，保留本地 meta）
+            // ② TMDB 二次覆盖（idLocked 时 fetchTmdb 严格按 seed.tmdbId + mediaType，失败静默忽略）
             if (TmdbClient.available()) {
                 TmdbMeta t = fetchTmdb(meta);
-                if (t != null) {
+                if (t != null && identityMatches(seed, t)) {
                     WorkMeta refined = meta.copy();
                     // v3.1.3：TMDB 为主，标题/简介/类型/导演/主演/题材/年份/海报/backdrop 全覆盖
                     mergeTmdb(refined, t, true);
@@ -149,7 +167,7 @@ public final class MetaResolver {
             return;
         }
 
-        // ③ 库外影片：TMDB 实时元数据
+        // ③ 库外影片 / 本地无可靠命中：TMDB 实时元数据（idLocked 时只按 id 取详情，不按名称降级）
         if (TmdbClient.available()) {
             TmdbMeta t = fetchTmdb(seed);
             if (t != null) {
@@ -157,10 +175,31 @@ public final class MetaResolver {
                 return;
             }
         }
-        // ④ 原接口字段
+        // ④ 原接口字段（TMDB 失败直接按 seed 自身字段渲染，不降级为按名称查库）
         WorkMeta local = seed.copy();
         local.origin = WorkMeta.ORIGIN_LOCAL;
         deliverOnce(local, cb, delivered);
+    }
+
+    private static String normalizeMediaType(String raw) {
+        return "tv".equals(raw) ? "tv" : ("movie".equals(raw) ? "movie" : "");
+    }
+
+    private static String mediaTypeOfLocal(LocalWork w) {
+        return w.isMovie() ? "movie" : "tv";
+    }
+
+    /**
+     * v3.1.25 修订：身份锁定时复核 TMDB 返回结果的 id 与媒体类型。
+     * movie/tv 是独立 ID 命名空间（约 392 个同号冲突），复核不过则拒绝该结果，保留 seed 字段渲染。
+     */
+    private static boolean identityMatches(WorkMeta seed, TmdbMeta t) {
+        if (seed == null || t == null) return false;
+        if (seed.tmdbId > 0 && t.tmdbId != seed.tmdbId) return false;
+        String mt = normalizeMediaType(seed.mediaType);
+        if ("tv".equals(mt) && t.isMovie()) return false;
+        if ("movie".equals(mt) && !t.isMovie()) return false;
+        return true;
     }
 
     /**
@@ -169,6 +208,10 @@ public final class MetaResolver {
      * 不再被 movie 的 2 候选 × 2 年份吃光 4 次）；已知类型主端点优先 3 次 + 另一端点 1 次兜底
      * （审查 O-META-01：源站错标类型时仍有一次纠偏机会）；整体受 {@link #TMDB_FETCH_BUDGET_MS} 墙钟预算约束，
      * 超时立即停止发起新查询并返回 null（由调用方按序回退本地/seed）。</p>
+     *
+     * <p>v3.1.25：{@code tmdbId > 0} 且 {@code mediaType} 已知时严格只请求对应 movie/tv 端点；
+     * 仅 {@code mediaType} 未知时保留兼容兜底，但每个返回结果必须经 {@link #identityMatches} 复核
+     * （id 相等且已知 mediaType 与 t.isMovie() 一致），避免约 392 个 movie/tv 同号 id 冲突串页。</p>
      */
     private static TmdbMeta fetchTmdb(WorkMeta m) {
         if (m == null) return null;
@@ -179,11 +222,15 @@ public final class MetaResolver {
                 ? new boolean[]{primaryTv, !primaryTv}
                 : new boolean[]{false, true};
         if (m.tmdbId > 0) {
-            boolean[] idOrder = known ? new boolean[]{primaryTv} : tvOrder;
+            String mt = normalizeMediaType(m.mediaType);
+            boolean[] idOrder;
+            if ("tv".equals(mt)) idOrder = new boolean[]{true};
+            else if ("movie".equals(mt)) idOrder = new boolean[]{false};
+            else idOrder = tvOrder;
             for (boolean tv : idOrder) {
                 try {
                     TmdbMeta t = TmdbClient.fetchById(m.tmdbId, tv);
-                    if (t != null) return t;
+                    if (t != null && identityMatches(m, t)) return t;
                 } catch (PinException ignored) {
                 } catch (Throwable ignored) {
                 }
@@ -241,6 +288,21 @@ public final class MetaResolver {
         WorkMeta m = seed.copy();
         m.origin = WorkMeta.ORIGIN_PIN_LIB;
         m.pinId = w.id;
+        if (!m.hasMediaType()) m.mediaType = mediaTypeOfLocal(w);
+        if (seed.tmdbId > 0) {
+            // v3.1.25 身份锁定：本地库只补 pinId / 本地评分等非标识字段，
+            // 禁止覆盖已确定的 tmdbId/title/titleOrig/year/poster/overview
+            if (TextUtils.isEmpty(m.workType)) m.workType = w.channelLiteral();
+            // TMDB 不可用时用本地题材补齐（仅在 seed 无题材时，不覆写任何身份字段）
+            List<String> genres = w.genreNames();
+            if (m.genres.isEmpty() && !genres.isEmpty()) m.genres = new ArrayList<>(genres);
+            if (w.score > 0) {
+                m.score = w.score;
+                m.scoreLabel = PinConfig.scoreSourceLabel(m.workType);
+            }
+            m.tmdbRefined = false;
+            return m;
+        }
         if (w.tmdbId > 0) m.tmdbId = w.tmdbId;
         // v3.1.19：带季条目（season>0）的标题/简介/年份/海报来自 TMDB 季详情，片库是节目级数据，
         // 不得覆盖（否则右栏片源匹配会被冲回无季节目名）
@@ -267,6 +329,12 @@ public final class MetaResolver {
     }
 
     private static WorkMeta fromTmdb(TmdbMeta t, WorkMeta seed) {
+        if (!identityMatches(seed, t)) {
+            // 身份锁定复核失败：禁止用 t.tmdbId 覆写 seed.tmdbId，保留 seed 自身字段渲染
+            WorkMeta keep = seed.copy();
+            keep.origin = WorkMeta.ORIGIN_LOCAL;
+            return keep;
+        }
         WorkMeta m = seed.copy();
         m.origin = WorkMeta.ORIGIN_TMDB;
         m.tmdbId = t.tmdbId;
@@ -334,6 +402,7 @@ public final class MetaResolver {
         if (TextUtils.isEmpty(m.workType)) {
             m.workType = t.isMovie() ? PinConfig.CH_MOVIE : PinConfig.CH_SERIES;
         }
+        if (!m.hasMediaType()) m.mediaType = t.isMovie() ? "movie" : "tv";
         if (m.origin == WorkMeta.ORIGIN_PIN_LIB || m.origin == WorkMeta.ORIGIN_PIN_SEARCH) {
             m.tmdbRefined = true;
         }

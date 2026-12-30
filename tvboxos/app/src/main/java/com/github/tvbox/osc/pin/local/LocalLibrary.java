@@ -234,58 +234,67 @@ public final class LocalLibrary {
     }
 
     /**
-     * 按片名（+年份）查本地库：归一后完全相等优先；其次互含。
-     * IO 线程同步调用（详情页库外/无 pinId 时用）。
-     *
-     * <p>v3.1.1 审查 I1：候选择优规则（避免同名片张冠李戴，如库内「小丑」有 2005 剧集 + 1970/2019 电影）：
+     * v3.1.25：无 id 入口的严格片名命中（A1 防护，IO 线程同步调用）。
+     * <p>移除旧版按 score/hot_rank 猜最优与跨标题互含兜底；硬门槛：
      * <ol>
-     *   <li>片名归一完全相等（其次原文名完全相等）的候选优先；</li>
-     *   <li>年份已知（year&gt;0）时优先 ±0/±1 命中，其次同频道里分数高/热度高的；</li>
-     *   <li>年份未知或候选中没有年份接近的：若候选跨频道（剧集+电影同名）则<b>不猜</b>返回 null
-     *       （交给 TMDB 兜底，宁可不命中也不要错配）；</li>
-     *   <li>同频道多行时按 年份接近 → score 高 → hot_rank 小 → id 小 取最优（结果确定，不依赖查询顺序）。</li>
+     *   <li>仅接受归一后完全相等（title_norm 或 orig_norm）；</li>
+     *   <li>年份已知（year&gt;0）：库行年份必须已知且年份差 ≤1；
+     *       年份未知（year&lt;=0）：仅接受库行 year&lt;=0 且双方译名与原名均归一非空且相等；</li>
+     *   <li>双方原名均已知时必须归一相等；双方译名均已知时必须归一相等；</li>
+     *   <li>{@code mediaType} 已知时须与本地频道一致（movie ↔ 0；tv ↔ 1/2/3）；</li>
+     *   <li>过滤后候选必须唯一，否则返回 null（宁可只按 seed 自身字段渲染）。</li>
      * </ol>
      */
     public static LocalWork findByTitle(String title, String titleOrig, int year) {
+        return findByTitle(title, titleOrig, year, "");
+    }
+
+    public static LocalWork findByTitle(String title, String titleOrig, int year, String mediaType) {
         try {
             SQLiteDatabase d = getDb();
             if (d == null) return null;
             String n1 = PinText.norm(title);
             String n2 = PinText.norm(titleOrig);
             if (n1.isEmpty() && n2.isEmpty()) return null;
+            String wantType = "tv".equals(mediaType) ? "tv" : ("movie".equals(mediaType) ? "movie" : "");
 
-            // ① 归一后完全相等
             ArrayList<LocalWork> exact = new ArrayList<>();
             Cursor c = null;
             try {
                 c = d.rawQuery("SELECT " + COLUMNS + " FROM works WHERE title_norm = ? OR orig_norm = ? "
-                        + "ORDER BY score DESC, hot_rank ASC LIMIT 20", new String[]{n1, n2});
+                        + "LIMIT 20", new String[]{n1, n2});
                 while (c.moveToNext()) exact.add(readRow(c));
             } finally {
                 closeQuietly(c);
             }
-            if (!exact.isEmpty()) return pickBest(exact, n1, n2, year, true);
+            // 触达上限说明同名词条可能更多，不认为唯一
+            if (exact.isEmpty() || exact.size() >= 20) return null;
 
-            // ② 互含（粗筛）：同样按 pickBest 择优，不取「第一条」
-            String key = !n1.isEmpty() ? n1 : n2;
-            String like = "%" + key + "%";
-            ArrayList<LocalWork> fuzzy = new ArrayList<>();
-            Cursor c2 = null;
-            try {
-                c2 = d.rawQuery("SELECT " + COLUMNS + " FROM works WHERE title_norm LIKE ? OR orig_norm LIKE ? "
-                        + "ORDER BY score DESC, hot_rank ASC LIMIT 50", new String[]{like, like});
-                while (c2.moveToNext()) {
-                    LocalWork w = readRow(c2);
-                    String tn = PinText.norm(w.title);
-                    String on = PinText.norm(w.titleOrig);
-                    boolean hit = (!tn.isEmpty() && (tn.contains(key) || key.contains(tn)))
-                            || (!on.isEmpty() && (on.contains(key) || key.contains(on)));
-                    if (hit) fuzzy.add(w);
+            LocalWork only = null;
+            for (LocalWork w : exact) {
+                if (w == null) continue;
+                if (year > 0) {
+                    if (w.year <= 0 || Math.abs(w.year - year) > 1) continue;
+                } else if (w.year > 0) {
+                    continue; // 无年份入口不猜有年份的库行
                 }
-            } finally {
-                closeQuietly(c2);
+                if (!wantType.isEmpty() && !wantType.equals(w.isMovie() ? "movie" : "tv")) continue;
+                String wn1 = PinText.norm(w.title);
+                String wn2 = PinText.norm(w.titleOrig);
+                if (year > 0) {
+                    boolean hit = (!n1.isEmpty() && n1.equals(wn1)) || (!n2.isEmpty() && n2.equals(wn2));
+                    if (!hit) continue;
+                    if (!n1.isEmpty() && !wn1.isEmpty() && !n1.equals(wn1)) continue;
+                    if (!n2.isEmpty() && !wn2.isEmpty() && !n2.equals(wn2)) continue;
+                } else {
+                    // 无年份：仅双方译名与原名均归一非空且相等时接受，避免无年份老片彻底失去本地元数据
+                    if (n1.isEmpty() || n2.isEmpty() || wn1.isEmpty() || wn2.isEmpty()) continue;
+                    if (!n1.equals(wn1) || !n2.equals(wn2)) continue;
+                }
+                if (only != null) return null; // 候选不唯一 → 不猜
+                only = w;
             }
-            return fuzzy.isEmpty() ? null : pickBest(fuzzy, n1, n2, year, false);
+            return only;
         } catch (Throwable ignored) {
         }
         return null;
@@ -321,91 +330,6 @@ public final class LocalLibrary {
     /** 兼容旧单参调用：默认按 movie 命名空间查询。 */
     public static LocalWork findByTmdbId(long tmdbId) {
         return findByTmdbId(tmdbId, "movie");
-    }
-
-    /**
-     * 候选择优（规则见 {@link #findByTitle}）。返回 null 表示「候选不可信，宁可走 TMDB」。
-     */
-    private static LocalWork pickBest(List<LocalWork> cands, String n1, String n2, int year, boolean exactQuery) {
-        if (cands == null || cands.isEmpty()) return null;
-        ArrayList<LocalWork> pool = new ArrayList<>();
-        if (!n1.isEmpty()) {
-            for (LocalWork w : cands) {
-                if (w != null && n1.equals(PinText.norm(w.title))) pool.add(w);
-            }
-        }
-        if (pool.isEmpty() && !n2.isEmpty()) {
-            for (LocalWork w : cands) {
-                if (w != null && n2.equals(PinText.norm(w.titleOrig))) pool.add(w);
-            }
-        }
-        if (pool.isEmpty()) {
-            if (exactQuery) return null;
-            pool = new ArrayList<>(cands); // 互含候选（没有归一完全相等的）：仍按下面规则择优
-        }
-        if (year > 0) {
-            ArrayList<LocalWork> near = new ArrayList<>();
-            for (LocalWork w : pool) {
-                if (w != null && w.year > 0 && Math.abs(w.year - year) <= 1) near.add(w);
-            }
-            if (!near.isEmpty()) return bestOf(near, year);
-            if (distinctChannels(pool) > 1) return null; // 年份对不上且跨频道 → 不猜
-            return bestOf(pool, year);
-        }
-        if (distinctChannels(pool) > 1) return null; // 年份未知且同名片跨频道 → 不猜
-        return bestOf(pool, 0);
-    }
-
-    private static int distinctChannels(List<LocalWork> list) {
-        int first = -1;
-        int count = 0;
-        for (LocalWork w : list) {
-            if (w == null) continue;
-            if (first < 0) {
-                first = w.channel;
-                count = 1;
-            } else if (first != w.channel) {
-                return 2;
-            }
-        }
-        return count;
-    }
-
-    /** 同池择优：年份接近（year&gt;0 时）→ score 高 → hot_rank 小 → id 小。 */
-    private static LocalWork bestOf(List<LocalWork> list, int year) {
-        LocalWork best = null;
-        int bestDiff = Integer.MAX_VALUE;
-        for (LocalWork w : list) {
-            if (w == null) continue;
-            int diff;
-            if (year > 0) {
-                diff = w.year > 0 ? Math.abs(w.year - year) : 999;
-            } else {
-                diff = 0;
-            }
-            if (best == null) {
-                best = w;
-                bestDiff = diff;
-                continue;
-            }
-            if (diff != bestDiff) {
-                if (diff < bestDiff) {
-                    best = w;
-                    bestDiff = diff;
-                }
-                continue;
-            }
-            if (w.score != best.score) {
-                if (w.score > best.score) best = w;
-                continue;
-            }
-            if (w.hotRank != best.hotRank) {
-                if (w.hotRank < best.hotRank) best = w;
-                continue;
-            }
-            if (w.id < best.id) best = w;
-        }
-        return best;
     }
 
     // ---------------- 查询实现（均在 LIB_IO 上） ----------------

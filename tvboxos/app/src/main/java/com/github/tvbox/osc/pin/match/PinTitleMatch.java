@@ -3,6 +3,8 @@ package com.github.tvbox.osc.pin.match;
 import android.text.TextUtils;
 
 import com.github.tvbox.osc.bean.Movie;
+import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.SeasonTitle;
 
@@ -19,6 +21,12 @@ import java.util.List;
  * <p>v3.1.18：查询带季号（第X季 / X季 / S0X / Season X）时，候选必须先通过
  * {@link SeasonTitle#matches(String, String)}（季号一致 + 基名一致）才参与打分，
  * 无季条目与其它季直接排除；查询无季时行为与之前一致。</p>
+ *
+ * <p>v3.1.25：无 id 片源匹配加强硬约束 —— 年份差 &gt;1 直接排除（不按 ±4 放宽到同名重拍），
+ * 候选 type 与查询媒体类型明确冲突时排除；仍沿用 ±1 优先打分与每源 top1 交互形态。</p>
+ *
+ * <p>v3.1.25 修订：带季场景（查询带季号或{@code meta.season > 0}）豁免年份硬门槛 ——
+ * 季播出年与源站节目首播年常差多年，硬排除会误杀并错显「暂无此季」；季号硬约束与类型过滤照常生效。</p>
  */
 public final class PinTitleMatch {
 
@@ -29,17 +37,38 @@ public final class PinTitleMatch {
 
     /** 从单源搜索结果中按匹配分 + 年份优先取 top1；无合格候选返回 null。 */
     public static Movie.Video pickTop(List<Movie.Video> videos, String query, int year) {
+        return pickTop(videos, query, year, "");
+    }
+
+    /** v3.1.25：带媒体类型硬约束的 top1 选择。 */
+    public static Movie.Video pickTop(List<Movie.Video> videos, String query, int year, String workType) {
+        return pickTop(videos, query, year, workType, false);
+    }
+
+    /** v3.1.25 修订：{@code hasSeasonMeta} 为真（meta.season&gt;0）时同样豁免年份硬门槛。 */
+    public static Movie.Video pickTop(List<Movie.Video> videos, String query, int year, String workType,
+                                      boolean hasSeasonMeta) {
         if (videos == null || videos.isEmpty()) return null;
         String q = FilterEngine.normalizeTitle(query);
         if (q.length() == 0) return null;
         boolean queryDerivative = hasDerivative(q);
         // v3.1.18：query 带季号时，候选必须季号一致 + 基名一致，否则直接跳过（无季/其它季全排除）
         boolean seasonQuery = SeasonTitle.queryHasSeason(query);
+        // v3.1.25 修订：带季场景豁免年份硬门槛（季年 vs 源站节目首播年常差多年）
+        boolean seasonGuard = seasonQuery || hasSeasonMeta;
+        String wantMedia = mediaTypeOfWorkType(workType);
         Movie.Video best = null;
         int bestScore = Integer.MIN_VALUE;
         for (Movie.Video v : videos) {
             if (v == null || "folder".equals(v.tag) || TextUtils.isEmpty(v.id)) continue;
             if (seasonQuery && !SeasonTitle.matches(query, v.name)) continue;
+            // v3.1.25：仅无季场景应用年份差 ≤1 硬门槛（避免同名重拍因片名更工整而压过正确年份）
+            if (!seasonGuard && year > 0 && v.year > 0 && Math.abs(v.year - year) > 1) continue;
+            // v3.1.25：媒体类型明确冲突时排除（仅双方都能判定类型时生效）
+            if (!wantMedia.isEmpty()) {
+                String candMedia = mediaTypeOfType(v.type);
+                if (!candMedia.isEmpty() && !wantMedia.equals(candMedia)) continue;
+            }
             String t = FilterEngine.normalizeTitle(v.name);
             if (t.length() == 0) continue;
             int score = matchScore(q, t, queryDerivative);
@@ -60,6 +89,20 @@ public final class PinTitleMatch {
             }
         }
         return best;
+    }
+
+    /** 片库频道 → TMDB 媒体类型；未知返回空串。 */
+    private static String mediaTypeOfWorkType(String workType) {
+        if (PinConfig.CH_MOVIE.equals(workType)) return "movie";
+        if (PinConfig.CH_SERIES.equals(workType) || PinConfig.CH_VARIETY.equals(workType)
+                || PinConfig.CH_ANIME.equals(workType)) return "tv";
+        return "";
+    }
+
+    /** 源站 type → TMDB 媒体类型；无法判定时返回空串（不误杀）。 */
+    private static String mediaTypeOfType(String type) {
+        String ch = PinText.channelFromType(type);
+        return mediaTypeOfWorkType(ch);
     }
 
     private static int matchScore(String q, String t, boolean queryDerivative) {

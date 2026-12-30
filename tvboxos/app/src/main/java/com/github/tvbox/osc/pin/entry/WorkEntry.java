@@ -13,6 +13,7 @@ import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.local.LocalLibrary;
 import com.github.tvbox.osc.pin.local.LocalWork;
+import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.model.PinWork;
 import com.github.tvbox.osc.pin.person.TmdbCredit;
 import com.github.tvbox.osc.pin.search.TmdbVideoItem;
@@ -23,7 +24,7 @@ import com.github.tvbox.osc.util.SeasonTitle;
  * 进入 {@link WorkDetailActivity} 的唯一跳转出口（禁止各页面自行拼 extra）。
  *
  * <p>统一 extras：
- * {@code wd_pin_id(long) wd_title wd_year(int) wd_poster wd_work_type wd_from}
+ * {@code wd_pin_id(long) wd_tmdb_id(long) wd_media_type wd_title wd_year(int) wd_poster wd_work_type wd_from}
  * {@code wd_seed_source_key wd_seed_vod_id wd_seed_pic wd_seed_note wd_seed_type wd_seed_area
  * wd_seed_lang wd_seed_actor wd_seed_director wd_seed_des wd_seed_year(int)}</p>
  *
@@ -40,6 +41,8 @@ public final class WorkEntry {
     public static final String WD_YEAR = "wd_year";
     public static final String WD_POSTER = "wd_poster";
     public static final String WD_WORK_TYPE = "wd_work_type";
+    /** v3.1.25：TMDB 媒体类型（"movie"/"tv"），与 {@link #WD_TMDB_ID} 共同锁定身份命名空间。 */
+    public static final String WD_MEDIA_TYPE = "wd_media_type";
     public static final String WD_FROM = "wd_from";
     /** v3.1.19：带季片名搜索命中 TMDB 季详情时带入的季号（0 = 无季）。 */
     public static final String WD_SEASON = "wd_season";
@@ -86,6 +89,7 @@ public final class WorkEntry {
         b.putInt(WD_YEAR, year);
         b.putString(WD_POSTER, safe(v.pic));
         b.putString(WD_WORK_TYPE, workType);
+        b.putString(WD_MEDIA_TYPE, mediaTypeOfWorkType(workType));
         b.putString(WD_FROM, from == null ? "" : from);
         putSeasonFromTitle(b, raw, title);
         putSeed(b, v);
@@ -106,7 +110,9 @@ public final class WorkEntry {
         b.putString(WD_TITLE, title);
         b.putInt(WD_YEAR, entryYear(raw, 0));
         b.putString(WD_POSTER, safe(v.pic));
-        b.putString(WD_WORK_TYPE, entryWorkType(raw, ""));
+        String workType = entryWorkType(raw, "");
+        b.putString(WD_WORK_TYPE, workType);
+        b.putString(WD_MEDIA_TYPE, mediaTypeOfWorkType(workType));
         b.putString(WD_FROM, FROM_COLLECT);
         putSeasonFromTitle(b, raw, title);
         b.putString(WD_SEED_PIC, safe(v.pic));
@@ -127,7 +133,9 @@ public final class WorkEntry {
         b.putString(WD_TITLE, title);
         b.putInt(WD_YEAR, entryYear(raw, v.year));
         b.putString(WD_POSTER, safe(v.pic));
-        b.putString(WD_WORK_TYPE, entryWorkType(raw, v.type));
+        String workType = entryWorkType(raw, v.type);
+        b.putString(WD_WORK_TYPE, workType);
+        b.putString(WD_MEDIA_TYPE, mediaTypeOfWorkType(workType));
         b.putString(WD_FROM, FROM_HISTORY);
         putSeasonFromTitle(b, raw, title);
         b.putString(WD_SEED_PIC, safe(v.pic));
@@ -157,6 +165,7 @@ public final class WorkEntry {
         b.putInt(WD_YEAR, w.year);
         b.putString(WD_POSTER, safe(w.poster));
         b.putString(WD_WORK_TYPE, safe(w.workType));
+        b.putString(WD_MEDIA_TYPE, mediaTypeOfWorkType(safe(w.workType)));
         b.putString(WD_FROM, from == null ? FROM_PIN : from);
         start(c, b);
     }
@@ -182,6 +191,7 @@ public final class WorkEntry {
                         Bundle b = new Bundle();
                         b.putLong(WD_PIN_ID, 0L);
                         b.putLong(WD_TMDB_ID, credit.tmdbId);
+                        b.putString(WD_MEDIA_TYPE, mediaTypeOfTmdb(credit.mediaType));
                         String title = TextUtils.isEmpty(credit.title) ? credit.titleOrig : credit.title;
                         b.putString(WD_TITLE, safe(title));
                         b.putString(WD_TITLE_ORIG, safe(credit.titleOrig));
@@ -233,6 +243,7 @@ public final class WorkEntry {
                         // 但仍保留 local.id 作为 pinId，以免丢收藏/观看进度
                         b.putLong(WD_PIN_ID, local != null ? local.id : 0L);
                         b.putLong(WD_TMDB_ID, v.tmdbId);
+                        b.putString(WD_MEDIA_TYPE, mediaTypeOfTmdb(v.mediaType));
                         // v3.1.19：带季富化后 v.title 已是带季标题，且 year/poster/overview 均为季级数据
                         String title = TextUtils.isEmpty(v.title) ? v.originalTitle : v.title;
                         b.putString(WD_TITLE, safe(title));
@@ -300,6 +311,18 @@ public final class WorkEntry {
     /** 已有年份优先，否则从片名提取。 */
     private static int entryYear(String raw, int providedYear) {
         return providedYear > 0 ? providedYear : PinText.extractYear(raw);
+    }
+
+    /** v3.1.25：由片库频道推导 TMDB 媒体类型；未知返回空串。 */
+    private static String mediaTypeOfWorkType(String workType) {
+        return WorkMeta.mediaTypeOfWorkType(workType);
+    }
+
+    /** v3.1.25：归一化 TMDB 直搜 / 人物作品页的 mediaType（仅认 movie/tv）。 */
+    private static String mediaTypeOfTmdb(String raw) {
+        if ("tv".equals(raw)) return "tv";
+        if ("movie".equals(raw)) return "movie";
+        return "";
     }
 
     /** 类型提示优先（{@code channelFromType}），为空时按片名关键词推测。 */

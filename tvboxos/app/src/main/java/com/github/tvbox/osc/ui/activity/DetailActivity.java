@@ -42,6 +42,8 @@ import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.cache.RoomDataManger;
 import com.github.tvbox.osc.event.RefreshEvent;
+import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.ui.adapter.SeriesAdapter;
 import com.github.tvbox.osc.ui.adapter.SeriesFlagAdapter;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
@@ -121,9 +123,15 @@ public class DetailActivity extends BaseActivity {
     public static final String EXTRA_CANON_TMDB_ID = "canonTmdbId";
     public static final String EXTRA_CANON_YEAR = "canonYear";
     public static final String EXTRA_CANON_SEASON = "canonSeason";
+    /** v3.1.25：简介页媒体类型（movie/tv），用于换源候选过滤与 canon 锚点校验。 */
+    public static final String EXTRA_CANON_MEDIA_TYPE = "canonMediaType";
     private long canonTmdbId;
     private int canonYear;
     private int canonSeason;
+    private String canonMediaType = "";
+    /** v3.1.25：初始 intent 的权威片名/年份锚点，用于换源后检测是否串到另一部作品。 */
+    private String canonAnchorTitle = "";
+    private int canonAnchorYear;
     private boolean stayDetail = false;
     /**
      * v3.1.19：stayDetail 下用户是否已主动起播。起播后恢复原版 showPreview 行为
@@ -243,6 +251,8 @@ public class DetailActivity extends BaseActivity {
             canonTmdbId = bundle.getLong(EXTRA_CANON_TMDB_ID, 0L);
             canonYear = bundle.getInt(EXTRA_CANON_YEAR, 0);
             canonSeason = bundle.getInt(EXTRA_CANON_SEASON, 0);
+            String mt = bundle.getString(EXTRA_CANON_MEDIA_TYPE, "");
+            canonMediaType = "tv".equals(mt) ? "tv" : ("movie".equals(mt) ? "movie" : "");
         } else {
             autoPlayPending = false;
             autoPlayFlag = "";
@@ -251,6 +261,7 @@ public class DetailActivity extends BaseActivity {
             canonTmdbId = 0L;
             canonYear = 0;
             canonSeason = 0;
+            canonMediaType = "";
         }
         showPreview = Hawk.get(HawkConfig.SHOW_PREVIEW, true);
         // v3.1.19 M4：stayDetail 且尚未主动起播时，不存在可全屏的播放器；忽略残留的 fullWindows 恢复值
@@ -1103,6 +1114,8 @@ public class DetailActivity extends BaseActivity {
                     }
                     vodInfo.setVideo(mVideo);
                     vodInfo.sourceKey = mVideo.sourceKey;
+                    // v3.1.25：换源后若新 detail 与 canon 锚点明显冲突，重置 canon，禁止把 A 的 tmdbId 贴到 B
+                    reconcileCanonAnchor(mVideo);
                     // v3.1.21：回写跨片源续播锚点，供 PlayFragment 生成规范进度键
                     vodInfo.canonTmdbId = canonTmdbId;
                     vodInfo.canonYear = canonYear;
@@ -1245,6 +1258,9 @@ public class DetailActivity extends BaseActivity {
             Bundle bundle = intent.getExtras();
             vod_name=bundle.getString("title", "");
             vod_picture=bundle.getString("picture", "");
+            // v3.1.25：锁定初始锚点（换源过程会改写 vod_name，不能用它校验 canon）
+            canonAnchorTitle = vod_name == null ? "" : vod_name.trim();
+            canonAnchorYear = canonYear;
             fromCollect = bundle.getBoolean("collect", false);
             Object fallbackCandidates = bundle.getSerializable(EXTRA_DETAIL_FALLBACK_CANDIDATES);
             if (fallbackCandidates instanceof ArrayList) {
@@ -1475,7 +1491,7 @@ public class DetailActivity extends BaseActivity {
                 boolean nameHit = seasonTitle
                         ? SeasonTitle.matches(detailFallbackTitle, videoName)
                         : detailFallbackTitle.equals(videoName);
-                if (!nameHit) {
+                if (!nameHit || !detailFallbackCandidateCompatible(video)) {
                     continue;
                 }
                 String candidateKey = getDetailFallbackKey(video.sourceKey, video.id);
@@ -1697,8 +1713,87 @@ public class DetailActivity extends BaseActivity {
         return (key == null ? "" : key) + "|" + (id == null ? "" : id);
     }
 
+    /**
+     * v3.1.25：换源候选池 key 纳入 canon 锚点，避免同名作品共享候选池与已用源集合。
+     * 所有访问点实时基于当前 {@link #detailFallbackTitle} / canon 状态计算，不使用缓存字段，
+     * 避免 canon 重置或 {@code startDetailFallback(true)} 改写片名后出现两个分裂的 key。
+     */
+    private String detailFallbackPoolKey(String title) {
+        String t = title == null ? "" : title.trim();
+        return t + "|" + canonTmdbId + "|" + canonAnchorYear + "|" + canonSeason + "|" + canonMediaType;
+    }
+
+    /** v3.1.25：候选年份/媒体类型硬门槛（仅双方信息明确时生效，避免同名重拍串入）；带季豁免年份门槛。 */
+    private boolean detailFallbackCandidateCompatible(Movie.Video video) {
+        if (video == null) return false;
+        int anchorYear = canonAnchorYear > 0 ? canonAnchorYear : canonYear;
+        // v3.1.25 修订：带季条目季播出年与源站节目首播年常差多年，仅无季场景应用年份差≤1 门槛
+        if (canonSeason <= 0 && anchorYear > 0 && video.year > 0
+                && Math.abs(video.year - anchorYear) > 1) return false;
+        if (!TextUtils.isEmpty(canonMediaType)) {
+            String ch = PinText.channelFromType(video.type);
+            String candMedia = PinConfig.CH_MOVIE.equals(ch) ? "movie"
+                    : ((PinConfig.CH_SERIES.equals(ch) || PinConfig.CH_VARIETY.equals(ch)
+                        || PinConfig.CH_ANIME.equals(ch)) ? "tv" : "");
+            if (!candMedia.isEmpty() && !canonMediaType.equals(candMedia)) return false;
+        }
+        return true;
+    }
+
+    /**
+     * v3.1.25 修订：换源后新 detail 若与 canon 锚点明显冲突，彻底重置全部 canon 锚点，
+     * 禁止把 A 的 tmdbId 贴到 B（否则跨源续播键会把两部作品的进度串在一起）。
+     * <p>冲突口径：片名冲突且年份差&gt;1；或年份差≥4 且片名有重合但明显非同部；
+     * 带季条目额外检查显式季号冲突（季年与节目首播年差多年不作为冲突依据）。</p>
+     */
+    private void reconcileCanonAnchor(Movie.Video video) {
+        if (video == null) return;
+        String an = PinText.norm(canonAnchorTitle);
+        String cn = PinText.norm(video.name);
+        if (an.isEmpty() || cn.isEmpty()) return;
+        int anchorYear = canonAnchorYear > 0 ? canonAnchorYear : canonYear;
+        int y = video.year;
+        boolean yearKnown = anchorYear > 0 && y > 0;
+        int diff = yearKnown ? Math.abs(y - anchorYear) : 0;
+        boolean titleRelated = an.equals(cn) || an.contains(cn) || cn.contains(an);
+        boolean nameConflict = !titleRelated;
+        double overlap = titleOverlap(an, cn);
+        boolean conflict;
+        if (canonSeason > 0) {
+            SeasonTitle.Parsed p = SeasonTitle.parseCandidate(video.name, false);
+            boolean seasonMismatch = p.hasSeason && p.season > 0 && p.season != canonSeason;
+            conflict = seasonMismatch || (nameConflict && overlap < 0.3d);
+        } else {
+            conflict = (nameConflict && yearKnown && diff > 1)
+                    || (diff >= 4 && !an.equals(cn) && overlap > 0d && overlap < 0.85d);
+        }
+        if (conflict) {
+            LOG.i("echo-detail canon anchor conflict: reset canonTmdbId=" + canonTmdbId
+                    + ", anchor=" + canonAnchorTitle + "/" + anchorYear
+                    + ", detail=" + video.name + "/" + y);
+            canonTmdbId = 0L;
+            canonYear = 0;
+            canonSeason = 0;
+            canonMediaType = "";
+            canonAnchorYear = 0;
+        }
+    }
+
+    /** 去重字符重合率：共有字符数 / 两者较长长度。 */
+    private static double titleOverlap(String a, String b) {
+        if (a.isEmpty() || b.isEmpty()) return 0d;
+        HashSet<Character> chars = new HashSet<Character>();
+        for (int i = 0; i < a.length(); i++) chars.add(Character.valueOf(a.charAt(i)));
+        int common = 0;
+        for (int i = 0; i < b.length(); i++) {
+            if (chars.remove(Character.valueOf(b.charAt(i)))) common++;
+        }
+        int max = Math.max(a.length(), b.length());
+        return max <= 0 ? 0d : (double) common / max;
+    }
+
     private boolean loadDetailFallbackCache() {
-        List<Movie.Video> cachedCandidates = detailFallbackCache.get(detailFallbackTitle);
+        List<Movie.Video> cachedCandidates = detailFallbackCache.get(detailFallbackPoolKey(detailFallbackTitle));
         if (cachedCandidates == null || cachedCandidates.isEmpty()) {
             return false;
         }
@@ -1719,7 +1814,8 @@ public class DetailActivity extends BaseActivity {
         detailFallbackActive = true;
         detailFallbackLoadingCandidate = false;
         detailFallbackTriedKeys.add(getDetailFallbackKey(sourceKey, vodId));
-        LOG.i("echo-detail fallback cache: " + detailFallbackTitle + ", candidates=" + detailFallbackCandidates.size());
+        LOG.i("echo-detail fallback cache: " + detailFallbackPoolKey(detailFallbackTitle)
+                + ", candidates=" + detailFallbackCandidates.size());
         loadNextDetailFallbackSource();
         return true;
     }
@@ -1729,10 +1825,11 @@ public class DetailActivity extends BaseActivity {
         if (TextUtils.isEmpty(title) || candidates == null || candidates.isEmpty()) {
             return;
         }
-        List<Movie.Video> cachedCandidates = detailFallbackCache.get(title);
+        String poolKey = detailFallbackPoolKey(title);
+        List<Movie.Video> cachedCandidates = detailFallbackCache.get(poolKey);
         if (cachedCandidates == null) {
             cachedCandidates = new ArrayList<>();
-            detailFallbackCache.put(title, cachedCandidates);
+            detailFallbackCache.put(poolKey, cachedCandidates);
         }
         for (Movie.Video video : candidates) {
             if (cachedCandidates.size() >= DETAIL_FALLBACK_MAX_SEARCH || video == null
@@ -1744,7 +1841,7 @@ public class DetailActivity extends BaseActivity {
             boolean nameHit = SeasonTitle.queryHasSeason(title)
                     ? SeasonTitle.matches(title, videoName)
                     : TextUtils.equals(title, videoName);
-            if (!nameHit) {
+            if (!nameHit || !detailFallbackCandidateCompatible(video)) {
                 continue;
             }
             String candidateKey = getDetailFallbackKey(video.sourceKey, video.id);
@@ -1762,10 +1859,11 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void cacheDetailFallbackCandidate(Movie.Video video) {
-        List<Movie.Video> cachedCandidates = detailFallbackCache.get(detailFallbackTitle);
+        String poolKey = detailFallbackPoolKey(detailFallbackTitle);
+        List<Movie.Video> cachedCandidates = detailFallbackCache.get(poolKey);
         if (cachedCandidates == null) {
             cachedCandidates = new ArrayList<>();
-            detailFallbackCache.put(detailFallbackTitle, cachedCandidates);
+            detailFallbackCache.put(poolKey, cachedCandidates);
         }
         String candidateKey = getDetailFallbackKey(video.sourceKey, video.id);
         for (Movie.Video cachedVideo : cachedCandidates) {
@@ -1780,16 +1878,17 @@ public class DetailActivity extends BaseActivity {
         if (TextUtils.isEmpty(detailFallbackTitle) || TextUtils.isEmpty(sourceKey)) {
             return;
         }
-        Set<String> usedSources = detailFallbackUsedSourceKeys.get(detailFallbackTitle);
+        String poolKey = detailFallbackPoolKey(detailFallbackTitle);
+        Set<String> usedSources = detailFallbackUsedSourceKeys.get(poolKey);
         if (usedSources == null) {
             usedSources = new HashSet<>();
-            detailFallbackUsedSourceKeys.put(detailFallbackTitle, usedSources);
+            detailFallbackUsedSourceKeys.put(poolKey, usedSources);
         }
         usedSources.add(sourceKey);
     }
 
     private boolean isDetailFallbackSourceUsed(String sourceKey) {
-        Set<String> usedSources = detailFallbackUsedSourceKeys.get(detailFallbackTitle);
+        Set<String> usedSources = detailFallbackUsedSourceKeys.get(detailFallbackPoolKey(detailFallbackTitle));
         return usedSources != null && usedSources.contains(sourceKey);
     }
 

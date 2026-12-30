@@ -117,6 +117,7 @@ public final class LocalWork {
         m.poster = poster;
         m.posterHd = poster;
         m.workType = channelLiteral();
+        m.mediaType = isMovie() ? "movie" : "tv";
         m.score = score;
         m.scoreLabel = PinConfig.scoreSourceLabel(m.workType);
         m.genres = new ArrayList<>(genreNames());

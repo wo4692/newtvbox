@@ -280,7 +280,9 @@ public final class PinChannelMatcher {
             // 即使用基名词搜到各季条目，也按原季号筛选；无季时仍以当前分词作为匹配词。
             String matchQuery = SeasonTitle.queryHasSeason(matchTitle) ? matchTitle : word;
             Movie.Video best = PinTitleMatch.pickTop(
-                    data.movie == null ? null : data.movie.videoList, matchQuery, meta == null ? 0 : meta.year);
+                    data.movie == null ? null : data.movie.videoList, matchQuery,
+                    meta == null ? 0 : meta.year, meta == null ? "" : meta.workType,
+                    meta != null && meta.season > 0);
             if (best != null) {
                 ChannelEntry entry = buildEntry(parsed.key, best);
                 if (entry != null && !finished) {

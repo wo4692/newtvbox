@@ -29,6 +29,11 @@ public final class WorkMeta implements Serializable {
     public String backdrop = "";
     public String posterHd = "";
     public String workType = "";
+    /**
+     * v3.1.25：TMDB 媒体类型（"movie" / "tv"），可为空表示未知。
+     * TMDB movie 与 tv 是独立 ID 命名空间，身份锁定后必须按此值选择详情端点，禁止盲试。
+     */
+    public String mediaType = "";
     public int year;
     public int runtime;
     public int origin = ORIGIN_LOCAL;
@@ -70,6 +75,19 @@ public final class WorkMeta implements Serializable {
     /** 是否有明确类型（movie/series/variety/anime）。 */
     public boolean hasWorkType() {
         return PinConfig.isKnownChannel(workType);
+    }
+
+    /** 是否有明确的 TMDB 媒体类型（movie / tv）。 */
+    public boolean hasMediaType() {
+        return "movie".equals(mediaType) || "tv".equals(mediaType);
+    }
+
+    /** 由 workType 推导 TMDB 媒体类型；未知返回空串，绝不默认 movie。 */
+    public static String mediaTypeOfWorkType(String workType) {
+        if (PinConfig.CH_MOVIE.equals(workType)) return "movie";
+        if (PinConfig.CH_SERIES.equals(workType) || PinConfig.CH_VARIETY.equals(workType)
+                || PinConfig.CH_ANIME.equals(workType)) return "tv";
+        return "";
     }
 
     public int displayYear() {
@@ -121,6 +139,7 @@ public final class WorkMeta implements Serializable {
         m.backdrop = backdrop;
         m.posterHd = posterHd;
         m.workType = workType;
+        m.mediaType = mediaType == null ? "" : mediaType;
         m.year = year;
         m.runtime = runtime;
         m.origin = origin;
