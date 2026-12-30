@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  * 共享同一个 {@link com.github.tvbox.osc.cache.CacheManager} 进度键，避免换源后从头播放。</p>
  *
  * <pre>
- * film  = tmdbId &gt; 0 ? "tmdb:" + tmdbId
+ * film  = tmdbId &gt; 0 ? (mediaType 已知 ? "tmdb:" + mediaType + ":" + tmdbId : "tmdb:" + tmdbId)
  *       : year &gt; 0   ? "ty:" + norm(name) + ":" + year
  *       :               legacy(v, flag, idx)        // 无 tmdbId 且无年份，退回旧键防同名跨年误共享
  * season = canonSeason &gt; 0 ? canonSeason : 片名/分集名中的第X季|S\d+|Season X，否则 0
@@ -79,6 +79,15 @@ public final class ProgressKey {
 
     /** 规范化跨源续播键；无 tmdbId 且无年份时退回 {@link #legacy}。 */
     public static String build(VodInfo v, String flag, int idx) {
+        return buildInternal(v, flag, idx, true);
+    }
+
+    /** v3.1.26：旧 tmdb 命名空间键（不含 mediaType），仅用于兼容迁移 v3.1.21~25 历史进度。 */
+    public static String buildLegacyTmdb(VodInfo v, String flag, int idx) {
+        return buildInternal(v, flag, idx, false);
+    }
+
+    private static String buildInternal(VodInfo v, String flag, int idx, boolean namespaced) {
         if (v == null) return legacy(null, flag, idx);
         long tmdbId = v.canonTmdbId > 0 ? v.canonTmdbId : 0L;
         int year = v.canonYear > 0 ? v.canonYear : v.year;
@@ -87,7 +96,9 @@ public final class ProgressKey {
 
         String film;
         if (tmdbId > 0) {
-            film = "tmdb:" + tmdbId;
+            // v3.1.26：movie/tv id 命名空间隔离（约 392 个同号冲突）；mediaType 未知时沿用旧键
+            String mt = namespaced ? mediaTypeOf(v.canonMediaType) : "";
+            film = mt.isEmpty() ? ("tmdb:" + tmdbId) : ("tmdb:" + mt + ":" + tmdbId);
         } else if (year > 0) {
             // v3.1.25 修订：保持 v3.1.21 跨片源规范键，禁止切断无 tmdbId 场景的跨源续播；
             // 同名同年隔离由 canonTmdbId 覆盖率与简介页身份锁定保障（不产生 sv: 键）
@@ -102,6 +113,11 @@ public final class ProgressKey {
         }
         String entry = season > 0 ? seasonEntry(series, name) : movieEntry(series, name);
         return film + "|s" + season + "|" + entry;
+    }
+
+    private static String mediaTypeOf(String raw) {
+        if (raw == null) return "";
+        return "movie".equals(raw) || "tv".equals(raw) ? raw : "";
     }
 
     private static String seriesName(VodInfo v, String flag, int idx) {

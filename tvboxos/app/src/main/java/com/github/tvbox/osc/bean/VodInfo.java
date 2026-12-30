@@ -54,6 +54,8 @@ public class VodInfo implements Serializable {
     public long canonTmdbId;
     public int canonYear;
     public int canonSeason;
+    /** v3.1.26：TMDB 身份命名空间（movie/tv），用于隔离 movie/tv 同号 tmdbId 的进度键。 */
+    public String canonMediaType = "";
 
     public void setVideo(Movie.Video video) {
         last = video.last;

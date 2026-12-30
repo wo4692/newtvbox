@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -59,6 +60,9 @@ public final class PinChannelMatcher {
     private static final long SOURCE_TIMEOUT_MS = 12000L;
     private static final long MAX_TOTAL_MS = 45000L;
     private static final int MAX_WORDS_PER_SOURCE = 3;
+    /** v3.1.26：年份作为追加检索词时需额外 1 个名额，不挤占常规片名分词。 */
+    private static final int MAX_WORDS_WITH_YEAR = 4;
+    private static final int MAX_GRAY_CANDIDATES = 3;
     private static final int MAX_RETRY = 1;
     private static final String TOKEN_PREFIX = "pin:";
     private static final AtomicInteger BATCH_SEQ = new AtomicInteger(0);
@@ -78,6 +82,15 @@ public final class PinChannelMatcher {
         });
     }
 
+    /** v3.1.26：本机绑定表直连片源（命中时跳过该源搜索，直接入右栏）。 */
+    public static final class BoundPick {
+        public String sourceKey = "";
+        public String vodId = "";
+        public String vodName = "";
+        public int year;
+        public boolean bound = true;
+    }
+
     /**
      * 开始一次右栏匹配。
      *
@@ -85,6 +98,20 @@ public final class PinChannelMatcher {
      */
     public static Session match(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta,
                                 String seedSourceKey, String seedVodId, String seedVodName, Callback cb) {
+        return match(owner, vm, meta, seedSourceKey, seedVodId, seedVodName, null, cb);
+    }
+
+    /** v3.1.26：支持绑定表直连的匹配重载。 */
+    public static Session match(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta,
+                                String seedSourceKey, String seedVodId, String seedVodName,
+                                BoundPick boundPick, Callback cb) {
+        return match(owner, vm, meta, seedSourceKey, seedVodId, seedVodName, 0, boundPick, cb);
+    }
+
+    /** v3.1.26 S4/M4：支持带入源实际年份与绑定表直连的匹配重载。 */
+    public static Session match(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta,
+                                String seedSourceKey, String seedVodId, String seedVodName,
+                                int seedYear, BoundPick boundPick, Callback cb) {
         if (vm == null || owner == null || cb == null) {
             if (cb != null) cb.onDone(false, null);
             return null;
@@ -93,8 +120,29 @@ public final class PinChannelMatcher {
         List<SourceBean> visible = SourceManager.getVisibleSources();
         int total = visible == null ? 0 : visible.size();
 
-        // 1) seed 源置顶（仅当该源未被标记为「不常用频道」；审查 Q9）
         int matched = 0;
+        boolean boundVisible = false;
+        if (boundPick != null && !TextUtils.isEmpty(boundPick.sourceKey) && !TextUtils.isEmpty(boundPick.vodId)) {
+            try {
+                boundVisible = !SourceManager.isHidden(boundPick.sourceKey);
+            } catch (Throwable th) {
+                boundVisible = true;
+            }
+            if (boundVisible) {
+                String boundName = TextUtils.isEmpty(boundPick.vodName)
+                        ? (meta == null ? "" : meta.title) : boundPick.vodName;
+                ChannelEntry bound = buildEntry(boundPick.sourceKey, boundPick.vodId,
+                        boundName, "", "", boundPick.year,
+                        PinTitleMatch.CONF_HIGH, true);
+                if (bound != null) {
+                    matched++;
+                    cb.onChannel(bound);
+                    cb.onProgress(matched, Math.max(total, matched), false, false);
+                }
+            }
+        }
+
+        // 1) seed 源置顶（仅当该源未被标记为「不常用频道」；审查 Q9）
         boolean seedVisible = false;
         if (!TextUtils.isEmpty(seedSourceKey) && !TextUtils.isEmpty(seedVodId)) {
             try {
@@ -108,15 +156,19 @@ public final class PinChannelMatcher {
                 seed.vodId = seedVodId;
                 seed.vodName = TextUtils.isEmpty(seedVodName) ? title : seedVodName;
                 seed.pic = meta == null ? "" : meta.poster;
-                seed.year = meta == null ? 0 : meta.year;
+                // v3.1.26 M4：带入源实际年份优先，不可得时保留 meta.year；与 vodYear 显示口径一致
+                int actualSeedYear = seedYear > 0 ? seedYear : (meta == null ? 0 : meta.year);
+                seed.year = actualSeedYear;
+                seed.vodYear = actualSeedYear;
                 SourceBean bean = ApiConfig.get().getSource(seedSourceKey);
                 seed.sourceName = bean == null ? seedSourceKey : bean.getName();
                 seed.badge = SourceManager.badge(bean);
                 seed.seed = true;
                 seed.note = "带入片源";
-                matched = 1;
+                // v3.1.26 S3：seed / boundPick 均按增量计数，避免 boundPick 命中时被 seed 覆写为 1
+                matched++;
                 cb.onChannel(seed);
-                cb.onProgress(matched, total, false, false);
+                cb.onProgress(matched, Math.max(total, matched), false, false);
             }
         }
 
@@ -131,6 +183,7 @@ public final class PinChannelMatcher {
                 String key = bean.getKey();
                 if (TextUtils.isEmpty(key)) continue;
                 if (!TextUtils.isEmpty(seedSourceKey) && seedSourceKey.equals(key)) continue;
+                if (boundVisible && boundPick != null && boundPick.sourceKey.equals(key)) continue;
                 if (!queue.contains(key)) queue.add(key);
             }
         }
@@ -139,13 +192,14 @@ public final class PinChannelMatcher {
             cb.onDone(false, null);
             return null;
         }
-        ArrayList<String> words = buildWords(title, meta == null ? "" : meta.titleOrig);
+        ArrayList<String> words = buildWords(title, meta == null ? "" : meta.titleOrig,
+                meta == null ? 0 : meta.year);
         Session session = new Session(owner, vm, meta, title, words, queue, total, matched, cb);
         session.start();
         return session;
     }
 
-    private static ArrayList<String> buildWords(String title, String titleOrig) {
+    private static ArrayList<String> buildWords(String title, String titleOrig, int year) {
         ArrayList<String> words = new ArrayList<String>();
         // v3.1.18：带季片名先用 SeasonTitle 变体展开（原词、基名），保证「原词优先、基名其次」；
         // 无季片名行为与现状一致。总量仍受 MAX_WORDS_PER_SOURCE 截断。
@@ -164,9 +218,30 @@ public final class PinChannelMatcher {
             }
         }
         if (!TextUtils.isEmpty(titleOrig)) addWord(words, titleOrig);
+        // v3.1.26 M3：年份词仅作为最后一词且仅 year>0 时追加；前几词命中即 pump() 不换词，
+        // 不增加并发上限，仅用于召回被片名分词淹没的旧版/新版，不参与片名打分（S2）
+        if (year > 0) addWord(words, String.valueOf(year));
         if (words.isEmpty()) words.add(title);
-        while (words.size() > MAX_WORDS_PER_SOURCE) words.remove(words.size() - 1);
+        int maxWords = year > 0 ? MAX_WORDS_WITH_YEAR : MAX_WORDS_PER_SOURCE;
+        while (words.size() > maxWords) words.remove(words.size() - 1);
         return words;
+    }
+
+    /** v3.1.26 S2：整词为 4 位年份 1900~2099，仅用于召回，不得单独决定匹配。 */
+    private static boolean isYearWord(String word) {
+        if (word == null) return false;
+        String s = word.trim();
+        if (s.length() != 4) return false;
+        for (int i = 0; i < 4; i++) {
+            if (!Character.isDigit(s.charAt(i))) return false;
+        }
+        int year;
+        try {
+            year = Integer.parseInt(s);
+        } catch (Throwable ignored) {
+            return false;
+        }
+        return year >= 1900 && year <= 2099;
     }
 
     private static void addWord(ArrayList<String> words, String raw) {
@@ -276,22 +351,26 @@ public final class PinChannelMatcher {
                 return;
             }
             String word = words.get(task.wordIndex);
-            // v3.1.18：原片名带季号时，用原片名（带季）做季号严格校验——
-            // 即使用基名词搜到各季条目，也按原季号筛选；无季时仍以当前分词作为匹配词。
-            String matchQuery = SeasonTitle.queryHasSeason(matchTitle) ? matchTitle : word;
-            Movie.Video best = PinTitleMatch.pickTop(
+            // v3.1.18：原片名带季号时，用原片名（带季）做季号严格校验；
+            // v3.1.26 S2：纯年份词仅用于召回，不得单独定匹配，回退完整 matchTitle 打分。
+            String matchQuery = SeasonTitle.queryHasSeason(matchTitle) || isYearWord(word)
+                    ? matchTitle : word;
+            boolean hasSeasonMeta = meta != null && meta.season > 0;
+            List<PinTitleMatch.Candidate> ranked = PinTitleMatch.rankCandidates(
                     data.movie == null ? null : data.movie.videoList, matchQuery,
                     meta == null ? 0 : meta.year, meta == null ? "" : meta.workType,
-                    meta != null && meta.season > 0);
-            if (best != null) {
-                ChannelEntry entry = buildEntry(parsed.key, best);
-                if (entry != null && !finished) {
+                    hasSeasonMeta);
+            List<ChannelEntry> entries = selectEntries(parsed.key, ranked,
+                    hasSeasonMeta || SeasonTitle.queryHasSeason(matchQuery));
+            if (!entries.isEmpty()) {
+                for (ChannelEntry entry : entries) {
+                    if (finished) break;
                     matched++;
                     cb.onChannel(entry);
                     cb.onProgress(matched, safeTotal(), anyTimeout, !TextUtils.isEmpty(lastFailure));
-                    pump();
-                    return;
                 }
+                pump();
+                return;
             }
             // 空结果/无合格匹配：换下一个分词（不耗 retry）
             completeSource(task);
@@ -391,8 +470,9 @@ public final class PinChannelMatcher {
             cb.onDone(anyTimeout, anyTimeout ? "" : lastFailure);
         }
 
+        /** v3.1.26 M2：total 为可见频道总数，灰区并列时 matched 可大于 total，不得让 total 虚高。 */
         private int safeTotal() {
-            return Math.max(matched, total);
+            return total;
         }
 
         private void releasePermit() {
@@ -477,18 +557,80 @@ public final class PinChannelMatcher {
         }
     }
 
-    private static ChannelEntry buildEntry(String sourceKey, Movie.Video best) {
+    /**
+     * v3.1.26：HIGH/MEDIUM 且唯一时照旧取 top1；GRAY（年份未知 / 同源多版本）时
+     * 同源最多并列 {@link #MAX_GRAY_CANDIDATES} 条，优先覆盖不同年份，避免静默选错翻拍版。
+     */
+    private static List<ChannelEntry> selectEntries(String sourceKey,
+                                                    List<PinTitleMatch.Candidate> ranked,
+                                                    boolean seasonGuard) {
+        ArrayList<ChannelEntry> out = new ArrayList<ChannelEntry>();
+        if (ranked == null || ranked.isEmpty()) return out;
+        HashSet<String> seen = new HashSet<String>();
+        ArrayList<PinTitleMatch.Candidate> unique = new ArrayList<PinTitleMatch.Candidate>();
+        for (PinTitleMatch.Candidate c : ranked) {
+            if (c == null || c.video == null || TextUtils.isEmpty(c.video.id)) continue;
+            if (seen.add(c.video.id)) unique.add(c);
+        }
+        if (unique.isEmpty()) return out;
+        if (seasonGuard) {
+            ChannelEntry e = buildEntry(sourceKey, unique.get(0).video, unique.get(0).confidence);
+            if (e != null) out.add(e);
+            return out;
+        }
+        boolean gray = false;
+        HashSet<Integer> confidentYears = new HashSet<Integer>();
+        for (PinTitleMatch.Candidate c : unique) {
+            if (c.confidence == PinTitleMatch.CONF_GRAY) gray = true;
+            else if (c.year() > 0) confidentYears.add(c.year());
+        }
+        if (confidentYears.size() > 1) gray = true; // 同源多版本 → 灰区并列
+        if (!gray) {
+            ChannelEntry e = buildEntry(sourceKey, unique.get(0).video, unique.get(0).confidence);
+            if (e != null) out.add(e);
+            return out;
+        }
+        ArrayList<PinTitleMatch.Candidate> picked = new ArrayList<PinTitleMatch.Candidate>();
+        HashSet<Integer> pickedYears = new HashSet<Integer>();
+        for (PinTitleMatch.Candidate c : unique) {
+            if (picked.size() >= MAX_GRAY_CANDIDATES) break;
+            if (c.year() > 0 && !pickedYears.add(c.year())) continue;
+            picked.add(c);
+        }
+        for (PinTitleMatch.Candidate c : unique) {
+            if (picked.size() >= MAX_GRAY_CANDIDATES) break;
+            if (!picked.contains(c)) picked.add(c);
+        }
+        for (PinTitleMatch.Candidate c : picked) {
+            ChannelEntry e = buildEntry(sourceKey, c.video, c.confidence);
+            if (e != null) out.add(e);
+        }
+        return out;
+    }
+
+    private static ChannelEntry buildEntry(String sourceKey, Movie.Video best, int confidence) {
         if (best == null || TextUtils.isEmpty(best.id)) return null;
+        return buildEntry(sourceKey, best.id, best.name, best.note, best.pic,
+                best.year, confidence, false);
+    }
+
+    private static ChannelEntry buildEntry(String sourceKey, String vodId, String vodName,
+                                           String note, String pic, int year,
+                                           int confidence, boolean bound) {
+        if (TextUtils.isEmpty(vodId)) return null;
         SourceBean bean = ApiConfig.get().getSource(sourceKey);
         ChannelEntry entry = new ChannelEntry();
         entry.sourceKey = sourceKey;
         entry.sourceName = bean == null ? sourceKey : bean.getName();
         entry.badge = SourceManager.badge(bean);
-        entry.vodId = best.id;
-        entry.vodName = best.name == null ? "" : best.name;
-        entry.note = best.note == null ? "" : best.note;
-        entry.pic = best.pic == null ? "" : best.pic;
-        entry.year = best.year;
+        entry.vodId = vodId;
+        entry.vodName = vodName == null ? "" : vodName;
+        entry.note = note == null ? "" : note;
+        entry.pic = pic == null ? "" : pic;
+        entry.year = year;
+        entry.vodYear = year;
+        entry.confidence = confidence;
+        entry.bound = bound;
         entry.seed = false;
         return entry;
     }

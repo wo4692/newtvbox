@@ -26,8 +26,10 @@ import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
+import com.github.tvbox.osc.pin.local.PinBindingStore;
 import com.github.tvbox.osc.pin.match.ChannelEntry;
 import com.github.tvbox.osc.pin.match.PinChannelMatcher;
+import com.github.tvbox.osc.pin.match.PinTitleMatch;
 import com.github.tvbox.osc.pin.meta.MetaResolver;
 import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.person.PersonEntry;
@@ -86,6 +88,8 @@ public class WorkDetailActivity extends BaseActivity {
     private String seedSourceKey = "";
     private String seedVodId = "";
     private String seedVodName = "";
+    /** v3.1.26 M4：带入源实际年份，右栏 seed 条目年份标注优先使用。 */
+    private int seedYear = 0;
 
     private String matchedTitle = "";
     /** v3.1.9：元数据解析是否已全部结束（用于简介加载态占位，避免先闪「暂无简介」）。 */
@@ -103,6 +107,10 @@ public class WorkDetailActivity extends BaseActivity {
     private String lastPlayedSourceKey = "";
     /** v3.1.25：上次起播条目的 vodId，用于同源自名不同 id 并列时精确回焦。 */
     private String lastPlayedVodId = "";
+    /** v3.1.26：上次右栏匹配使用的身份锚点，身份/年份修订时触发重匹配。 */
+    private long lastMatchedTmdbId = -1L;
+    private String lastMatchedMediaType = "";
+    private int lastMatchedYear = Integer.MIN_VALUE;
     /** v3.1.4：简介页演职员无 TMDB id 时异步反查人物（seq 屏蔽过期回调 + 防重复点击）。 */
     private int personLookupSeq;
     private long lastPersonClickAt;
@@ -126,7 +134,7 @@ public class WorkDetailActivity extends BaseActivity {
         readExtras();
         renderMeta(meta);
         startMetaResolve();
-        startChannelMatch();
+        resolveBindingsThenMatch();
     }
 
     private void bindViews() {
@@ -204,7 +212,7 @@ public class WorkDetailActivity extends BaseActivity {
         String seedActor = safe(b.getString(WorkEntry.WD_SEED_ACTOR, ""));
         String seedDirector = safe(b.getString(WorkEntry.WD_SEED_DIRECTOR, ""));
         String seedPic = safe(b.getString(WorkEntry.WD_SEED_PIC, ""));
-        int seedYear = b.getInt(WorkEntry.WD_SEED_YEAR, 0);
+        seedYear = b.getInt(WorkEntry.WD_SEED_YEAR, 0);
 
         if (meta.year <= 0 && seedYear > 0) meta.year = seedYear;
         if (TextUtils.isEmpty(meta.poster) && !seedPic.isEmpty()) meta.poster = seedPic;
@@ -755,11 +763,18 @@ public class WorkDetailActivity extends BaseActivity {
                 // 审查 I1：元数据给出更准确的片名时（含初始标题为空的情况），
                 // 只要右栏还只有 seed 条目就用新片名再匹配一次
                 // v3.1.19：带季条目比较/匹配都用带季标题（matchTitle）
+                // v3.1.26：身份（tmdbId/mediaType）或年份变化时无条件重启右栏匹配，避免左栏 1960、右栏按 2001 搜
                 String newTitle = matchTitle(meta);
-                if (!TextUtils.isEmpty(newTitle)
-                        && !PinText.norm(newTitle).equals(PinText.norm(matchedTitle))
-                        && !hasNonSeedChannel()) {
-                    startChannelMatch();
+                boolean identityChanged = resolved.tmdbId != lastMatchedTmdbId
+                        || !safe(resolved.mediaType).equals(safe(lastMatchedMediaType))
+                        || resolved.year != lastMatchedYear;
+                boolean titleChanged = !TextUtils.isEmpty(newTitle)
+                        && !PinText.norm(newTitle).equals(PinText.norm(matchedTitle));
+                if (identityChanged) {
+                    clearNonSeedChannels();
+                    resolveBindingsThenMatch();
+                } else if (titleChanged && !hasNonSeedChannel()) {
+                    resolveBindingsThenMatch();
                 }
             }
         }, new MetaResolver.Done() {
@@ -775,7 +790,88 @@ public class WorkDetailActivity extends BaseActivity {
 
     // ---------------- 右栏片源列表 ----------------
 
+    /** v3.1.26：先查本机绑定表，命中且源仍可见则直连已绑定 vodId，否则走常规匹配。 */
+    private void resolveBindingsThenMatch() {
+        if (destroyed || isFinishing()) return;
+        final int gen = matchGeneration;
+        final String key = PinBindingStore.identityKey(meta.mediaType, meta.tmdbId, meta.title, meta.year);
+        final String seedKey = seedSourceKey;
+        try {
+            PinBindingStore.getVersion(key, new PinBindingStore.Callback<PinBindingStore.Version>() {
+                @Override
+                public void onResult(PinBindingStore.Version version) {
+                    if (destroyed || isFinishing() || gen != matchGeneration) return;
+                    if (version != null && version.valid() && !TextUtils.isEmpty(version.chosenSourceKey)) {
+                        // v3.1.26 S4：版本锚直连前校验源存在且未隐藏，不满足则清版本锚回落常规匹配
+                        boolean sourceOk = false;
+                        try {
+                            sourceOk = ApiConfig.get().getSource(version.chosenSourceKey) != null
+                                    && !SourceManager.isHidden(version.chosenSourceKey);
+                        } catch (Throwable ignored) {
+                        }
+                        if (sourceOk) {
+                            startChannelMatch(toBoundPick(version.chosenSourceKey, version.chosenVodId,
+                                    version.chosenYear, ""));
+                            return;
+                        }
+                        try {
+                            PinBindingStore.invalidate(key, null);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    resolveSeedBindingThenMatch(key, seedKey, gen);
+                }
+            });
+        } catch (Throwable th) {
+            startChannelMatch(null);
+        }
+    }
+
+    private void resolveSeedBindingThenMatch(final String key, final String seedKey, final int gen) {
+        try {
+            PinBindingStore.getBinding(key, seedKey, new PinBindingStore.Callback<PinBindingStore.Binding>() {
+                @Override
+                public void onResult(PinBindingStore.Binding binding) {
+                    if (destroyed || isFinishing() || gen != matchGeneration) return;
+                    if (binding != null && binding.valid()) {
+                        startChannelMatch(toBoundPick(seedKey, binding.vodId,
+                                binding.year, binding.vodName));
+                    } else {
+                        startChannelMatch(null);
+                    }
+                }
+            });
+        } catch (Throwable th) {
+            startChannelMatch(null);
+        }
+    }
+
+    private static PinChannelMatcher.BoundPick toBoundPick(String sourceKey, String vodId,
+                                                            int year, String vodName) {
+        PinChannelMatcher.BoundPick pick = new PinChannelMatcher.BoundPick();
+        pick.sourceKey = sourceKey;
+        pick.vodId = vodId;
+        pick.year = year;
+        pick.vodName = vodName == null ? "" : vodName;
+        pick.bound = true;
+        return pick;
+    }
+
+    private void clearNonSeedChannels() {
+        List<ChannelEntry> data = channelAdapter.getData();
+        if (data == null || data.isEmpty()) return;
+        for (int i = data.size() - 1; i >= 0; i--) {
+            ChannelEntry e = data.get(i);
+            if (e != null && !e.seed) data.remove(i);
+        }
+        channelAdapter.notifyDataSetChanged();
+    }
+
     private void startChannelMatch() {
+        startChannelMatch(null);
+    }
+
+    private void startChannelMatch(PinChannelMatcher.BoundPick boundPick) {
         if (destroyed) return;
         // 审查 S3：先取消旧会话，并用代际号隔离旧回调
         if (currentMatch != null) {
@@ -783,6 +879,9 @@ public class WorkDetailActivity extends BaseActivity {
             currentMatch = null;
         }
         final int gen = ++matchGeneration;
+        lastMatchedTmdbId = meta.tmdbId;
+        lastMatchedMediaType = safe(meta.mediaType);
+        lastMatchedYear = meta.year;
         // v3.1.19：带季条目用带季标题匹配（不被 MetaResolver 的节目级 TMDB 详情覆盖）
         String title = matchTitle(meta);
         matchedTitle = title;
@@ -790,7 +889,7 @@ public class WorkDetailActivity extends BaseActivity {
         seedVodName = TextUtils.isEmpty(meta.title) ? seedVodName : meta.title;
         showChannelLoading(true);
         currentMatch = PinChannelMatcher.match(this, sourceViewModel, meta, seedSourceKey, seedVodId, seedVodName,
-                new PinChannelMatcher.Callback() {
+                seedYear, boundPick, new PinChannelMatcher.Callback() {
                     @Override
                     public void onChannel(ChannelEntry entry) {
                         if (gen != matchGeneration || destroyed || isFinishing() || entry == null) return;
@@ -801,7 +900,9 @@ public class WorkDetailActivity extends BaseActivity {
                     public void onProgress(int matched, int total, boolean timedOut, boolean failed) {
                         if (gen != matchGeneration || destroyed || isFinishing()) return;
                         channelTotal = total;
-                        tvChannelHeader.setText("播放源 · 已匹配 " + matched + " / 共 " + total + " 个频道");
+                        // v3.1.26 M2：灰区并列时 matched 可大于频道数，按实际条目数展示避免失真
+                        tvChannelHeader.setText("播放源 · " + channelAdapter.getData().size()
+                                + " 条 · 共 " + total + " 个频道");
                     }
 
                     @Override
@@ -811,8 +912,8 @@ public class WorkDetailActivity extends BaseActivity {
                         channelLoading = false;
                         showChannelLoading(false);
                         // R1：早退（无可见源/无片名）时无 onProgress，补写最终 header 防残留「正在检索」
-                        tvChannelHeader.setText("播放源 · 已匹配 " + channelAdapter.getData().size()
-                                + " / 共 " + channelTotal + " 个频道");
+                        tvChannelHeader.setText("播放源 · " + channelAdapter.getData().size()
+                                + " 条 · 共 " + channelTotal + " 个频道");
                         updateChannelEmpty(timedOut, failureReason);
                         // I4：仅当页面确实没有有效焦点时才补焦，绝不抢走左栏简介焦点
                         if (!currentFocusValid()) focusFirstChannel();
@@ -836,6 +937,16 @@ public class WorkDetailActivity extends BaseActivity {
         List<ChannelEntry> data = channelAdapter.getData();
         // seed 唯一置顶：已有 seed（无论 sourceKey 是否相同）一律原位替换 index 0，不重复插入
         if (entry.seed) {
+            // v3.1.26 S3：绑定直连与 seed 同 (sourceKey, vodId) 时先移除非 seed 重复条目
+            for (int i = data.size() - 1; i >= 0; i--) {
+                ChannelEntry old = data.get(i);
+                if (old != null && !old.seed
+                        && TextUtils.equals(old.sourceKey, entry.sourceKey)
+                        && TextUtils.equals(safe(old.vodId), safe(entry.vodId))) {
+                    data.remove(i);
+                    channelAdapter.notifyItemRemoved(i);
+                }
+            }
             int seedIdx = -1;
             for (int i = 0; i < data.size(); i++) {
                 ChannelEntry old = data.get(i);
@@ -994,7 +1105,40 @@ public class WorkDetailActivity extends BaseActivity {
             Toast.makeText(mContext, "该数据源已失效", Toast.LENGTH_SHORT).show();
             return;
         }
+        saveBindingFor(entry);
         playDirect(entry);
+    }
+
+    /** v3.1.26：用户点选即写入绑定；有权威 id 时额外写 work_version，带季不写版本锚。 */
+    private void saveBindingFor(ChannelEntry entry) {
+        try {
+            // v3.1.26 M7：带季条目不写版本锚（季与片库节目级身份不同，避免污染直连）
+            if (meta != null && meta.season > 0) return;
+            if (entry == null || TextUtils.isEmpty(entry.sourceKey) || TextUtils.isEmpty(entry.vodId)) return;
+            String key = PinBindingStore.identityKey(meta.mediaType, meta.tmdbId, meta.title, meta.year);
+            // 候选年份未知时记 0，避免把身份年份伪标到未知版本上
+            int year = entry.vodYear > 0 ? entry.vodYear : (entry.year > 0 ? entry.year : 0);
+            // v3.1.26 S4：name: 键无权威 id，只写 source_binding，避免同名同年重拍共享版本锚
+            if (!key.startsWith("name:")) {
+                PinBindingStore.Version v = new PinBindingStore.Version();
+                v.identityKey = key;
+                v.mediaType = safe(meta.mediaType);
+                v.tmdbId = meta.tmdbId;
+                v.chosenYear = year;
+                v.chosenVodId = entry.vodId;
+                v.chosenSourceKey = entry.sourceKey;
+                PinBindingStore.saveVersion(v);
+            }
+            PinBindingStore.Binding b = new PinBindingStore.Binding();
+            b.identityKey = key;
+            b.sourceKey = entry.sourceKey;
+            b.vodId = entry.vodId;
+            b.year = year;
+            b.vodName = safe(entry.vodName);
+            b.confidence = entry.confidence > 0 ? entry.confidence : PinTitleMatch.CONF_HIGH;
+            PinBindingStore.saveBinding(b);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -1016,8 +1160,14 @@ public class WorkDetailActivity extends BaseActivity {
         intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
         intent.putExtra(DetailActivity.EXTRA_STAY_DETAIL, true);
         // v3.1.21：把已匹配到的 TMDB id / 年份 / 季号透传给详细页，作为跨片源续播键锚点
-        intent.putExtra(DetailActivity.EXTRA_CANON_TMDB_ID, meta == null ? 0L : meta.tmdbId);
-        intent.putExtra(DetailActivity.EXTRA_CANON_YEAR, meta == null ? 0 : meta.year);
+        // v3.1.26：若用户点选的候选年份与简介页身份年份明显冲突，不贴 A 的 canonTmdbId 到 B
+        // v3.1.26 S6：仅在身份已锁定权威 id 时才因年份冲突清零 canon，避免源站错标年份中断续播
+        boolean yearConflict = meta != null && meta.tmdbId > 0 && entry.vodYear > 0
+                && meta.year > 0 && Math.abs(entry.vodYear - meta.year) > 1;
+        long canonId = yearConflict || meta == null ? 0L : meta.tmdbId;
+        int canonYear = yearConflict ? Math.max(0, entry.vodYear) : (meta == null ? 0 : meta.year);
+        intent.putExtra(DetailActivity.EXTRA_CANON_TMDB_ID, canonId);
+        intent.putExtra(DetailActivity.EXTRA_CANON_YEAR, canonYear);
         intent.putExtra(DetailActivity.EXTRA_CANON_SEASON, meta == null ? 0 : meta.season);
         intent.putExtra(DetailActivity.EXTRA_CANON_MEDIA_TYPE, meta == null ? "" : meta.mediaType);
         startActivity(intent);

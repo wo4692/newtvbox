@@ -56,6 +56,7 @@ import com.github.tvbox.osc.cache.CacheManager;
 import com.github.tvbox.osc.dlna.CastVideo;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.local.LocalLibrary;
 import com.github.tvbox.osc.pin.meta.ProgressKey;
 import com.github.tvbox.osc.player.ExoPlayer;
 import com.github.tvbox.osc.player.IjkMediaPlayer;
@@ -274,6 +275,28 @@ public class PlayFragment extends BaseLazyFragment {
                 theCache = oldCache;
             }
         }
+        if (theCache == null && !TextUtils.isEmpty(legacyCanonProgressKey)
+                && !TextUtils.equals(canon, legacyCanonProgressKey)) {
+            // v3.1.26 S5：仅当 canonMediaType 已知且本机库确认 (tmdbId, mediaType) 归属时迁移旧
+            // tmdb:<id> 进度；否则删除旧键不迁移，禁止 movie:123 抢占 tv:123 历史进度。
+            // 新键已有 0 值墓碑时不会进入此分支，避免重播进度复活。
+            boolean owned = false;
+            try {
+                long canonId = mVodInfo == null ? 0L : mVodInfo.canonTmdbId;
+                String mt = mVodInfo == null ? "" : mVodInfo.canonMediaType;
+                owned = canonId > 0 && !TextUtils.isEmpty(mt)
+                        && LocalLibrary.findByTmdbId(canonId, mt) != null;
+            } catch (Throwable ignored) {
+            }
+            Object oldCache = CacheManager.getCache(MD5.string2MD5(legacyCanonProgressKey));
+            if (oldCache != null) {
+                if (owned) {
+                    CacheManager.save(MD5.string2MD5(canon), oldCache);
+                    theCache = oldCache;
+                }
+                CacheManager.delete(MD5.string2MD5(legacyCanonProgressKey), 0);
+            }
+        }
         if (theCache == null) {
             return skip;
         }
@@ -418,11 +441,15 @@ public class PlayFragment extends BaseLazyFragment {
                 // v3.1.21-FIX：playNext() 会更新 progressKey/canonProgressKey，必须在调用前同时快照两个键
                 String preProgressKey = progressKey;
                 String preCanon = canonProgressKey;
+                String preLegacyCanon = legacyCanonProgressKey;
                 PlayFragment.this.playNext(rmProgress);
                 if (rmProgress && preProgressKey != null) {
                     CacheManager.delete(MD5.string2MD5(preProgressKey), 0);
                     String target = TextUtils.isEmpty(preCanon) ? preProgressKey : preCanon;
                     CacheManager.delete(MD5.string2MD5(target), 0);
+                    if (!TextUtils.isEmpty(preLegacyCanon)) {
+                        CacheManager.delete(MD5.string2MD5(preLegacyCanon), 0);
+                    }
                 }
             }
 
@@ -2288,12 +2315,17 @@ public class PlayFragment extends BaseLazyFragment {
         subtitleCacheKey = mVodInfo.sourceKey + "-" + mVodInfo.id + "-" + mVodInfo.playFlag + "-" + mVodInfo.playIndex+ "-" + vs.name + "-subt";
         progressKey = mVodInfo.sourceKey + mVodInfo.id + mVodInfo.playFlag + mVodInfo.playIndex + vs.name;
         canonProgressKey = ProgressKey.build(mVodInfo, mVodInfo.playFlag, mVodInfo.playIndex);
+        String legacyTmdbKey = ProgressKey.buildLegacyTmdb(mVodInfo, mVodInfo.playFlag, mVodInfo.playIndex);
+        legacyCanonProgressKey = TextUtils.equals(canonProgressKey, legacyTmdbKey) ? "" : legacyTmdbKey;
         startResolvePlayUrlTimeout();
         //重新播放清除现有进度
         if (reset) {
             if (!TextUtils.isEmpty(progressKey)) CacheManager.delete(MD5.string2MD5(progressKey), 0);
             // v3.1.21-FIX：写 0 值墓碑而非仅删除规范键，阻止切回旧源时 getSavedProgress 迁移残留旧键导致进度复活
             CacheManager.save(MD5.string2MD5(effectiveProgressKey(progressKey)), 0L);
+            if (!TextUtils.isEmpty(legacyCanonProgressKey)) {
+                CacheManager.delete(MD5.string2MD5(legacyCanonProgressKey), 0);
+            }
             CacheManager.delete(MD5.string2MD5(subtitleCacheKey), 0);
         }else{
             inheritProgressIfNeeded();
@@ -2354,6 +2386,9 @@ public class PlayFragment extends BaseLazyFragment {
             // 0 值墓碑（明确从头播放 / 重播）也是「已有明确进度 0」，不得被旧源继承覆盖
             if (targetCache == null) {
                 CacheManager.save(MD5.string2MD5(target), inheritProgress);
+                if (!TextUtils.isEmpty(legacyCanonProgressKey)) {
+                    CacheManager.delete(MD5.string2MD5(legacyCanonProgressKey), 0);
+                }
             }
         } finally {
             inheritProgressKey = null;
@@ -2378,6 +2413,8 @@ public class PlayFragment extends BaseLazyFragment {
     private String progressKey;
     /** v3.1.21：跨片源规范进度键（为空时退回 {@link #progressKey}）。 */
     private String canonProgressKey = "";
+    /** v3.1.26：旧 tmdb:<id> 规范键，仅用于一次性迁移 v3.1.21~25 历史进度。 */
+    private String legacyCanonProgressKey = "";
     private String inheritProgressKey;
     private long inheritProgress;
     private String parseFlag;

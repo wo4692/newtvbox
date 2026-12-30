@@ -93,7 +93,7 @@ public final class WorkEntry {
         b.putString(WD_FROM, from == null ? "" : from);
         putSeasonFromTitle(b, raw, title);
         putSeed(b, v);
-        start(c, b);
+        startWithLocalIdentity(c, b, title, year, mediaTypeOfWorkType(workType));
     }
 
     /**
@@ -120,7 +120,7 @@ public final class WorkEntry {
             b.putString(WD_SEED_SOURCE_KEY, v.sourceKey);
             b.putString(WD_SEED_VOD_ID, v.vodId);
         }
-        start(c, b);
+        startWithLocalIdentity(c, b, title, b.getInt(WD_YEAR, 0), mediaTypeOfWorkType(workType));
     }
 
     /** 历史：VodInfo 字段最全；审查 G3：标题/年份/类型同样走统一 helper。 */
@@ -151,7 +151,7 @@ public final class WorkEntry {
             b.putString(WD_SEED_SOURCE_KEY, v.sourceKey);
             b.putString(WD_SEED_VOD_ID, v.id);
         }
-        start(c, b);
+        startWithLocalIdentity(c, b, title, b.getInt(WD_YEAR, 0), mediaTypeOfWorkType(workType));
     }
 
     /** 片库（本地库）结果跳转：带 pinId/tmdbId/title/titleOrig/year/poster/workType。 */
@@ -358,6 +358,46 @@ public final class WorkEntry {
         if (!TextUtils.isEmpty(v.sourceKey) && !TextUtils.isEmpty(v.id)) {
             b.putString(WD_SEED_SOURCE_KEY, v.sourceKey);
             b.putString(WD_SEED_VOD_ID, v.id);
+        }
+    }
+
+    /**
+     * v3.1.26：首页 / 收藏 / 历史入口在 LIB_IO 上做一次「本地库严格精确命中 + 年份一致」查询，
+     * 命中时补写 {@link #WD_TMDB_ID} / {@link #WD_MEDIA_TYPE} / {@link #WD_PIN_ID}；
+     * 严格不按名称猜 id（LocalLibrary.findByTitle 已是唯一严格命中），查库失败则仅用 seed 字段进入。
+     */
+    private static void startWithLocalIdentity(final Context c, final Bundle b,
+                                               final String title, final int year,
+                                               final String mediaType) {
+        if (!(c instanceof Activity) || TextUtils.isEmpty(title) || year <= 0) {
+            start(c, b);
+            return;
+        }
+        try {
+            PinConfig.LIB_IO.execute(new Runnable() {
+                @Override
+                public void run() {
+                    LocalWork lw = null;
+                    try {
+                        lw = LocalLibrary.findByTitle(title, "", year, mediaType);
+                    } catch (Throwable ignored) {
+                    }
+                    if (lw != null && lw.tmdbId > 0 && lw.year > 0 && Math.abs(lw.year - year) <= 1) {
+                        b.putLong(WD_PIN_ID, lw.id);
+                        b.putLong(WD_TMDB_ID, lw.tmdbId);
+                        b.putString(WD_MEDIA_TYPE, lw.isMovie() ? "movie" : "tv");
+                    }
+                    PinConfig.MAIN.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!activityAlive(c)) return;
+                            start(c, b);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable th) {
+            start(c, b);
         }
     }
 

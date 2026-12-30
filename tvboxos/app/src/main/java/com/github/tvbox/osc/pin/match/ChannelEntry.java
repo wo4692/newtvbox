@@ -15,6 +15,12 @@ public final class ChannelEntry implements Serializable {
     public String note = "";
     public String pic = "";
     public int year;
+    /** v3.1.26：片源条目实际年份（0 = 源站未知），用于右栏年份标注与绑定记录。 */
+    public int vodYear;
+    /** v3.1.26：年份置信度（PinTitleMatch.CONF_HIGH/MEDIUM/GRAY）。 */
+    public int confidence;
+    /** v3.1.26：是否来自本机绑定表直连。 */
+    public boolean bound;
     /** 云盘 等徽标（v3.1.9 起不再输出 ★精选）。 */
     public String badge = "";
     /** true = 上一页带入的片源（置顶）。 */

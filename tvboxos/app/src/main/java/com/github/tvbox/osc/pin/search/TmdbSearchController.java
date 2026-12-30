@@ -710,6 +710,13 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         intent.putExtra("sourceKey", key);
         intent.putExtra("title", video.name == null ? "" : video.name);
         if (!TextUtils.isEmpty(video.pic)) intent.putExtra("picture", video.pic);
+        // v3.1.26 M5：仅传 video.year（>0），不传 canonTmdbId → 保持 ty: 规范键与简介页一致，不额外制造分裂
+        if (video.year > 0) intent.putExtra(DetailActivity.EXTRA_CANON_YEAR, video.year);
+        String ch = com.github.tvbox.osc.pin.PinText.channelFromType(video.type);
+        String mediaType = com.github.tvbox.osc.pin.meta.WorkMeta.mediaTypeOfWorkType(ch);
+        if (!TextUtils.isEmpty(mediaType)) {
+            intent.putExtra(DetailActivity.EXTRA_CANON_MEDIA_TYPE, mediaType);
+        }
         // v3.1.19：源站搜索结果进原版详情页同样不自动播放任何一集
         intent.putExtra(DetailActivity.EXTRA_STAY_DETAIL, true);
         activity.startActivity(intent);

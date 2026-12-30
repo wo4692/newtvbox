@@ -8,6 +8,7 @@ import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.util.FilterEngine;
 import com.github.tvbox.osc.util.SeasonTitle;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
@@ -23,16 +24,39 @@ import java.util.List;
  * 无季条目与其它季直接排除；查询无季时行为与之前一致。</p>
  *
  * <p>v3.1.25：无 id 片源匹配加强硬约束 —— 年份差 &gt;1 直接排除（不按 ±4 放宽到同名重拍），
- * 候选 type 与查询媒体类型明确冲突时排除；仍沿用 ±1 优先打分与每源 top1 交互形态。</p>
+ * 候选 type 与查询媒体类型明确冲突时排除；带季场景豁免年份硬门槛。</p>
  *
- * <p>v3.1.25 修订：带季场景（查询带季号或{@code meta.season > 0}）豁免年份硬门槛 ——
- * 季播出年与源站节目首播年常差多年，硬排除会误杀并错显「暂无此季」；季号硬约束与类型过滤照常生效。</p>
+ * <p>v3.1.26：新增 {@link #rankCandidates}，按年份置信度分级（HIGH/MEDIUM/GRAY）返回候选列表；
+ * 源站缺年份（v.year&lt;=0）或权威年份未知时标 GRAY，绝不静默自动选中，交由右栏并列展示。</p>
  */
 public final class PinTitleMatch {
+
+    public static final int CONF_HIGH = 3;
+    public static final int CONF_MEDIUM = 2;
+    public static final int CONF_GRAY = 1;
 
     private static final String[] DERIVATIVES = {"解说", "预告", "花絮", "混剪", "速看", "盘点", "精彩片段", "番外"};
 
     private PinTitleMatch() {
+    }
+
+    /** 单个片源候选及其年份置信度（v3.1.26）。 */
+    public static final class Candidate {
+        public final Movie.Video video;
+        public final int score;
+        public final int confidence;
+        public final int order;
+
+        Candidate(Movie.Video video, int score, int confidence, int order) {
+            this.video = video;
+            this.score = score;
+            this.confidence = confidence;
+            this.order = order;
+        }
+
+        public int year() {
+            return video == null ? 0 : video.year;
+        }
     }
 
     /** 从单源搜索结果中按匹配分 + 年份优先取 top1；无合格候选返回 null。 */
@@ -48,23 +72,34 @@ public final class PinTitleMatch {
     /** v3.1.25 修订：{@code hasSeasonMeta} 为真（meta.season&gt;0）时同样豁免年份硬门槛。 */
     public static Movie.Video pickTop(List<Movie.Video> videos, String query, int year, String workType,
                                       boolean hasSeasonMeta) {
-        if (videos == null || videos.isEmpty()) return null;
+        List<Candidate> ranked = rankCandidates(videos, query, year, workType, hasSeasonMeta);
+        return ranked.isEmpty() ? null : ranked.get(0).video;
+    }
+
+    /**
+     * v3.1.26：按年份置信度分级返回候选列表（已排序，稳定保序）。
+     * <ul>
+     *   <li>无季且 year&gt;0：v.year&gt;0 且 |diff|&gt;1 排除；diff==0 → HIGH，diff≤1 → MEDIUM；</li>
+     *   <li>v.year&lt;=0（年份未知）或权威年份 year&lt;=0 → GRAY，不静默自动选中；</li>
+     *   <li>带季场景豁免年份门槛，保留 {@link SeasonTitle#matches} 季号硬约束与媒体类型冲突排除。</li>
+     * </ul>
+     */
+    public static List<Candidate> rankCandidates(List<Movie.Video> videos, String query, int year,
+                                                 String workType, boolean hasSeasonMeta) {
+        List<Candidate> out = new ArrayList<Candidate>();
+        if (videos == null || videos.isEmpty()) return out;
         String q = FilterEngine.normalizeTitle(query);
-        if (q.length() == 0) return null;
+        if (q.length() == 0) return out;
         boolean queryDerivative = hasDerivative(q);
-        // v3.1.18：query 带季号时，候选必须季号一致 + 基名一致，否则直接跳过（无季/其它季全排除）
         boolean seasonQuery = SeasonTitle.queryHasSeason(query);
-        // v3.1.25 修订：带季场景豁免年份硬门槛（季年 vs 源站节目首播年常差多年）
         boolean seasonGuard = seasonQuery || hasSeasonMeta;
         String wantMedia = mediaTypeOfWorkType(workType);
-        Movie.Video best = null;
-        int bestScore = Integer.MIN_VALUE;
+        int order = 0;
         for (Movie.Video v : videos) {
+            order++;
             if (v == null || "folder".equals(v.tag) || TextUtils.isEmpty(v.id)) continue;
             if (seasonQuery && !SeasonTitle.matches(query, v.name)) continue;
-            // v3.1.25：仅无季场景应用年份差 ≤1 硬门槛（避免同名重拍因片名更工整而压过正确年份）
             if (!seasonGuard && year > 0 && v.year > 0 && Math.abs(v.year - year) > 1) continue;
-            // v3.1.25：媒体类型明确冲突时排除（仅双方都能判定类型时生效）
             if (!wantMedia.isEmpty()) {
                 String candMedia = mediaTypeOfType(v.type);
                 if (!candMedia.isEmpty() && !wantMedia.equals(candMedia)) continue;
@@ -72,23 +107,50 @@ public final class PinTitleMatch {
             String t = FilterEngine.normalizeTitle(v.name);
             if (t.length() == 0) continue;
             int score = matchScore(q, t, queryDerivative);
-            // v3.1.18：带季且已通过季号校验（季号一致 + 基名一致 + 非衍生）→ 至少给「候选包含查询」档。
-            // 注意：必须允许 matchScore 返回 0 的情况（如 query「庆余年第二季」vs 候选「庆余年2」：
-            // 归一后既不互相包含、字符重合率也仅 0.375），否则阿拉伯数字命名的源会全被丢弃。
             if (seasonQuery && score < 6) score = 6;
             if (score <= 0) continue;
+            int diff = -1;
             if (year > 0 && v.year > 0) {
-                int diff = Math.abs(v.year - year);
+                diff = Math.abs(v.year - year);
                 if (diff == 0) score += 4;
                 else if (diff <= 1) score += 2;
                 else score -= 2;
             }
-            if (score > bestScore) {
-                bestScore = score;
-                best = v;
+            int confidence;
+            if (seasonGuard) {
+                confidence = (diff == 0 || (seasonQuery && diff < 0)) ? CONF_HIGH : CONF_MEDIUM;
+            } else if (year <= 0 || v.year <= 0) {
+                confidence = CONF_GRAY;
+            } else if (diff == 0) {
+                confidence = CONF_HIGH;
+            } else if (diff <= 1) {
+                confidence = CONF_MEDIUM;
+            } else {
+                confidence = CONF_GRAY;
             }
+            out.add(new Candidate(v, score, confidence, order));
         }
-        return best;
+        if (out.size() > 1) {
+            java.util.Collections.sort(out, new java.util.Comparator<Candidate>() {
+                @Override
+                public int compare(Candidate a, Candidate b) {
+                    if (a.confidence != b.confidence) return b.confidence - a.confidence;
+                    int ya = a.year();
+                    int yb = b.year();
+                    if (ya != yb) {
+                        if (ya <= 0) return 1;
+                        if (yb <= 0) return -1;
+                        int da = year > 0 ? Math.abs(ya - year) : 0;
+                        int db = year > 0 ? Math.abs(yb - year) : 0;
+                        if (da != db) return da - db;
+                        return ya - yb;
+                    }
+                    if (a.score != b.score) return b.score - a.score;
+                    return a.order - b.order;
+                }
+            });
+        }
+        return out;
     }
 
     /** 片库频道 → TMDB 媒体类型；未知返回空串。 */

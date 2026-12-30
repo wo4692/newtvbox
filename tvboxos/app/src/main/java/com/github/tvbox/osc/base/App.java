@@ -64,6 +64,11 @@ public class App extends MultiDexApplication {
             com.github.tvbox.osc.pin.local.LocalLibrary.init(this);
         } catch (Throwable ignored) {
         }
+        // v3.1.26：本机片源绑定表初始化（独立可写库，异常静默降级）
+        try {
+            com.github.tvbox.osc.pin.local.PinBindingStore.init(this);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void initParams() {

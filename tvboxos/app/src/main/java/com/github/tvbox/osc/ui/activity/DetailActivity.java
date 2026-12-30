@@ -44,6 +44,7 @@ import com.github.tvbox.osc.cache.RoomDataManger;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.local.PinBindingStore;
 import com.github.tvbox.osc.ui.adapter.SeriesAdapter;
 import com.github.tvbox.osc.ui.adapter.SeriesFlagAdapter;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
@@ -853,6 +854,8 @@ public class DetailActivity extends BaseActivity {
         previewVodInfo.canonTmdbId = vodInfo.canonTmdbId;
         previewVodInfo.canonYear = vodInfo.canonYear;
         previewVodInfo.canonSeason = vodInfo.canonSeason;
+        // v3.1.26：进度键命名空间同步到预览 VodInfo
+        previewVodInfo.canonMediaType = vodInfo.canonMediaType;
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -1120,6 +1123,8 @@ public class DetailActivity extends BaseActivity {
                     vodInfo.canonTmdbId = canonTmdbId;
                     vodInfo.canonYear = canonYear;
                     vodInfo.canonSeason = canonSeason;
+                    // v3.1.26：进度键命名空间（movie/tv 与同号 tmdbId 隔离）
+                    vodInfo.canonMediaType = canonMediaType;
                     sourceKey = mVideo.sourceKey;
 
                     tvName.setText(mVideo.name);
@@ -1763,6 +1768,10 @@ public class DetailActivity extends BaseActivity {
             SeasonTitle.Parsed p = SeasonTitle.parseCandidate(video.name, false);
             boolean seasonMismatch = p.hasSeason && p.season > 0 && p.season != canonSeason;
             conflict = seasonMismatch || (nameConflict && overlap < 0.3d);
+        } else if (canonTmdbId > 0 && anchorYear <= 0 && y > 0) {
+            // v3.1.26 S6：锚点年份未知不再单独判冲突（避免源站错标年份误清 canon 中断续播），
+            // 仅片名相关且 canonYear 与 y 差 >1 时才判冲突
+            conflict = titleRelated && canonYear > 0 && Math.abs(y - canonYear) > 1;
         } else {
             conflict = (nameConflict && yearKnown && diff > 1)
                     || (diff >= 4 && !an.equals(cn) && overlap > 0d && overlap < 0.85d);
@@ -1771,6 +1780,12 @@ public class DetailActivity extends BaseActivity {
             LOG.i("echo-detail canon anchor conflict: reset canonTmdbId=" + canonTmdbId
                     + ", anchor=" + canonAnchorTitle + "/" + anchorYear
                     + ", detail=" + video.name + "/" + y);
+            try {
+                PinBindingStore.invalidate(
+                        PinBindingStore.identityKey(canonMediaType, canonTmdbId, canonAnchorTitle, anchorYear),
+                        sourceKey);
+            } catch (Throwable ignored) {
+            }
             canonTmdbId = 0L;
             canonYear = 0;
             canonSeason = 0;

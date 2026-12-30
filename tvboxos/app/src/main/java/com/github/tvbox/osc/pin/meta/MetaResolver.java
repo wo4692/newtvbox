@@ -155,7 +155,8 @@ public final class MetaResolver {
             // ② TMDB 二次覆盖（idLocked 时 fetchTmdb 严格按 seed.tmdbId + mediaType，失败静默忽略）
             if (TmdbClient.available()) {
                 TmdbMeta t = fetchTmdb(meta);
-                if (t != null && identityMatches(seed, t)) {
+                // v3.1.26 S1：本地库严格命中后 meta 已携带权威身份，按 meta 复核（非原始 seed）
+                if (t != null && identityMatches(meta, t)) {
                     WorkMeta refined = meta.copy();
                     // v3.1.3：TMDB 为主，标题/简介/类型/导演/主演/题材/年份/海报/backdrop 全覆盖
                     mergeTmdb(refined, t, true);
@@ -169,9 +170,18 @@ public final class MetaResolver {
 
         // ③ 库外影片 / 本地无可靠命中：TMDB 实时元数据（idLocked 时只按 id 取详情，不按名称降级）
         if (TmdbClient.available()) {
-            TmdbMeta t = fetchTmdb(seed);
-            if (t != null) {
-                deliverOnce(fromTmdb(t, seed), cb, delivered);
+            TmdbLookup lookup = lookupTmdb(seed);
+            if (lookup.exact != null && identityMatches(seed, lookup.exact)) {
+                deliverOnce(fromTmdb(lookup.exact, seed), cb, delivered);
+                return;
+            }
+            // v3.1.26 S1：身份复核不通过但同名（如 1960 老片在 TMDB 无对应年份条目），
+            // 仅补简介/演职员/题材/评分/backdrop 等非身份字段，保留 seed 自身标题/年份/海报与 ORIGIN_LOCAL
+            if (lookup.sameTitle != null && seed.tmdbId <= 0 && titleExact(seed, lookup.sameTitle)) {
+                WorkMeta enriched = seed.copy();
+                enriched.origin = WorkMeta.ORIGIN_LOCAL;
+                mergeNonIdentity(enriched, lookup.sameTitle);
+                deliverOnce(enriched, cb, delivered);
                 return;
             }
         }
@@ -192,6 +202,10 @@ public final class MetaResolver {
     /**
      * v3.1.25 修订：身份锁定时复核 TMDB 返回结果的 id 与媒体类型。
      * movie/tv 是独立 ID 命名空间（约 392 个同号冲突），复核不过则拒绝该结果，保留 seed 字段渲染。
+     * <p>v3.1.26：无 id 且 seed 年份已知时追加年份硬复核 —— TMDB 结果必须满足
+     * {@code |t.year - seed.year| <= 1}，含 {@code year=0} 兜底重搜的结果，防止同名翻拍
+     * （如「十一罗汉」1960 vs 2001）被高热度版本覆盖 tmdbId/year/title/overview；
+     * 无 id 且无年份时不允许凭 TMDB 搜索结果建立身份，只走 {@link #mergeNonIdentity} 补非身份字段。</p>
      */
     private static boolean identityMatches(WorkMeta seed, TmdbMeta t) {
         if (seed == null || t == null) return false;
@@ -199,7 +213,72 @@ public final class MetaResolver {
         String mt = normalizeMediaType(seed.mediaType);
         if ("tv".equals(mt) && t.isMovie()) return false;
         if ("movie".equals(mt) && !t.isMovie()) return false;
+        if (seed.tmdbId <= 0) {
+            if (seed.year <= 0) return false;
+            if (t.year <= 0 || Math.abs(t.year - seed.year) > 1) return false;
+        }
         return true;
+    }
+
+    /** v3.1.26 S1：双方归一标题/原名精确相等（用于仅补非身份字段的前置校验）。 */
+    private static boolean titleExact(WorkMeta m, TmdbMeta t) {
+        if (m == null || t == null) return false;
+        String[] want = {norm(m.title), norm(m.titleOrig)};
+        String[] got = {norm(t.titleZh), norm(t.titleEn), norm(t.originalTitle)};
+        for (String a : want) {
+            if (a.isEmpty()) continue;
+            for (String b : got) {
+                if (!b.isEmpty() && a.equals(b)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * v3.1.26 S1：只补非身份字段 —— overview、演职员（director/cast/writers 及人物引用）、
+     * genres、voteAvg（评分）、backdrop、runtime、countries。
+     * <b>绝不写入</b> tmdbId / title / titleOrig / year / poster / posterHd / mediaType / origin，
+     * 由调用方保持 {@code ORIGIN_LOCAL}，渲染 seed 自身标题/年份/海报 + TMDB 简介与演职员。
+     */
+    private static void mergeNonIdentity(WorkMeta m, TmdbMeta t) {
+        if (m == null || t == null) return;
+        String overview = t.pickOverview("");
+        if (!TextUtils.isEmpty(overview)) m.overview = overview;
+        if (t.genres != null && !t.genres.isEmpty()) {
+            List<String> zh = TmdbGenreZh.normalize(t.genres);
+            if (!zh.isEmpty()) m.genres = zh;
+        }
+        String backdrop = t.backdropUrl();
+        if (!TextUtils.isEmpty(backdrop)) m.backdrop = backdrop;
+        if (t.runtime > 0) m.runtime = t.runtime;
+        if (t.directors != null && !t.directors.isEmpty()) m.directors = new ArrayList<>(t.directors);
+        if (t.cast != null && !t.cast.isEmpty()) m.cast = new ArrayList<>(t.cast);
+        if (t.directorRefs != null && !t.directorRefs.isEmpty()) {
+            m.directorPersons = new ArrayList<>(t.directorRefs);
+        }
+        if (t.castRefs != null && !t.castRefs.isEmpty()) {
+            m.castPersons = new ArrayList<>(t.castRefs);
+        }
+        if (t.writerRefs != null && !t.writerRefs.isEmpty()) {
+            m.writerPersons = new ArrayList<>(t.writerRefs);
+            List<String> names = new ArrayList<>();
+            for (TmdbPersonRef r : t.writerRefs) {
+                if (r != null && !TextUtils.isEmpty(r.name) && !names.contains(r.name)) names.add(r.name);
+            }
+            m.writers = names;
+        }
+        if (t.countries != null && !t.countries.isEmpty()) m.countries = new ArrayList<>(t.countries);
+        if (t.voteAvg > 0) {
+            m.score = t.voteAvg;
+            m.scoreLabel = "TMDB 评分";
+        }
+        m.tmdbRefined = false;
+    }
+
+    /** v3.1.26 S1：exact 为通过身份复核的结果；sameTitle 为仅同名但身份不符的候选（只补非身份字段）。 */
+    private static final class TmdbLookup {
+        TmdbMeta exact;
+        TmdbMeta sameTitle;
     }
 
     /**
@@ -214,7 +293,13 @@ public final class MetaResolver {
      * （id 相等且已知 mediaType 与 t.isMovie() 一致），避免约 392 个 movie/tv 同号 id 冲突串页。</p>
      */
     private static TmdbMeta fetchTmdb(WorkMeta m) {
-        if (m == null) return null;
+        return lookupTmdb(m).exact;
+    }
+
+    /** v3.1.26 S1：带年份检索优先，year=0 兜底结果同样须经 identityMatches 才可作为身份来源。 */
+    private static TmdbLookup lookupTmdb(WorkMeta m) {
+        TmdbLookup out = new TmdbLookup();
+        if (m == null) return out;
         boolean known = m.hasWorkType();
         boolean primaryTv = known && !m.isMovie();
         // 已知类型：主端点优先，另一端点最后兜底；未知类型：先 movie 后 tv
@@ -230,15 +315,18 @@ public final class MetaResolver {
             for (boolean tv : idOrder) {
                 try {
                     TmdbMeta t = TmdbClient.fetchById(m.tmdbId, tv);
-                    if (t != null && identityMatches(m, t)) return t;
+                    if (t != null && identityMatches(m, t)) {
+                        out.exact = t;
+                        return out;
+                    }
                 } catch (PinException ignored) {
                 } catch (Throwable ignored) {
                 }
             }
-            return null;
+            return out;
         }
         List<String> queries = buildTmdbQueries(m);
-        if (queries.isEmpty()) return null;
+        if (queries.isEmpty()) return out;
         int[] years = m.year > 0 ? new int[]{m.year, 0} : new int[]{0};
         int[] quotas = known ? new int[]{3, 1} : new int[]{2, 2};
         int searches = 0;
@@ -249,12 +337,18 @@ public final class MetaResolver {
             for (String q : queries) {
                 for (int year : years) {
                     if (used >= quotas[ti] || searches >= MAX_TMDB_SEARCHES) break;
-                    if (SystemClock.uptimeMillis() >= deadline) return null;
+                    if (SystemClock.uptimeMillis() >= deadline) return out;
                     searches++;
                     used++;
                     try {
                         TmdbMeta t = TmdbClient.searchAndFetchQuery(q, year, tv);
-                        if (t != null) return t;
+                        if (t == null) continue;
+                        if (identityMatches(m, t)) {
+                            out.exact = t;
+                            return out;
+                        }
+                        // 身份不符但同名：仅记录为非身份字段候选，绝不覆盖身份
+                        if (out.sameTitle == null && titleExact(m, t)) out.sameTitle = t;
                     } catch (PinException ignored) {
                     } catch (Throwable ignored) {
                     }
@@ -262,7 +356,7 @@ public final class MetaResolver {
                 if (used >= quotas[ti] || searches >= MAX_TMDB_SEARCHES) break;
             }
         }
-        return null;
+        return out;
     }
 
     /** 候选片名按优先级：clean(titleOrig) → clean(title) → titleOrig → title（norm 去重、非空）。 */
