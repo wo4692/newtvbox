@@ -200,6 +200,26 @@ public final class PinBindingStore {
         });
     }
 
+    /**
+     * v3.1.29 S2：仅删除该身份的 work_version 版本锚，保留已正确点选的 source_binding，
+     * 用于错版年份复核失败时清锚回落常规匹配，避免误删正确源绑定。
+     */
+    public static void invalidateVersion(final String identityKey) {
+        if (TextUtils.isEmpty(identityKey)) return;
+        PinConfig.LIB_IO.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    SQLiteDatabase d = getDb();
+                    if (d != null) {
+                        d.delete("work_version", "identity_key = ?", new String[]{identityKey});
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
     /** 供「清除缓存」可选调用。 */
     public static void clearAll() {
         PinConfig.LIB_IO.execute(new Runnable() {

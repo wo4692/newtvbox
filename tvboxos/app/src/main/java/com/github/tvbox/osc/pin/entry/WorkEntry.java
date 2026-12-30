@@ -252,11 +252,13 @@ public final class WorkEntry {
                         b.putString(WD_WORK_TYPE, v.isTv()
                                 ? PinConfig.CH_SERIES : PinConfig.CH_MOVIE);
                         b.putString(WD_FROM, from == null ? FROM_SEARCH : from);
+                        // v3.1.29 A1/L1：搜索卡已解析的简介（带季时即季简介）统一在此无条件写入，
+                        // 带季分支不再重复赋值，也绝不写入任何身份字段。
+                        b.putString(WD_OVERVIEW, safe(v.overview));
                         if (v.seasonNumber > 0 && v.seasonEnriched) {
                             String seasonTitle = TextUtils.isEmpty(v.seasonTitle) ? title : v.seasonTitle;
                             b.putInt(WD_SEASON, v.seasonNumber);
                             b.putString(WD_SEASON_TITLE, safe(seasonTitle));
-                            b.putString(WD_OVERVIEW, safe(v.overview));
                             b.putString(WD_TITLE, safe(seasonTitle));
                         }
                         start(c, b);

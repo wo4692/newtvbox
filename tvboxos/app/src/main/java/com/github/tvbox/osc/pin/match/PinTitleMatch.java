@@ -11,6 +11,8 @@ import com.github.tvbox.osc.util.SeasonTitle;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * v3.1.2 放宽后的片名匹配（替代原 {@code FilterEngine.strictTitleMatch} 严格包含）。
@@ -28,6 +30,11 @@ import java.util.List;
  *
  * <p>v3.1.26：新增 {@link #rankCandidates}，按年份置信度分级（HIGH/MEDIUM/GRAY）返回候选列表；
  * 源站缺年份（v.year&lt;=0）或权威年份未知时标 GRAY，绝不静默自动选中，交由右栏并列展示。</p>
+ *
+ * <p>v3.1.29 B1/B2：无季且权威年份已知时，源站 {@code v.year<=0} 也从片名提取<b>强版本标记年份</b>，
+ * 与权威年份差 &gt;1 直接排除（如「完美无瑕2007」「(2007)」「2007版」不得混入 1999 右栏），
+ * 片名自带的合法年份（如「2007太空之旅」「2001太空漫游」「大话西游之2007」「1984」）不误杀；
+ * 带季场景豁免不变。</p>
  */
 public final class PinTitleMatch {
 
@@ -36,6 +43,14 @@ public final class PinTitleMatch {
     public static final int CONF_GRAY = 1;
 
     private static final String[] DERIVATIVES = {"解说", "预告", "花絮", "混剪", "速看", "盘点", "精彩片段", "番外"};
+    /**
+     * v3.1.29 S1：仅识别强版本标记形态的年份 —— (2007) / [2007] / 【2007】 / 2007版 / ·2007 / -2007 /
+     * 分隔符或标题末尾 2007；附加第二分支兼容「完美无瑕2007」这类无分隔符尾缀版本标记，
+     * 同时以「之」和纯 4 位年份片名门控排除「大话西游之2007」「1984」等片名自身年份。
+     */
+    private static final Pattern VERSION_YEAR = Pattern.compile(
+            "(?:(?<=[(（\\[【·\\-—\\s])|^)((?:19|20)\\d{2})(?=[)）\\]】\\s·\\-—]|版|$)"
+                    + "|(?<=[^\\d之])((?:19|20)\\d{2})(?=版|$)");
 
     private PinTitleMatch() {
     }
@@ -99,7 +114,13 @@ public final class PinTitleMatch {
             order++;
             if (v == null || "folder".equals(v.tag) || TextUtils.isEmpty(v.id)) continue;
             if (seasonQuery && !SeasonTitle.matches(query, v.name)) continue;
-            if (!seasonGuard && year > 0 && v.year > 0 && Math.abs(v.year - year) > 1) continue;
+            // v3.1.29 B1/B2/S1：v.year>0 的既有硬排除不变；v.year<=0 时仅对强版本标记年份硬排除，
+            // 防止「完美无瑕2007」等错版 GRAY 条目进入 1999 右栏，且不误杀片名自带合法年份。
+            if (!seasonGuard && year > 0) {
+                int candidateYear = v.year;
+                if (candidateYear <= 0) candidateYear = versionYearInName(v.name);
+                if (candidateYear > 0 && Math.abs((long) candidateYear - (long) year) > 1) continue;
+            }
             if (!wantMedia.isEmpty()) {
                 String candMedia = mediaTypeOfType(v.type);
                 if (!candMedia.isEmpty() && !wantMedia.equals(candMedia)) continue;
@@ -196,5 +217,25 @@ public final class PinTitleMatch {
             if (normTitle.contains(DERIVATIVES[i])) return true;
         }
         return false;
+    }
+
+    /**
+     * v3.1.29 S1：从片名提取强版本标记年份（1930~2099），如「完美无瑕2007」「(2007)」「2007版」
+     * 「·2007」「-2007」「末尾 2007」；片名自带年份（「2007太空之旅」「2001太空漫游」「大话西游之2007」「1984」）
+     * 与纯 4 位年份片名返回 0，避免误杀合法片源或误清跨源续播键。
+     * 供右栏年份硬排除与 {@code WorkDetailActivity.playDirect} 进度键冲突判定复用。
+     */
+    public static int versionYearInName(String name) {
+        if (TextUtils.isEmpty(name)) return 0;
+        String trimmed = name.trim();
+        if (trimmed.matches("(?:19|20)\\d{2}")) return 0;
+        Matcher m = VERSION_YEAR.matcher(name);
+        if (!m.find()) return 0;
+        try {
+            int y = Integer.parseInt(m.group());
+            return y >= 1930 && y <= 2099 ? y : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 }

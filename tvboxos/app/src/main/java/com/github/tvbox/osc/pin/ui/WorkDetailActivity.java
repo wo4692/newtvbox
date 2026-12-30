@@ -86,6 +86,8 @@ public class WorkDetailActivity extends BaseActivity {
     private PinChannelAdapter channelAdapter;
 
     private WorkMeta meta = new WorkMeta();
+    /** v3.1.29 A2：搜索卡（WD_OVERVIEW）自带简介，MetaResolver 交付的 seed 简介为空时优先显示。 */
+    private String entryOverview = "";
 
     private String seedSourceKey = "";
     private String seedVodId = "";
@@ -204,6 +206,9 @@ public class WorkDetailActivity extends BaseActivity {
         meta.season = b.getInt(WorkEntry.WD_SEASON, 0);
         meta.seasonTitle = safe(b.getString(WorkEntry.WD_SEASON_TITLE, ""));
         String seasonOverview = safe(b.getString(WorkEntry.WD_OVERVIEW, ""));
+        entryOverview = seasonOverview;
+        // v3.1.29 A1：WD_OVERVIEW 现已对普通电影卡（搜索卡自带简介）同样赋值，
+        // 带季时即季简介；仅写入非身份字段 overview。
         if (!TextUtils.isEmpty(seasonOverview)) meta.overview = seasonOverview;
         seedSourceKey = safe(b.getString(WorkEntry.WD_SEED_SOURCE_KEY, ""));
         seedVodId = safe(b.getString(WorkEntry.WD_SEED_VOD_ID, ""));
@@ -756,14 +761,10 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     /**
-     * v3.1.28 身份终极兜底校验：{@code seed.tmdbId > 0} 时，交付的元数据必须与 seed 身份一致。
-     * <p>三项任一不符即拒绝该次 metadata（不替换 {@link #meta}，简介/海报/演职员/年份全部保持 seed）：
-     * <ol>
-     *   <li>{@code resolved.tmdbId != seed.tmdbId}；</li>
-     *   <li>seed.mediaType 已知（movie/tv）且与 {@code resolved.mediaType} 不符；</li>
-     *   <li>{@code seed.year > 0 && resolved.year > 0 && Math.abs(resolved.year - seed.year) > 1}。</li>
-     * </ol>
-     * 仅做拒收，不修改任何字段，也不影响后续回调再次按同一口径校验。</p>
+     * v3.1.28 / v3.1.29 A2 两级身份校验的第一级 —— HARD_CONFLICT 整包拒收：
+     * {@code seed.tmdbId > 0} 时，交付的元数据必须在 tmdbId 与（已知）mediaType 上与 seed 一致。
+     * <p>任一不符即整包拒收（简介/海报/演职员/年份均不取），防止 2007 内容串进 1999 页面；
+     * 年份漂移不在此级拒收，改由 {@link #reconcileMeta} 走非身份字段安全降级。</p>
      */
     private static boolean identityTrusted(WorkMeta seed, WorkMeta resolved) {
         if (seed == null || resolved == null) return false;
@@ -774,7 +775,85 @@ public class WorkDetailActivity extends BaseActivity {
                 && !seedType.equals(resolved.mediaType)) {
             return false;
         }
-        return !(seed.year > 0 && resolved.year > 0 && Math.abs(resolved.year - seed.year) > 1);
+        return true;
+    }
+
+    /** v3.1.29 A2 第二级 —— YEAR_DRIFT：同 tmdbId + 同 mediaType，仅权威年份漂移 &gt;1。 */
+    private static boolean yearDrift(WorkMeta seed, WorkMeta resolved) {
+        return seed != null && resolved != null && seed.tmdbId > 0
+                && seed.year > 0 && resolved.year > 0
+                && Math.abs((long) resolved.year - (long) seed.year) > 1;
+    }
+
+    /**
+     * v3.1.29 A2：YEAR_DRIFT 下仅合并非身份内容，所有身份字段一律保持 seed。
+     * <p><b>绝不写入</b> title / titleOrig / year / poster / posterHd / tmdbId / mediaType / season / workType，
+     * origin 保持 seed 的 {@link WorkMeta#ORIGIN_LOCAL}；因此身份未变，不触发假重匹配。</p>
+     * 可合并：overview、directors / cast / writers 及 PersonRefs、genres、voteAvg、backdrop、countries。
+     */
+    private WorkMeta mergeTrustedContent(WorkMeta seed, WorkMeta resolved) {
+        WorkMeta out = seed.copy();
+        out.origin = WorkMeta.ORIGIN_LOCAL;
+        // 搜索卡简介优先；seed/resolved 简介仅在其为空时补齐
+        if (TextUtils.isEmpty(out.overview) && !TextUtils.isEmpty(entryOverview)) {
+            out.overview = entryOverview;
+        }
+        if (TextUtils.isEmpty(out.overview) && !TextUtils.isEmpty(resolved.overview)) {
+            out.overview = resolved.overview;
+        }
+        // v3.1.29 M2：题材/评分仅采信 TMDB 来源，防止本地库 tmdb_id 脏映射的题材/评分混入
+        if (resolved.origin == WorkMeta.ORIGIN_TMDB) {
+            if (resolved.genres != null && !resolved.genres.isEmpty()) {
+                out.genres = new ArrayList<>(resolved.genres);
+            }
+        }
+        if (resolved.countries != null && !resolved.countries.isEmpty()) {
+            out.countries = new ArrayList<>(resolved.countries);
+        }
+        if (!TextUtils.isEmpty(resolved.backdrop)) out.backdrop = resolved.backdrop;
+        // v3.1.29 L3：非身份字段 runtime 一并合并
+        if (resolved.runtime > 0) out.runtime = resolved.runtime;
+        if (resolved.directors != null && !resolved.directors.isEmpty()) {
+            out.directors = new ArrayList<>(resolved.directors);
+        }
+        if (resolved.cast != null && !resolved.cast.isEmpty()) {
+            out.cast = new ArrayList<>(resolved.cast);
+        }
+        if (resolved.writers != null && !resolved.writers.isEmpty()) {
+            out.writers = new ArrayList<>(resolved.writers);
+        }
+        if (resolved.directorPersons != null && !resolved.directorPersons.isEmpty()) {
+            out.directorPersons = new ArrayList<>(resolved.directorPersons);
+        }
+        if (resolved.castPersons != null && !resolved.castPersons.isEmpty()) {
+            out.castPersons = new ArrayList<>(resolved.castPersons);
+        }
+        if (resolved.writerPersons != null && !resolved.writerPersons.isEmpty()) {
+            out.writerPersons = new ArrayList<>(resolved.writerPersons);
+        }
+        // v3.1.29 M2：评分同样仅采信 TMDB 来源
+        if (resolved.origin == WorkMeta.ORIGIN_TMDB && resolved.score > 0) {
+            out.score = resolved.score;
+            out.scoreLabel = TextUtils.isEmpty(resolved.scoreLabel)
+                    ? "TMDB 评分" : resolved.scoreLabel;
+        }
+        out.tmdbRefined = false;
+        return out;
+    }
+
+    /**
+     * v3.1.29 A2：统一对 MetaResolver 交付结果做两级复核。
+     *
+     * @return {@code null} = HARD_CONFLICT 整包拒收；否则返回可直接渲染的元数据
+     *         （YEAR_DRIFT → 非身份安全降级；身份一致 → 原样采用并补搜索卡简介保底）。
+     */
+    private WorkMeta reconcileMeta(WorkMeta seed, WorkMeta resolved) {
+        if (!identityTrusted(seed, resolved)) return null;
+        if (yearDrift(seed, resolved)) return mergeTrustedContent(seed, resolved);
+        WorkMeta out = resolved.copy();
+        // v3.1.29 L2：搜索卡简介无条件优先（带季时 entryOverview 即季简介，与带季口径一致无回归）
+        if (!TextUtils.isEmpty(entryOverview)) out.overview = entryOverview;
+        return out;
     }
 
     private void startMetaResolve() {
@@ -791,19 +870,20 @@ public class WorkDetailActivity extends BaseActivity {
             @Override
             public void onMeta(WorkMeta resolved) {
                 if (destroyed || isFinishing() || resolved == null) return;
-                // v3.1.28 身份终极兜底：seed 已锁定 tmdbId 时，任何身份/媒体类型/年份漂移的
-                // 元数据一律拒收，仅保留 seed 自身字段渲染，禁止覆盖简介/海报/演职员/年份。
-                if (!identityTrusted(seed, resolved)) return;
-                meta = resolved;
+                // v3.1.29 A2：HARD_CONFLICT 整包拒收；YEAR_DRIFT 仅合并非身份内容（身份保持 seed）
+                WorkMeta reconciled = reconcileMeta(seed, resolved);
+                if (reconciled == null) return;
+                meta = reconciled;
                 renderMeta(meta);
                 // 审查 I1：元数据给出更准确的片名时（含初始标题为空的情况），
                 // 只要右栏还只有 seed 条目就用新片名再匹配一次
                 // v3.1.19：带季条目比较/匹配都用带季标题（matchTitle）
                 // v3.1.26：身份（tmdbId/mediaType）或年份变化时无条件重启右栏匹配，避免左栏 1960、右栏按 2001 搜
+                // v3.1.29：用 reconciled（YEAR_DRIFT 时身份等同 seed）判定，避免假重匹配
                 String newTitle = matchTitle(meta);
-                boolean identityChanged = resolved.tmdbId != lastMatchedTmdbId
-                        || !safe(resolved.mediaType).equals(safe(lastMatchedMediaType))
-                        || resolved.year != lastMatchedYear;
+                boolean identityChanged = meta.tmdbId != lastMatchedTmdbId
+                        || !safe(meta.mediaType).equals(safe(lastMatchedMediaType))
+                        || meta.year != lastMatchedYear;
                 boolean titleChanged = !TextUtils.isEmpty(newTitle)
                         && !PinText.norm(newTitle).equals(PinText.norm(matchedTitle));
                 if (identityChanged) {
@@ -838,21 +918,33 @@ public class WorkDetailActivity extends BaseActivity {
                 public void onResult(PinBindingStore.Version version) {
                     if (destroyed || isFinishing() || gen != matchGeneration) return;
                     if (version != null && version.valid() && !TextUtils.isEmpty(version.chosenSourceKey)) {
-                        // v3.1.26 S4：版本锚直连前校验源存在且未隐藏，不满足则清版本锚回落常规匹配
-                        boolean sourceOk = false;
-                        try {
-                            sourceOk = ApiConfig.get().getSource(version.chosenSourceKey) != null
-                                    && !SourceManager.isHidden(version.chosenSourceKey);
-                        } catch (Throwable ignored) {
-                        }
-                        if (sourceOk) {
-                            startChannelMatch(toBoundPick(version.chosenSourceKey, version.chosenVodId,
-                                    version.chosenYear, ""));
-                            return;
-                        }
-                        try {
-                            PinBindingStore.invalidate(key, null);
-                        } catch (Throwable ignored) {
+                        // v3.1.29 B3/S2/M3：版本锚直连前年份复核，chosenYear<=0 的脏锚同样不放行；
+                        // 清锚只用 invalidateVersion，保留正确的 source_binding（源不可见分支保持原样）
+                        boolean yearOk = meta == null || meta.year <= 0
+                                || (version.chosenYear > 0
+                                && Math.abs((long) version.chosenYear - (long) meta.year) <= 1);
+                        if (!yearOk) {
+                            try {
+                                PinBindingStore.invalidateVersion(key);
+                            } catch (Throwable ignored) {
+                            }
+                        } else {
+                            // v3.1.26 S4：版本锚直连前校验源存在且未隐藏，不满足则清版本锚回落常规匹配
+                            boolean sourceOk = false;
+                            try {
+                                sourceOk = ApiConfig.get().getSource(version.chosenSourceKey) != null
+                                        && !SourceManager.isHidden(version.chosenSourceKey);
+                            } catch (Throwable ignored) {
+                            }
+                            if (sourceOk) {
+                                startChannelMatch(toBoundPick(version.chosenSourceKey, version.chosenVodId,
+                                        version.chosenYear, ""));
+                                return;
+                            }
+                            try {
+                                PinBindingStore.invalidate(key, null);
+                            } catch (Throwable ignored) {
+                            }
                         }
                     }
                     resolveSeedBindingThenMatch(key, seedKey, gen);
@@ -1165,6 +1257,9 @@ public class WorkDetailActivity extends BaseActivity {
             // v3.1.26 M7：带季条目不写版本锚（季与片库节目级身份不同，避免污染直连）
             if (meta != null && meta.season > 0) return;
             if (entry == null || TextUtils.isEmpty(entry.sourceKey) || TextUtils.isEmpty(entry.vodId)) return;
+            // v3.1.29 B3：GRAY 条目不写版本锚、不写来源绑定，切断「2007 片源 → 已绑定直连」反馈环；
+            // 用户点选仍照常进入原版详细页播放。
+            if (entry.confidence == PinTitleMatch.CONF_GRAY) return;
             String key = PinBindingStore.identityKey(meta.mediaType, meta.tmdbId, meta.title, meta.year);
             // 候选年份未知时记 0，避免把身份年份伪标到未知版本上
             int year = entry.vodYear > 0 ? entry.vodYear : (entry.year > 0 ? entry.year : 0);
@@ -1212,8 +1307,19 @@ public class WorkDetailActivity extends BaseActivity {
         // v3.1.21：把已匹配到的 TMDB id / 年份 / 季号透传给详细页，作为跨片源续播键锚点
         // v3.1.26：若用户点选的候选年份与简介页身份年份明显冲突，不贴 A 的 canonTmdbId 到 B
         // v3.1.26 S6：仅在身份已锁定权威 id 时才因年份冲突清零 canon，避免源站错标年份中断续播
-        boolean yearConflict = meta != null && meta.tmdbId > 0 && entry.vodYear > 0
-                && meta.year > 0 && Math.abs(entry.vodYear - meta.year) > 1;
+        // v3.1.29 B3：源站 vodYear<=0 时追加片名年份冲突判定，防止「完美无瑕2007」与 1999 共享进度键
+        boolean yearConflict = false;
+        if (meta != null && meta.tmdbId > 0 && meta.year > 0) {
+            boolean vodYearConflict = entry.vodYear > 0
+                    && Math.abs((long) entry.vodYear - (long) meta.year) > 1;
+            boolean vodNameYearConflict = false;
+            if (!vodYearConflict && entry.vodYear <= 0 && !TextUtils.isEmpty(entry.vodName)) {
+                int nameYear = PinTitleMatch.versionYearInName(entry.vodName);
+                vodNameYearConflict = nameYear > 0
+                        && Math.abs((long) nameYear - (long) meta.year) > 1;
+            }
+            yearConflict = vodYearConflict || vodNameYearConflict;
+        }
         long canonId = yearConflict || meta == null ? 0L : meta.tmdbId;
         int canonYear = yearConflict ? Math.max(0, entry.vodYear) : (meta == null ? 0 : meta.year);
         intent.putExtra(DetailActivity.EXTRA_CANON_TMDB_ID, canonId);
