@@ -755,6 +755,28 @@ public class WorkDetailActivity extends BaseActivity {
         return w < 1 ? 1 : w;
     }
 
+    /**
+     * v3.1.28 身份终极兜底校验：{@code seed.tmdbId > 0} 时，交付的元数据必须与 seed 身份一致。
+     * <p>三项任一不符即拒绝该次 metadata（不替换 {@link #meta}，简介/海报/演职员/年份全部保持 seed）：
+     * <ol>
+     *   <li>{@code resolved.tmdbId != seed.tmdbId}；</li>
+     *   <li>seed.mediaType 已知（movie/tv）且与 {@code resolved.mediaType} 不符；</li>
+     *   <li>{@code seed.year > 0 && resolved.year > 0 && Math.abs(resolved.year - seed.year) > 1}。</li>
+     * </ol>
+     * 仅做拒收，不修改任何字段，也不影响后续回调再次按同一口径校验。</p>
+     */
+    private static boolean identityTrusted(WorkMeta seed, WorkMeta resolved) {
+        if (seed == null || resolved == null) return false;
+        if (seed.tmdbId <= 0) return true;
+        if (resolved.tmdbId != seed.tmdbId) return false;
+        String seedType = seed.mediaType;
+        if (("movie".equals(seedType) || "tv".equals(seedType))
+                && !seedType.equals(resolved.mediaType)) {
+            return false;
+        }
+        return !(seed.year > 0 && resolved.year > 0 && Math.abs(resolved.year - seed.year) > 1);
+    }
+
     private void startMetaResolve() {
         final long pinId = meta.pinId;
         final String title = meta.title;
@@ -769,6 +791,9 @@ public class WorkDetailActivity extends BaseActivity {
             @Override
             public void onMeta(WorkMeta resolved) {
                 if (destroyed || isFinishing() || resolved == null) return;
+                // v3.1.28 身份终极兜底：seed 已锁定 tmdbId 时，任何身份/媒体类型/年份漂移的
+                // 元数据一律拒收，仅保留 seed 自身字段渲染，禁止覆盖简介/海报/演职员/年份。
+                if (!identityTrusted(seed, resolved)) return;
                 meta = resolved;
                 renderMeta(meta);
                 // 审查 I1：元数据给出更准确的片名时（含初始标题为空的情况），

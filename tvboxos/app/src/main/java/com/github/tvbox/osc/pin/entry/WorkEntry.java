@@ -209,8 +209,9 @@ public final class WorkEntry {
     }
 
     /**
-     * v3.1.4 TMDB 直搜影视卡片跳转：优先按 tmdbId 命中本地库进片库详情；未命中则仅带 TMDB 元数据进
-     * {@link WorkDetailActivity}（不写 seed extras，右栏按标题全量匹配可见源）。
+     * v3.1.4 TMDB 直搜影视卡片跳转：始终以搜索卡 {@code v} 的 tmdbId/mediaType/year/title/poster
+     * 作为身份进入 {@link WorkDetailActivity}；本地库仅按 {@code (tmdbId, mediaType)} 精确命中且
+     * 年份一致（±1）时补 {@link #WD_PIN_ID}（保住收藏/进度/绑定），绝不替换身份（v3.1.28 身份防御加固）。
      */
     public static void openFromTmdbResult(final Context c, final TmdbVideoItem v, final String from) {
         openFromTmdbResult(c, v, from, null);
@@ -231,17 +232,14 @@ public final class WorkEntry {
                     @Override
                     public void run() {
                         if (!activityAlive(c)) return;
-                        // v3.1.19：带季条目不再走片库命中（片库是节目级、无季信息，会把带季标题冲掉）
-                        if (local != null && v.seasonNumber <= 0) {
-                            openFromPin(c, local.toPinWork(),
-                                    from == null ? FROM_SEARCH : from);
-                            if (onOpened != null) onOpened.run();
-                            return;
-                        }
+                        // v3.1.28：统一走 Bundle 分支，绝不按本地库行身份替换搜索卡身份。
+                        // 本地库 tmdb_id 脏映射或元数据过期时，openFromPin 会把 1999 卡串到 2007 页；
+                        // 仅在本地库条目年份与搜索卡一致（±1）时才带 local.id 保住收藏/进度/绑定，
+                        // 否则写 0L，避免脏映射把绑定串到另一部作品；其余身份字段一律以搜索卡 v 为准。
                         Bundle b = new Bundle();
-                        // v3.1.19 N6：带季条目不进片库命中分支（片库是节目级、无季信息），
-                        // 但仍保留 local.id 作为 pinId，以免丢收藏/观看进度
-                        b.putLong(WD_PIN_ID, local != null ? local.id : 0L);
+                        boolean pinYearOk = local != null && local.year > 0
+                                && Math.abs(local.year - v.year) <= 1;
+                        b.putLong(WD_PIN_ID, pinYearOk ? local.id : 0L);
                         b.putLong(WD_TMDB_ID, v.tmdbId);
                         b.putString(WD_MEDIA_TYPE, mediaTypeOfTmdb(v.mediaType));
                         // v3.1.19：带季富化后 v.title 已是带季标题，且 year/poster/overview 均为季级数据

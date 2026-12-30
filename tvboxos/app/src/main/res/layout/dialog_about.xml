@@ -67,4 +67,19 @@
         android:textColor="@color/dialog_text_hint"
         android:textSize="@dimen/ts_20" />
 
+    <TextView
+        android:id="@+id/btnAboutCheckUpdate"
+        android:layout_width="@dimen/vs_600"
+        android:layout_height="@dimen/vs_50"
+        android:layout_marginTop="@dimen/vs_20"
+        android:background="@drawable/button_danmu_setting"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:gravity="center"
+        android:maxLines="1"
+        android:text="@string/update_check_button"
+        android:textColor="@color/dialog_text_primary"
+        android:textSize="@dimen/ts_20" />
+
 </LinearLayout>
