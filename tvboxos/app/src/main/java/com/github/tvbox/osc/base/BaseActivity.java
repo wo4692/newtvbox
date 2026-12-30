@@ -10,6 +10,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 
 import androidx.annotation.Nullable;
@@ -20,6 +22,7 @@ import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.callback.EmptyCallback;
 import com.github.tvbox.osc.callback.LoadingCallback;
 import com.github.tvbox.osc.util.AppManager;
+import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.kingja.loadsir.callback.Callback;
 import com.kingja.loadsir.core.LoadService;
 import com.kingja.loadsir.core.LoadSir;
@@ -73,10 +76,34 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
         super.onCreate(savedInstanceState);
         setContentView(getLayoutResID());
         mContext = this;
+        FocusCoordinator.bind(this);
         initSystemUiListener();
         CutoutUtil.adaptCutoutAboveAndroidP(mContext, true);//设置刘海
         AppManager.getInstance().addActivity(this);
         init();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // 只切换 DPAD_MODE，不消费按键：遥控器 OK 一次直达、方向键行为零改动
+        FocusCoordinator.onKey(this, event);
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        // 全局前置闸门：鼠标/触摸板左键两步确认、飞鼠防抖；true = 全局消费
+        if (FocusCoordinator.onTouch(this, event)) {
+            // S5：首击消费 UP 时补发 CANCEL，清除 View.onTouchEvent(DOWN) 设置的 state_pressed
+            if (event != null && event.getAction() == MotionEvent.ACTION_UP) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
     }
 
     @Override
@@ -233,6 +260,8 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
 
     @Override
     protected void onDestroy() {
+        // S3：首行清理弹窗栈与静态 Activity/Decor 引用，避免 finish 时泄漏并阻断后续回焦
+        FocusCoordinator.unbind(this);
         super.onDestroy();
         AppManager.getInstance().finishActivity(this);
     }

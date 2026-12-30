@@ -42,6 +42,8 @@ import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
 import com.github.tvbox.osc.util.ImgUtil;
 import com.github.tvbox.osc.util.SourceManager;
+import com.github.tvbox.osc.util.focus.FocusAnchor;
+import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
@@ -154,6 +156,15 @@ public class WorkDetailActivity extends BaseActivity {
         rvChannels.setHasFixedSize(false);
         rvChannels.setLayoutManager(new V7LinearLayoutManager(mContext, 1, false));
         channelAdapter = new PinChannelAdapter();
+        FocusAnchor.setKeyExtractor(channelAdapter, new FocusAnchor.KeyExtractor() {
+            @Override
+            public String keyOf(Object item, int position, View focusedView) {
+                if (!(item instanceof ChannelEntry)) return null;
+                ChannelEntry entry = (ChannelEntry) item;
+                return (entry.sourceKey == null ? "" : entry.sourceKey)
+                        + "|" + (entry.vodId == null ? "" : entry.vodId);
+            }
+        });
         rvChannels.setAdapter(channelAdapter);
         channelAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
@@ -860,11 +871,25 @@ public class WorkDetailActivity extends BaseActivity {
     private void clearNonSeedChannels() {
         List<ChannelEntry> data = channelAdapter.getData();
         if (data == null || data.isEmpty()) return;
+        // v3.1.27：异步重匹配前记锚点（sourceKey|vodId），重绑后按稳定 key 回焦
+        View focused = rvChannels.findFocus();
+        int pos = focused == null
+                ? rvChannels.getSelectedPosition()
+                : FocusAnchor.positionOf(rvChannels, focused);
+        String key = null;
+        if (pos >= 0 && pos < data.size()) {
+            ChannelEntry anchorEntry = data.get(pos);
+            if (anchorEntry != null) {
+                key = safe(anchorEntry.sourceKey) + "|" + safe(anchorEntry.vodId);
+            }
+        }
+        FocusCoordinator.rememberAnchor(rvChannels, pos, key, rvChannels.hasFocus());
         for (int i = data.size() - 1; i >= 0; i--) {
             ChannelEntry e = data.get(i);
             if (e != null && !e.seed) data.remove(i);
         }
         channelAdapter.notifyDataSetChanged();
+        FocusCoordinator.restoreAnchor(rvChannels);
     }
 
     private void startChannelMatch() {

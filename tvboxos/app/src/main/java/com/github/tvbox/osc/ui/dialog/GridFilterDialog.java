@@ -48,6 +48,7 @@ public class GridFilterDialog extends BaseDialog {
     }
 
     public void setOnDismiss(Callback callback) {
+        // v3.1.27：BaseDialog.setOnDismissListener 已链式追加，此处不再覆盖前序监听
         setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface dialogInterface) {

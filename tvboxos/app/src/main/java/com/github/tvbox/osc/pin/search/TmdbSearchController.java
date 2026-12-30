@@ -6,6 +6,7 @@ import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -26,6 +27,8 @@ import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.SeasonTitle;
+import com.github.tvbox.osc.util.focus.FocusAnchor;
+import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
@@ -50,6 +53,77 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
     private static final int QUERY_MAX_CHARS = 16;
     /** 跨行聚焦未挂载时的最大重试次数。 */
     private static final int FOCUS_RETRY = 3;
+
+    /** v3.1.27 M1：按实际聚焦卡片的 tmdbId / person.id / sourceKey|vodId + #column 生成稳定回焦 key。 */
+    private static final FocusAnchor.KeyExtractor SEARCH_KEY_EXTRACTOR =
+            new FocusAnchor.KeyExtractor() {
+                @Override
+                public String keyOf(Object item, int position, View focusedView) {
+                    if (!(item instanceof TmdbSearchAdapter.Row)) return null;
+                    TmdbSearchAdapter.Row row = (TmdbSearchAdapter.Row) item;
+                    int column = columnOf(focusedView);
+                    String base = rowKeyAt(row, column >= 0 ? column : 0);
+                    if (base == null) return null;
+                    return column >= 0 ? base + "#" + column : base;
+                }
+
+                @Override
+                public List<String> keysOf(Object item, int position) {
+                    if (!(item instanceof TmdbSearchAdapter.Row)) return null;
+                    TmdbSearchAdapter.Row row = (TmdbSearchAdapter.Row) item;
+                    int size = 0;
+                    if (row.type == TmdbSearchAdapter.TYPE_VIDEO_ROW && row.videos != null) {
+                        size = row.videos.size();
+                    } else if (row.type == TmdbSearchAdapter.TYPE_PERSON_ROW && row.persons != null) {
+                        size = row.persons.size();
+                    } else if (row.type == TmdbSearchAdapter.TYPE_SOURCE_ROW && row.sourceVideos != null) {
+                        size = row.sourceVideos.size();
+                    }
+                    List<String> keys = new ArrayList<String>();
+                    for (int i = 0; i < size; i++) {
+                        String key = rowKeyAt(row, i);
+                        if (key != null) keys.add(key);
+                    }
+                    return keys.isEmpty() ? null : keys;
+                }
+            };
+
+    /** 行内第 index 张卡片的稳定 key（不取 row.*.get(0)）。 */
+    private static String rowKeyAt(TmdbSearchAdapter.Row row, int index) {
+        if (row == null || index < 0) return null;
+        if (row.type == TmdbSearchAdapter.TYPE_VIDEO_ROW
+                && row.videos != null && index < row.videos.size()) {
+            TmdbVideoItem v = row.videos.get(index);
+            return v == null ? null : "v:" + v.tmdbId + ":" + v.mediaType;
+        }
+        if (row.type == TmdbSearchAdapter.TYPE_PERSON_ROW
+                && row.persons != null && index < row.persons.size()) {
+            TmdbPerson.Item p = row.persons.get(index);
+            return p == null ? null : "p:" + p.id;
+        }
+        if (row.type == TmdbSearchAdapter.TYPE_SOURCE_ROW
+                && row.sourceVideos != null && index < row.sourceVideos.size()) {
+            Movie.Video v = row.sourceVideos.get(index);
+            return v == null ? null : "s:" + row.sourceKey + "|" + (v.id == null ? "" : v.id);
+        }
+        return null;
+    }
+
+    /** 从聚焦卡片向上找到 videoRowSlots / personRowSlots 的直接槽位下标。 */
+    private static int columnOf(View focusedView) {
+        if (focusedView == null) return -1;
+        View cur = focusedView;
+        ViewParent parent = cur.getParent();
+        while (parent instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) parent;
+            if (group.getId() == R.id.videoRowSlots || group.getId() == R.id.personRowSlots) {
+                return group.indexOfChild(cur);
+            }
+            cur = group;
+            parent = group.getParent();
+        }
+        return -1;
+    }
 
     private Activity activity;
     private View root;
@@ -118,6 +192,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             rvResult.setHasFixedSize(false);
             rvResult.setLayoutManager(new V7LinearLayoutManager(a, V7LinearLayoutManager.VERTICAL, false));
             adapter = new TmdbSearchAdapter(this);
+            FocusAnchor.setKeyExtractor(adapter, SEARCH_KEY_EXTRACTOR);
             rvResult.setAdapter(adapter);
         }
 
@@ -404,9 +479,27 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
      */
     private void renderRows() {
         if (adapter == null) return;
+        captureResultAnchor();
         List<TmdbSearchAdapter.Row> rows = new ArrayList<TmdbSearchAdapter.Row>(baseRows);
         rows.addAll(buildLegacyTailRows());
         adapter.setNewData(rows);
+        FocusCoordinator.restoreAnchor(rvResult);
+    }
+
+    /** 全量重绑前记锚点，避免异步源站分区回调把焦点冲掉。 */
+    private void captureResultAnchor() {
+        if (rvResult == null || adapter == null) return;
+        View focused = rvResult.findFocus();
+        int pos = focused == null ? -1 : FocusAnchor.positionOf(rvResult, focused);
+        String key = null;
+        if (pos >= 0 && pos < adapter.getItemCount()) {
+            try {
+                key = SEARCH_KEY_EXTRACTOR.keyOf(
+                        adapter.getItem(pos), pos, focused);
+            } catch (Throwable ignored) {
+            }
+        }
+        FocusCoordinator.rememberAnchor(rvResult, pos, key, rvResult.hasFocus());
     }
 
     /**

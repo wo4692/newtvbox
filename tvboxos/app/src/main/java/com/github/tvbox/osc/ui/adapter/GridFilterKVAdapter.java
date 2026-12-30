@@ -14,6 +14,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.chad.library.adapter.base.BaseViewHolder;
 import com.github.tvbox.osc.R;
+import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 
 import java.util.ArrayList;
@@ -174,8 +175,11 @@ public class GridFilterKVAdapter extends BaseQuickAdapter<String, BaseViewHolder
     @Override
     protected void convert(final BaseViewHolder helper, String item) {
         helper.setText(R.id.filterValue, item);
+        // v3.1.27：本适配器已有独立的「焦点 → 确认」两步状态机，向全局闸门注册幂等豁免
+        FocusCoordinator.registerExempt(helper.itemView);
         final TextView val = helper.getView(R.id.filterValue);
         if (val == null) return;
+        FocusCoordinator.registerExempt(val);
         boolean on = selected.contains(item);
         int pos = helper.getLayoutPosition();
         val.setSelected(on);

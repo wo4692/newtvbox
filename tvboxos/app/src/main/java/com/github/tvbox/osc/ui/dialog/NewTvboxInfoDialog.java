@@ -28,6 +28,12 @@ public class NewTvboxInfoDialog extends BaseDialog {
     }
 
     @Override
+    protected boolean isNonModalOverlay() {
+        // 非模态说明面板：绝不参与 pushModal/popModal，绝不抢焦点
+        return true;
+    }
+
+    @Override
     public void show() {
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;

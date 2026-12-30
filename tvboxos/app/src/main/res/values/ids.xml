@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FocusCoordinator 豁免标记 key：使用带 key 的 setTag，避免覆盖业务 View 的普通 tag -->
+    <item type="id" name="focus_coordinator_exempt" />
+</resources>

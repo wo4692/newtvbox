@@ -19,6 +19,8 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.github.tvbox.osc.util.focus.FocusCoordinator;
+
 import java.util.Map;
 
 import xyz.doikki.videoplayer.controller.BaseVideoController;
@@ -100,6 +102,8 @@ public abstract class BaseController extends BaseVideoController implements Gest
         super.initView();
         mAudioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
         mGestureDetector = new GestureDetector(getContext(), this);
+        // v3.1.27：播放器控制区（含 seekBar Hover/手势）豁免全局两步确认与 Hover 吞没
+        FocusCoordinator.registerExempt(this);
         setOnTouchListener(this);
         mSlideInfo = findViewWithTag("vod_control_slide_info");
         mLoading = findViewWithTag("vod_control_loading");

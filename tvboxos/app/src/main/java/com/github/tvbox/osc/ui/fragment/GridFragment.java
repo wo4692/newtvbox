@@ -40,6 +40,8 @@ import com.github.tvbox.osc.ui.tv.widget.LoadMoreView;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.ImgUtil;
+import com.github.tvbox.osc.util.focus.FocusAnchor;
+import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.orhanobut.hawk.Hawk;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
@@ -204,6 +206,12 @@ public class GridFragment extends BaseLazyFragment {
         mGridView.setHasFixedSize(true);
         style=ImgUtil.initStyle();
         gridAdapter = new GridAdapter(isFolederMode(), style);
+        FocusAnchor.setKeyExtractor(gridAdapter, new FocusAnchor.KeyExtractor() {
+            @Override
+            public String keyOf(Object item, int position, View focusedView) {
+                return item instanceof Movie.Video ? videoFocusKey((Movie.Video) item) : null;
+            }
+        });
         this.page =1;
         this.maxPage =1;
         this.isLoad = false;
@@ -338,6 +346,31 @@ public class GridFragment extends BaseLazyFragment {
         initPullRefresh();
     }
 
+    /** 稳定锚点 key：sourceKey|vodId，列表异步刷新后按此回焦。 */
+    private static String videoFocusKey(Movie.Video video) {
+        if (video == null) return null;
+        return (video.sourceKey == null ? "" : video.sourceKey)
+                + "|" + (video.id == null ? "" : video.id);
+    }
+
+    /** setNewData 前记锚点：优先真实焦点位置，其次 TvRecyclerView 派生选中位置。 */
+    private void captureGridAnchor() {
+        if (mGridView == null || gridAdapter == null) return;
+        View focused = mGridView.findFocus();
+        int pos = focused == null
+                ? mGridView.getSelectedPosition()
+                : FocusAnchor.positionOf(mGridView, focused);
+        String key = null;
+        if (pos >= 0 && gridAdapter.getData() != null && pos < gridAdapter.getData().size()) {
+            key = videoFocusKey(gridAdapter.getData().get(pos));
+        }
+        FocusCoordinator.rememberAnchor(mGridView, pos, key, mGridView.hasFocus());
+    }
+
+    private void restoreGridAnchor() {
+        if (mGridView != null) FocusCoordinator.restoreAnchor(mGridView);
+    }
+
     private void initPullRefresh() {
         pullRefreshThreshold = ViewConfiguration.get(mContext).getScaledTouchSlop() * 6;
         mGridView.addOnItemTouchListener(new RecyclerView.OnItemTouchListener() {
@@ -426,7 +459,9 @@ public class GridFragment extends BaseLazyFragment {
                         showSuccess();
                         isLoad = true;
                         hasActionItems = hasActionVideo(absXml.movie.videoList);
+                        captureGridAnchor();
                         gridAdapter.setNewData(absXml.movie.videoList);
+                        restoreGridAnchor();
                     } else {
                         hasActionItems = hasActionItems || hasActionVideo(absXml.movie.videoList);
                         gridAdapter.addData(absXml.movie.videoList);
@@ -618,7 +653,9 @@ public class GridFragment extends BaseLazyFragment {
             }
             isLoad = true;
             hasActionItems = hasActionVideo(videos);
+            captureGridAnchor();
             gridAdapter.setNewData(videos);
+            restoreGridAnchor();
         } else {
             hasActionItems = hasActionItems || hasActionVideo(videos);
             gridAdapter.addData(videos);

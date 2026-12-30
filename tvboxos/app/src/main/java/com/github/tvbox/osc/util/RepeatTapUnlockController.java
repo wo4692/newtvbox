@@ -8,6 +8,8 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 
+import com.github.tvbox.osc.util.focus.FocusCoordinator;
+
 /**
  * 连续确认键/鼠标左键解锁控制器（纯 Android SDK，无业务依赖）。
  * <p>
@@ -54,6 +56,8 @@ public final class RepeatTapUnlockController
         this.requiredCount = requiredCount;
         this.windowMs = windowMs;
         this.listener = listener;
+        // v3.1.27：8 连击目标走自身 DOWN 计数，向全局两步确认闸门注册幂等豁免
+        FocusCoordinator.registerExempt(target);
         target.setOnTouchListener(this);
         target.setOnKeyListener(this);
     }

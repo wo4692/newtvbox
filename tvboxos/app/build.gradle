@@ -23,8 +23,8 @@ android {
     defaultConfig {
         applicationId 'com.github.tvbox.osc.jun'
         targetSdkVersion 28
-        versionCode 336
-        versionName '3.1.26'
+        versionCode 337
+        versionName '3.1.27'
         multiDexEnabled true
         buildConfigField "String", "TMDB_TOKEN", "\"${tmdbToken}\""
         buildConfigField "String", "TMDB_API_KEY", "\"${tmdbApiKey}\""

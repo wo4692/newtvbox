@@ -47,6 +47,7 @@ import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.PlayerHelper;
 import com.github.tvbox.osc.util.RepeatTapUnlockController;
+import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.lzy.okgo.OkGo;
 import com.lzy.okgo.callback.FileCallback;
@@ -848,6 +849,8 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
         // v3.1.24：全新安装首行锁定入口与 8 连击解锁（原 llApi / llApiHistory 监听器一行不改）
         llNewTvboxEntry = findViewById(R.id.llNewTvboxEntry);
+        // v3.1.27：8 连击解锁入口豁免全局两步确认，保证连续点击每次都进 RepeatTapUnlockController
+        FocusCoordinator.registerExempt(llNewTvboxEntry);
         llNewTvboxEntry.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
