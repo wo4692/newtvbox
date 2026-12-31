@@ -137,6 +137,11 @@ public class SourceViewModel extends ViewModel {
         sortCache.remove(sourceKey);
     }
 
+    /** 仅用于自有首页连续失败时判定是否存在历史 AbsSortXml 缓存（降级备胎）。 */
+    public static AbsSortXml peekSortCache(String sourceKey) {
+        return sourceKey == null ? null : sortCache.get(sourceKey);
+    }
+
     public static void clearRuntimeCache() {
         sortCache.clear();
         extendCache.clear();

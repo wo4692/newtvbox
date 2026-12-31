@@ -25,6 +25,8 @@ import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.base.BaseActivity;
 import com.github.tvbox.osc.event.ServerEvent;
+import com.github.tvbox.osc.pin.content.OwnHomeRepository;
+import com.github.tvbox.osc.pin.model.PinWork;
 import com.github.tvbox.osc.pin.search.TmdbSearchController;
 import com.github.tvbox.osc.ui.adapter.PinyinAdapter;
 import com.github.tvbox.osc.ui.dialog.RemoteDialog;
@@ -51,6 +53,7 @@ import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 
 /**
  * 搜索输入页（v3.1.4 起不再包含旧全源搜索任务机/搜索结果适配器）。
@@ -67,7 +70,6 @@ import java.util.HashMap;
  * </ul>
  */
 public class SearchActivity extends BaseActivity {
-    private static final String HOT_SEARCH_URL = "https://movie.douban.com/j/search_subjects?type=tv&tag=%E7%83%AD%E9%97%A8&sort=recommend&page_limit=20&page_start=0";
     private static final String[] DEFAULT_HOT_WORDS = {
             "\u5bb6\u4e1a",
             "\u4e3b\u89d2",
@@ -537,43 +539,30 @@ public class SearchActivity extends BaseActivity {
             return;
         }
         hotWordsRequested = true;
-        // 加载热词
-        OkGo.<String>get(HOT_SEARCH_URL)
-                .headers("User-Agent", "Mozilla/5.0")
-                .execute(new AbsCallback<String>() {
-                    @Override
-                    public void onSuccess(Response<String> response) {
-                        try {
-                            ArrayList<String> data = new ArrayList<String>();
-                            JsonArray itemList = JsonParser.parseString(response.body()).getAsJsonObject().get("subjects").getAsJsonArray();
-                            for (JsonElement ele : itemList) {
-                                JsonObject obj = (JsonObject) ele;
-                                if (obj.has("title")) {
-                                    addHotWord(data, obj.get("title").getAsString());
-                                }
-                            }
-                            if (data.isEmpty()) {
-                                useDefaultHotWords();
-                                return;
-                            }
-                            cacheHotWords(data);
-                        } catch (Throwable th) {
-                            th.printStackTrace();
-                            useDefaultHotWords();
-                        }
+        // v3.1.31：热搜词改读自有内容库 /v1/hot/search（keyword == title_orig；不传 token/uid）
+        OwnHomeRepository.loadHotSearch(new OwnHomeRepository.Callback<List<PinWork>>() {
+            @Override
+            public void onSuccess(List<PinWork> data) {
+                ArrayList<String> words = new ArrayList<>();
+                if (data != null) {
+                    for (PinWork w : data) {
+                        if (w == null || TextUtils.isEmpty(w.title)) continue;
+                        String keyword = w.title.trim();
+                        if (!words.contains(keyword)) words.add(keyword);
                     }
+                }
+                if (words.isEmpty()) {
+                    useDefaultHotWords();
+                } else {
+                    cacheHotWords(words);
+                }
+            }
 
-                    @Override
-                    public void onError(Response<String> response) {
-                        super.onError(response);
-                        useDefaultHotWords();
-                    }
-
-                    @Override
-                    public String convertResponse(okhttp3.Response response) throws Throwable {
-                        return response.body().string();
-                    }
-                });
+            @Override
+            public void onFailure(String msg) {
+                useDefaultHotWords();
+            }
+        });
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)

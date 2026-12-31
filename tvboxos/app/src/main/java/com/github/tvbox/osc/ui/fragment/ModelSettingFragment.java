@@ -38,6 +38,7 @@ import com.github.tvbox.osc.ui.dialog.NewTvboxInfoDialog;
 import com.github.tvbox.osc.ui.dialog.SearchRemoteTvDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
+import com.github.tvbox.osc.ui.unlock.HiddenEntryPolicy;
 import com.github.tvbox.osc.util.DanmuHelper;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.FileUtils;
@@ -137,6 +138,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
         // 只做状态对齐，避免每次 onResume 抢焦点
         boolean want = isApiRowUnlocked();
         if (want != apiRowUnlocked) {
+            HiddenEntryPolicy.applySetting(this);
             apiRowUnlocked = want;
             applyApiRowMode(want);
         }
@@ -144,6 +146,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
     @Override
     protected void init() {
+        HiddenEntryPolicy.applySetting(this);
         tvFastSearchText = findViewById(R.id.showFastSearchText);
         tvFastSearchText.setText(Hawk.get(HawkConfig.FAST_SEARCH_MODE, true) ? "开启" : "关闭");
         tvm3u8AdText = findViewById(R.id.m3u8AdText);
@@ -373,7 +376,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                         tvApi.setText(api);
                         refreshApiLineText();
                         if (!oldApi.equals(api)) {
-                            restartAppAfterConfigChanged();
+                            applyConfigSilentlyThenReturn();
                         }
                     }
 
@@ -420,7 +423,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                         refreshApiLineText();
                         dialog.dismiss();
                         if (!oldApi.equals(value)) {
-                            restartAppAfterConfigChanged();
+                            applyConfigSilentlyThenReturn();
                         }
                     }
 
@@ -466,7 +469,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                         refreshApiLineText();
                         dialog.dismiss();
                         if (!oldApi.equals(newApi)) {
-                            restartAppAfterConfigChanged();
+                            applyConfigSilentlyThenReturn();
                         }
                     }
 
@@ -717,6 +720,8 @@ public class ModelSettingFragment extends BaseLazyFragment {
         SettingActivity.callback = new SettingActivity.DevModeCallback() {
             @Override
             public void onChange() {
+                // 审查 #4：调试入口不得绕过锁定态
+                if (!HiddenEntryPolicy.isUnlocked()) return;
                 findViewById(R.id.llDebug).setVisibility(View.VISIBLE);
             }
         };
@@ -870,7 +875,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
                     @Override
                     public void onUnlocked() {
-                        Hawk.put(HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED, true);
+                        HiddenEntryPolicy.unlock();
+                        // 审查 #2：立即展开全部隐藏行，避免设置页内 8 连击后仍留 9 行 GONE
+                        HiddenEntryPolicy.applySetting(ModelSettingFragment.this);
                         dismissNewTvboxInfo();
                         applyApiRowMode(true);
                     }
@@ -888,22 +895,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
         applyApiRowMode(apiRowUnlocked);
     }
 
-    /** 已解锁返回 true；否则按覆盖安装策略（lastUpdateTime > firstInstallTime 且有历史配置数据）为升级老用户自动解锁 */
+    /** 仅认进程内解锁态；忽略旧 HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED 键值，重启自动恢复隐藏。 */
     private boolean isApiRowUnlocked() {
-        try {
-            if (Hawk.get(HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED, false)) return true;
-            PackageInfo info = mContext.getPackageManager()
-                    .getPackageInfo(mContext.getPackageName(), 0);
-            // 清数据只清 Hawk、不重置安装/更新时间戳：无历史配置数据时一律视作新用户
-            boolean hasLegacyData = !Hawk.get(HawkConfig.API_URL, "").isEmpty()
-                    || !Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>()).isEmpty();
-            if (info.lastUpdateTime > info.firstInstallTime && hasLegacyData) {
-                Hawk.put(HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED, true);
-                return true;
-            }
-        } catch (Exception ignored) {
-        }
-        return false;
+        return HiddenEntryPolicy.isUnlocked();
     }
 
     /** 首行互斥切换：锁定态仅 NEW TVBOX 入口，解锁态恢复配置地址 + 配置历史 */
@@ -948,17 +942,51 @@ public class ModelSettingFragment extends BaseLazyFragment {
         infoDialog = null;
     }
 
-    private void restartAppAfterConfigChanged() {
-        Toast.makeText(mContext, "配置已切换,即将重新加载!", Toast.LENGTH_SHORT).show();
+    /**
+     * v3.1.31：配置地址变更后不再无条件重启 APP；静默拉取配置供播放匹配，
+     * 然后直接结束设置页——从简介页进入则返回简介页并重算匹配，从首页进入则回首页。
+     */
+    private void applyConfigSilentlyThenReturn() {
+        Toast.makeText(mContext, "配置已保存", Toast.LENGTH_SHORT).show();
         clearConfigSwitchCache();
-        new Handler().postDelayed(new Runnable() {
+        ApiConfig.get().loadConfig(false, new ApiConfig.LoadConfigCallback() {
             @Override
-            public void run() {
-                if (mActivity != null && !mActivity.isFinishing()) {
-                    mActivity.onBackPressed();
+            public void success() {
+                String spider = ApiConfig.get().getSpider();
+                if (!spider.isEmpty()) {
+                    ApiConfig.get().loadJar(false, spider, new ApiConfig.LoadConfigCallback() {
+                        @Override
+                        public void success() {
+                        }
+
+                        @Override
+                        public void notice(String msg) {
+                        }
+
+                        @Override
+                        public void error(String msg) {
+                            LOG.i("own-setting-jar-error:" + msg);
+                        }
+                    });
                 }
             }
-        }, 2500);
+
+            @Override
+            public void notice(String msg) {
+            }
+
+            @Override
+            public void error(String msg) {
+                LOG.i("own-setting-config-error:" + msg);
+            }
+        }, mActivity);
+        if (mActivity != null && !mActivity.isFinishing()) {
+            mActivity.finish();
+        }
+    }
+
+    private void restartAppAfterConfigChanged() {
+        applyConfigSilentlyThenReturn();
     }
 
     private void clearConfigSwitchCache() {

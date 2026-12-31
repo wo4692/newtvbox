@@ -40,6 +40,10 @@ import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
 import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
+import com.github.tvbox.osc.ui.activity.SettingActivity;
+import com.github.tvbox.osc.ui.unlock.HiddenEntryPolicy;
+import com.github.tvbox.osc.util.HawkConfig;
+import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
 import com.github.tvbox.osc.util.ImgUtil;
 import com.github.tvbox.osc.util.SourceManager;
@@ -118,6 +122,8 @@ public class WorkDetailActivity extends BaseActivity {
     private long lastMatchedTmdbId = -1L;
     private String lastMatchedMediaType = "";
     private int lastMatchedYear = Integer.MIN_VALUE;
+    /** v3.1.31：配置地址变更后回本页时重算 PinChannelMatcher。 */
+    private String lastApiUrlForMatch = "";
     /** v3.1.4：简介页演职员无 TMDB id 时异步反查人物（seq 屏蔽过期回调 + 防重复点击）。 */
     private int personLookupSeq;
     private long lastPersonClickAt;
@@ -139,6 +145,7 @@ public class WorkDetailActivity extends BaseActivity {
         sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
         bindViews();
         readExtras();
+        lastApiUrlForMatch = Hawk.get(HawkConfig.API_URL, "");
         renderMeta(meta);
         startMetaResolve();
         resolveBindingsThenMatch();
@@ -1183,7 +1190,22 @@ public class WorkDetailActivity extends BaseActivity {
         tvChannelEmpty.setVisibility(View.VISIBLE);
         String tip;
         if (channelTotal <= 0) {
-            tip = "尚无已启用的频道\n请先在「设置 - 频道管理」中启用数据源";
+            boolean noPlaybackConfig = TextUtils.isEmpty(ApiConfig.get().getSpider());
+            tip = noPlaybackConfig
+                    ? getString(R.string.own_no_source_tip)
+                    : "尚无已启用的频道\n请先在「设置 - 频道管理」中启用数据源";
+            tvChannelEmpty.setFocusable(noPlaybackConfig);
+            tvChannelEmpty.setClickable(noPlaybackConfig);
+            tvChannelEmpty.setOnClickListener(noPlaybackConfig ? v -> {
+                if (destroyed || isFinishing()) return;
+                if (HiddenEntryPolicy.isUnlocked()) {
+                    Intent intent = new Intent(this, SettingActivity.class);
+                    intent.putExtra(SettingActivity.EXTRA_FROM_DETAIL, true);
+                    startActivity(intent);
+                } else {
+                    Toast.makeText(this, R.string.own_no_source_tip, Toast.LENGTH_SHORT).show();
+                }
+            } : null);
         } else if (TextUtils.isEmpty(matchedTitle)) {
             tip = "缺少影片名称，无法匹配播放源";
         } else if (timedOut) {
@@ -1383,6 +1405,21 @@ public class WorkDetailActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        // v3.1.31：从设置页配置播放源返回后重算 PinChannelMatcher
+        String currentApi = Hawk.get(HawkConfig.API_URL, "");
+        if (!TextUtils.equals(lastApiUrlForMatch, currentApi)) {
+            lastApiUrlForMatch = currentApi;
+            if (currentMatch != null) {
+                currentMatch.cancel();
+                currentMatch = null;
+            }
+            channelAdapter.setNewData(new ArrayList<ChannelEntry>());
+            channelLoading = false;
+            channelTotal = 0;
+            // 审查 #11：递增代际号，丢弃上一轮仍在飞行中的 getVersion / getBinding 回调
+            matchGeneration++;
+            resolveBindingsThenMatch();
+        }
         // I4/I10：仅当页面确实没有有效焦点时才补焦，不打断用户当前焦点
         if (!channelAdapter.getData().isEmpty() && !currentFocusValid()) {
             if (!focusChannelBySourceKey(lastPlayedSourceKey)) {

@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.ui.activity;
 
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,6 +19,7 @@ import com.github.tvbox.osc.base.BaseLazyFragment;
 import com.github.tvbox.osc.ui.adapter.SettingMenuAdapter;
 import com.github.tvbox.osc.ui.adapter.SettingPageAdapter;
 import com.github.tvbox.osc.ui.fragment.ModelSettingFragment;
+import com.github.tvbox.osc.ui.unlock.HiddenEntryPolicy;
 import com.github.tvbox.osc.util.AppManager;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
@@ -33,6 +35,9 @@ import java.util.List;
  * @description:
  */
 public class SettingActivity extends BaseActivity {
+    /** true = 从简介页进入，配置后返回简介页并重算片源匹配。 */
+    public static final String EXTRA_FROM_DETAIL = "from_detail";
+
     private TvRecyclerView mGridView;
     private ViewPager mViewPager;
     private SettingMenuAdapter sortAdapter;
@@ -46,6 +51,7 @@ public class SettingActivity extends BaseActivity {
     private String currentApi;
     private int homeRec;
     private String currentLiveApi;
+    private boolean fromDetail;
 
     @Override
     protected int getLayoutResID() {
@@ -59,6 +65,8 @@ public class SettingActivity extends BaseActivity {
 
     @Override
     protected void init() {
+        Intent intent = getIntent();
+        fromDetail = intent != null && intent.getBooleanExtra(EXTRA_FROM_DETAIL, false);
         initView();
         initData();
     }
@@ -168,7 +176,8 @@ public class SettingActivity extends BaseActivity {
                     devMode += "0";
                     mHandler.postDelayed(mDevModeRun, 200);
                     if (devMode.length() >= 4) {
-                        if (callback != null) {
+                        // 审查 #4：锁定态下连按 4 次「0」不得旁路展开调试入口
+                        if (HiddenEntryPolicy.isUnlocked() && callback != null) {
                             callback.onChange();
                         }
                     }
@@ -182,20 +191,20 @@ public class SettingActivity extends BaseActivity {
 
     @Override
     public void onBackPressed() {
-        if (currentApi.equals(Hawk.get(HawkConfig.API_URL, ""))) {
-            if (homeRec != Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC)) {
-                jumpActivity(HomeActivity.class, createBundle(true));
-            }else if(!currentLiveApi.equals(Hawk.get(HawkConfig.LIVE_API_URL, ""))){
-                jumpActivity(HomeActivity.class, createBundle(true));
-            }
-        } else {
-            // v3.1.4-B：API 地址变更 → 显式 useCache=false 强制拉取一次新配置并回写缓存
-            AppManager.getInstance().finishActivity(HomeActivity.class);
-            jumpActivity(HomeActivity.class, createBundle(false));
+        // v3.1.31：配置地址变更不再重启首页；ModelSettingFragment 已静默 loadConfig 并 finish() 本页
+        if (fromDetail) {
+            HiddenEntryPolicy.reset();
             finish();
             return;
         }
         super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // BACK / SettingActivity.onDestroy 均复位进程内解锁态
+        HiddenEntryPolicy.reset();
+        super.onDestroy();
     }
 
     private Bundle createBundle(boolean useCache) {
