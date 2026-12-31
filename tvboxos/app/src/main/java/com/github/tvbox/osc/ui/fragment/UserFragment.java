@@ -3,6 +3,8 @@ package com.github.tvbox.osc.ui.fragment;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.TextUtils;
+import android.util.Log;
 import android.view.View;
 import android.view.animation.BounceInterpolator;
 import android.widget.LinearLayout;
@@ -25,6 +27,7 @@ import com.github.tvbox.osc.ui.activity.CollectActivity;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
+import com.github.tvbox.osc.ui.activity.HistoryDirectPlay;
 import com.github.tvbox.osc.ui.activity.LivePlayActivity;
 import com.github.tvbox.osc.ui.activity.PushActivity;
 import com.github.tvbox.osc.ui.activity.SearchActivity;
@@ -64,6 +67,7 @@ import java.util.List;
  * @description:
  */
 public class UserFragment extends BaseLazyFragment implements View.OnClickListener {
+    private static final String TAG = "UserFragment";
     private LinearLayout tvLive;
     private LinearLayout tvSearch;
     private LinearLayout tvSetting;
@@ -213,8 +217,31 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
                     Toast.makeText(mContext, "已删除当前记录", Toast.LENGTH_SHORT).show();
                 } else if (vod.id != null && vod.id.startsWith("msearch:")) {
                     jumpSearch(vod);
+                } else if (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 2) {
+                    // v3.1.35：首页推荐=历史时，卡片与 HistoryActivity 同源，必须走历史直达原片源全屏续播，
+                    // 绝不回落 WorkEntry.openFromVideo（简介页）。取完整 VodInfo 保住 playFlag/playIndex/canon 锚点。
+                    VodInfo info;
+                    try {
+                        info = RoomDataManger.getVodInfo(vod.sourceKey, vod.id);
+                    } catch (Exception e) {
+                        // v3.1.35 M1：DB 异常防御，按历史记录失效处理，避免崩溃或从首集起播
+                        Log.w(TAG, "getVodInfo failed for source=" + vod.sourceKey + ", id=" + vod.id, e);
+                        info = null;
+                    }
+                    if (info == null) {
+                        // v3.1.35 M3：历史记录已不存在（卡片残影），不再构造缺 playFlag/playIndex/canon*
+                        // 的最小 VodInfo 导致从首集起播，也不回落 WorkEntry.openFromVideo，提示并消费本次点击
+                        Toast.makeText(mContext, "历史记录已失效", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    // getVodInfo 未回填 record.sourceKey，缺字段时用卡片字段兜底，确保判源准确
+                    if (TextUtils.isEmpty(info.sourceKey)) info.sourceKey = vod.sourceKey;
+                    if (TextUtils.isEmpty(info.id)) info.id = vod.id;
+                    if (TextUtils.isEmpty(info.name)) info.name = vod.name;
+                    if (TextUtils.isEmpty(info.pic)) info.pic = vod.pic;
+                    HistoryDirectPlay.resumeFromVod(mContext, info);
                 } else {
-                    // v3.1.0：首页推荐/热播卡片统一进入新详情页 WorkDetailActivity
+                    // v3.1.0：非历史首页推荐/热播卡片统一进入新详情页 WorkDetailActivity
                     com.github.tvbox.osc.pin.entry.WorkEntry.openFromVideo(mContext, vod,
                             com.github.tvbox.osc.pin.entry.WorkEntry.FROM_HOME_REC);
                 }

@@ -7,6 +7,7 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.widget.Toast;
 
+import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.bean.VodInfo;
 
@@ -29,6 +30,22 @@ public final class HistoryDirectPlay {
     private static final String TAG = "HistoryDirectPlay";
 
     private HistoryDirectPlay() {
+    }
+
+    /**
+     * v3.1.35：按条目自带 {@code sourceKey} 解析片源后直达原片源全屏起播。
+     *
+     * <p>历史页与「首页推荐=历史」卡片共用同一入口，避免调用方重复判源；
+     * 内部仅做 {@link ApiConfig#getSource(String)} 解析，仍严格锁定原片源、
+     * 绝不跨源 fallback。源失效或条目无效时由 {@link #tryResume} 提示并消费点击。</p>
+     *
+     * @param c 启动上下文（HistoryActivity 或 Fragment 的 mContext）
+     * @param v 历史条目（完整 VodInfo 或首页卡片构造的最小 VodInfo）
+     * @return true 表示本次点击已处理（已起播或已提示并消费）；false 仅表示异常导致启动失败
+     */
+    public static boolean resumeFromVod(Context c, VodInfo v) {
+        SourceBean s = ApiConfig.get().getSource(v != null ? v.sourceKey : null);
+        return tryResume(c, v, s);
     }
 
     /**

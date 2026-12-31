@@ -126,7 +126,14 @@ public final class WorkEntry {
         startWithLocalIdentity(c, b, title, b.getInt(WD_YEAR, 0), mediaTypeOfWorkType(workType));
     }
 
-    /** 历史：VodInfo 字段最全；审查 G3：标题/年份/类型同样走统一 helper。 */
+    /**
+     * 历史：VodInfo 字段最全；审查 G3：标题/年份/类型同样走统一 helper。
+     *
+     * @deprecated v3.1.35 起历史入口已统一改走 {@code HistoryDirectPlay.resumeFromVod}
+     * （{@code HistoryActivity} 与「首页推荐=历史」卡片直达原片源全屏续播），
+     * 本方法仅作遗留兼容保留，禁止再接入历史点击路径。
+     */
+    @Deprecated
     public static void openFromHistory(Context c, VodInfo v, boolean sourceAlive) {
         if (c == null || v == null) return;
         String raw = safe(v.name);

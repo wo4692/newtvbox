@@ -40,11 +40,13 @@ import com.github.tvbox.osc.bean.AbsXml;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.bean.VodInfo;
+import com.github.tvbox.osc.cache.CacheManager;
 import com.github.tvbox.osc.cache.RoomDataManger;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.local.PinBindingStore;
+import com.github.tvbox.osc.pin.meta.ProgressKey;
 import com.github.tvbox.osc.ui.adapter.SeriesAdapter;
 import com.github.tvbox.osc.ui.adapter.SeriesFlagAdapter;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
@@ -77,6 +79,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -794,13 +797,16 @@ public class DetailActivity extends BaseActivity {
      * <ul>
      *   <li>详情为空/无剧集时<b>不消费</b> pending，等后续有效 detailResult 再尝试；</li>
      *   <li>autoPlayFlag 为空时不覆盖 {@code vodInfo.playFlag}（沿用历史恢复或首线路），直接返回 true；</li>
-     *   <li>指定了 autoPlayFlag 但该线路已不存在时返回 false（不静默播默认线路/第 1 集），并消费 pending；</li>
+     *   <li>指定了 autoPlayFlag 但该线路已不存在：非 strict 入口返回 false（不静默播默认线路/第 1 集），
+     *       并消费 pending；v3.1.35 strict 入口回退到 {@code seriesMap} 首线路并仍返回 true 全屏起播，
+     *       按旧线路 playNote/旧序号在新线路中定位同名/同序号分集并迁移进度键，绝不换 {@code sourceKey}、
+     *       绝不退回选集/简介停留态；</li>
      *   <li>成功后只消费一次。</li>
      * </ul>
      *
      * @return true 表示本次详情加载需要自动全屏起播
      */
-    private boolean applyAutoPlayOverride() {
+    private boolean applyAutoPlayOverride(VodInfo record) {
         if (!autoPlayPending) return false;
         if (vodInfo == null || vodInfo.seriesMap == null || vodInfo.seriesMap.isEmpty()) {
             // 保留 pending，等有效详情回调再判断
@@ -809,6 +815,31 @@ public class DetailActivity extends BaseActivity {
         autoPlayPending = false;
         if (!TextUtils.isEmpty(autoPlayFlag)) {
             if (!vodInfo.seriesMap.containsKey(autoPlayFlag)) {
+                if (strictOriginalSource) {
+                    // v3.1.35 M2/S3：源站线路名变更时同站内回退首线路并全屏续播，
+                    // 按旧线路 playNote（旧 seriesName）或旧序号定位新分集，避免 ProgressKey.build 的 entry 漂移
+                    String firstFlag = firstSeriesFlag();
+                    List<VodInfo.VodSeries> newList = firstFlag == null ? null : vodInfo.seriesMap.get(firstFlag);
+                    if (newList == null || newList.isEmpty()) {
+                        autoPlayFlag = "";
+                        autoPlayIndex = 0;
+                        return false;
+                    }
+                    int oldIndex = Math.max(autoPlayIndex, 0);
+                    String oldPlayNote = record == null || record.playNote == null ? "" : record.playNote;
+                    VodInfo oldVodInfo = buildStrictOldVodInfo(autoPlayFlag, oldIndex, oldPlayNote);
+                    int matchedIndex = findMatchingEpisodeIndex(
+                            new VodInfo.VodSeries(oldPlayNote, ""), newList);
+                    int newIndex = matchedIndex >= 0
+                            ? matchedIndex
+                            : Math.max(0, Math.min(oldIndex, newList.size() - 1));
+                    vodInfo.playFlag = firstFlag;
+                    vodInfo.playIndex = newIndex;
+                    migrateStrictFallbackProgress(oldVodInfo, autoPlayFlag, oldIndex, firstFlag, newIndex);
+                    autoPlayFlag = "";
+                    autoPlayIndex = 0;
+                    return true;
+                }
                 autoPlayFlag = "";
                 autoPlayIndex = 0;
                 return false;
@@ -819,6 +850,55 @@ public class DetailActivity extends BaseActivity {
         autoPlayFlag = "";
         autoPlayIndex = 0;
         return true;
+    }
+
+    /** v3.1.35 S3：返回 {@code seriesMap} 首线路（LinkedHashMap 首键稳定），无线路返回 null。 */
+    private String firstSeriesFlag() {
+        if (vodInfo == null || vodInfo.seriesMap == null || vodInfo.seriesMap.isEmpty()) return null;
+        for (String flag : vodInfo.seriesMap.keySet()) {
+            return flag;
+        }
+        return null;
+    }
+
+    /** 仅用于 strict 线路失配回退：以历史 playNote 还原旧线路的 seriesName，供旧 ProgressKey 计算。 */
+    private VodInfo buildStrictOldVodInfo(String oldFlag, int oldIndex, String oldEpisodeName) {
+        VodInfo old = new VodInfo();
+        old.sourceKey = vodInfo.sourceKey;
+        old.id = vodInfo.id;
+        old.name = vodInfo.name;
+        old.year = vodInfo.year;
+        old.canonTmdbId = canonTmdbId;
+        old.canonYear = canonYear;
+        old.canonSeason = canonSeason;
+        old.canonMediaType = canonMediaType;
+        old.seriesMap = new LinkedHashMap<>();
+        List<VodInfo.VodSeries> oldList = new ArrayList<>();
+        oldList.add(new VodInfo.VodSeries(oldEpisodeName, ""));
+        old.seriesMap.put(oldFlag, oldList);
+        return old;
+    }
+
+    /** 仅 strict 回退路径：把旧 ProgressKey 进度毫秒迁移到新 ProgressKey；失败静默忽略。 */
+    private void migrateStrictFallbackProgress(VodInfo oldVodInfo, String oldFlag, int oldIndex,
+                                               String newFlag, int newIndex) {
+        try {
+            String oldCanonKey = ProgressKey.build(oldVodInfo, oldFlag, oldIndex);
+            String oldLegacyKey = ProgressKey.legacy(oldVodInfo, oldFlag, oldIndex);
+            String newCanonKey = ProgressKey.build(vodInfo, newFlag, newIndex);
+            if (TextUtils.isEmpty(newCanonKey) || TextUtils.equals(oldCanonKey, newCanonKey)) return;
+            if (CacheManager.getCache(MD5.string2MD5(newCanonKey)) != null) return;
+            Object old = CacheManager.getCache(MD5.string2MD5(oldCanonKey));
+            if (old == null && !TextUtils.equals(oldCanonKey, oldLegacyKey)) {
+                old = CacheManager.getCache(MD5.string2MD5(oldLegacyKey));
+            }
+            if (old instanceof Number) {
+                long progress = ((Number) old).longValue();
+                if (progress > 0) CacheManager.save(MD5.string2MD5(newCanonKey), progress);
+            }
+        } catch (Throwable ignored) {
+            // 进度键迁移失败静默忽略，不影响 strict 全屏起播
+        }
     }
 
     private List<Runnable> pauseRunnable = null;
@@ -1124,6 +1204,13 @@ public class DetailActivity extends BaseActivity {
                     }
                     showSuccess();
                     if(!TextUtils.isEmpty(absXml.msg) && !absXml.msg.equals("数据列表")){
+                        // v3.1.35 S2：strict 历史直达收到非空 msg 且带 videoList 时，禁止停留简介/空页
+                        if (strictOriginalSource) {
+                            resetDetailFallback();
+                            Toast.makeText(DetailActivity.this, "原片源暂不可用，请稍后重试", Toast.LENGTH_SHORT).show();
+                            finish();
+                            return;
+                        }
                         resetDetailFallback();
                         Toast.makeText(DetailActivity.this, absXml.msg, Toast.LENGTH_SHORT).show();
                         showEmpty();
@@ -1141,7 +1228,10 @@ public class DetailActivity extends BaseActivity {
                     vodInfo.setVideo(mVideo);
                     vodInfo.sourceKey = mVideo.sourceKey;
                     // v3.1.25：换源后若新 detail 与 canon 锚点明显冲突，重置 canon，禁止把 A 的 tmdbId 贴到 B
-                    reconcileCanonAnchor(mVideo);
+                    // v3.1.35：strict 历史直达禁止用源站详情重置历史权威 canon 锚点，否则 ProgressKey.build 漂移导致进度丢失
+                    if (!strictOriginalSource) {
+                        reconcileCanonAnchor(mVideo);
+                    }
                     // v3.1.21：回写跨片源续播锚点，供 PlayFragment 生成规范进度键
                     vodInfo.canonTmdbId = canonTmdbId;
                     vodInfo.canonYear = canonYear;
@@ -1198,13 +1288,22 @@ public class DetailActivity extends BaseActivity {
                         }
 
                         if (vodInfo.playFlag == null || !vodInfo.seriesMap.containsKey(vodInfo.playFlag))
-                            vodInfo.playFlag = (String) vodInfo.seriesMap.keySet().toArray()[0];
+                            vodInfo.playFlag = firstSeriesFlag();
 
                         restoreDetailFallbackEpisode();
                         resetDetailFallback();
-                        // v3.1.33：命中 autoPlay 时在默认选 flag 之后、集数 clamp 之前覆盖线路/集数
-                        boolean autoPlayNow = applyAutoPlayOverride();
                         List<VodInfo.VodSeries> playingSeriesList = vodInfo.seriesMap.get(vodInfo.playFlag);
+                        if (playingSeriesList == null || playingSeriesList.isEmpty()) {
+                            handleNoPlayableDetail();
+                            return;
+                        }
+                        // v3.1.33：命中 autoPlay 时在默认选 flag 之后、集数 clamp 之前覆盖线路/集数
+                        boolean autoPlayNow = applyAutoPlayOverride(vodInfoRecord);
+                        playingSeriesList = vodInfo.seriesMap.get(vodInfo.playFlag);
+                        if (playingSeriesList == null || playingSeriesList.isEmpty()) {
+                            handleNoPlayableDetail();
+                            return;
+                        }
                         vodInfo.playIndex = Math.max(0, Math.min(vodInfo.playIndex, playingSeriesList.size() - 1));
 
                         int flagScrollTo = 0;
@@ -1339,6 +1438,13 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void handleEmptyDetail(AbsXml data) {
+        // v3.1.35：strict 历史直达详情为空时统一提示原片源不可用并返回，绝不跨源兜底
+        if (strictOriginalSource) {
+            resetDetailFallback();
+            Toast.makeText(this, "原片源暂不可用，请稍后重试", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
         boolean shouldFinish = data != null && !TextUtils.isEmpty(data.msg);
         if (shouldFinish || fromCollect) {
             resetDetailFallback();

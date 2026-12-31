@@ -8,10 +8,8 @@ import android.widget.TextView;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
-import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.BaseActivity;
 import com.github.tvbox.osc.bean.Movie;
-import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.cache.RoomDataManger;
 import com.github.tvbox.osc.event.RefreshEvent;
@@ -128,10 +126,9 @@ public class HistoryActivity extends BaseActivity {
                         historyAdapter.remove(position);
                         RoomDataManger.deleteVodRecord(vodInfo.sourceKey, vodInfo);
                     } else {
-                        // v3.1.33：历史条目是权威的原片源直连入口，直达原片源全屏起播并自动续播进度；
-                        // 原片源失效时由 HistoryDirectPlay 提示并消费点击，绝不退回简介页重新选源
-                        SourceBean sourceBean = ApiConfig.get().getSource(vodInfo.sourceKey);
-                        HistoryDirectPlay.tryResume(mContext, vodInfo, sourceBean);
+                        // v3.1.33 / v3.1.35：历史条目是权威的原片源直连入口，直达原片源全屏起播并自动续播进度；
+                        // 与「首页推荐=历史」统一走 resumeFromVod，源失效时提示并消费点击，绝不退回简介页
+                        HistoryDirectPlay.resumeFromVod(mContext, vodInfo);
                     }
                 }
             }
