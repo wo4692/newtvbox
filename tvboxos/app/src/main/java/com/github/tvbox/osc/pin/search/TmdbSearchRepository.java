@@ -467,4 +467,23 @@ public final class TmdbSearchRepository {
         long ttl = (value != null && value.isEmpty()) ? EMPTY_TTL_MS : MEM_TTL_MS;
         MEM_LRU.put(key, new CacheEntry(value, System.currentTimeMillis() + ttl));
     }
+
+    /**
+     * v3.1.30：仅把新解析到的 TMDB 海报路径写回内存 LRU 中「同 tmdbId + 同 mediaType 且海报为空」的影视条目。
+     * 不触碰任何身份字段、评分、简介、缓存顺序与过期时间（entrySet 迭代不触发 accessOrder）。
+     */
+    public static synchronized void patchPoster(long tmdbId, String mediaType, String posterPath) {
+        if (tmdbId <= 0 || TextUtils.isEmpty(posterPath)) return;
+        String mt = "tv".equals(mediaType) ? "tv" : ("movie".equals(mediaType) ? "movie" : "");
+        for (Map.Entry<String, CacheEntry> e : MEM_LRU.entrySet()) {
+            CacheEntry ce = e.getValue();
+            TmdbSearchResult r = ce == null ? null : ce.value;
+            if (r == null || r.videos == null) continue;
+            for (TmdbVideoItem v : r.videos) {
+                if (v == null || v.tmdbId != tmdbId) continue;
+                if (!mt.isEmpty() && !mt.equals(v.mediaType)) continue;
+                if (TextUtils.isEmpty(v.posterPath)) v.posterPath = posterPath;
+            }
+        }
+    }
 }

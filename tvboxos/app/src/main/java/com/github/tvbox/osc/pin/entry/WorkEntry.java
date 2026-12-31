@@ -12,6 +12,7 @@ import com.github.tvbox.osc.cache.VodCollect;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.local.LocalLibrary;
+import com.github.tvbox.osc.pin.image.PosterResolver;
 import com.github.tvbox.osc.pin.local.LocalWork;
 import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.model.PinWork;
@@ -40,6 +41,8 @@ public final class WorkEntry {
     public static final String WD_TITLE_ORIG = "wd_title_orig";
     public static final String WD_YEAR = "wd_year";
     public static final String WD_POSTER = "wd_poster";
+    /** v3.1.30：TMDB 横图 backdrop（仅无竖版海报时作详情大图兜底，CENTER_CROP）。 */
+    public static final String WD_BACKDROP = "wd_backdrop";
     public static final String WD_WORK_TYPE = "wd_work_type";
     /** v3.1.25：TMDB 媒体类型（"movie"/"tv"），与 {@link #WD_TMDB_ID} 共同锁定身份命名空间。 */
     public static final String WD_MEDIA_TYPE = "wd_media_type";
@@ -196,8 +199,9 @@ public final class WorkEntry {
                         b.putString(WD_TITLE, safe(title));
                         b.putString(WD_TITLE_ORIG, safe(credit.titleOrig));
                         b.putInt(WD_YEAR, credit.year);
-                        b.putString(WD_POSTER, TextUtils.isEmpty(credit.posterPath)
-                                ? "" : (PinConfig.IMG_POSTER_HD + credit.posterPath));
+                        // v3.1.30：海报 / backdrop 分别归一 w500；详情大图由 PosterResolver 决定竖版优先
+                        b.putString(WD_POSTER, PosterResolver.normalizePath(credit.posterPath));
+                        b.putString(WD_BACKDROP, PosterResolver.normalizePath(credit.backdropPath));
                         b.putString(WD_WORK_TYPE, "tv".equals(credit.mediaType)
                                 ? PinConfig.CH_SERIES : PinConfig.CH_MOVIE);
                         b.putString(WD_FROM, from == null ? FROM_PERSON : from);
@@ -247,8 +251,9 @@ public final class WorkEntry {
                         b.putString(WD_TITLE, safe(title));
                         b.putString(WD_TITLE_ORIG, safe(v.originalTitle));
                         b.putInt(WD_YEAR, v.year);
-                        b.putString(WD_POSTER, TextUtils.isEmpty(v.posterPath)
-                                ? "" : (PinConfig.IMG_POSTER_HD + v.posterPath));
+                        // v3.1.30：海报 / backdrop 分别归一 w500；详情大图由 PosterResolver 决定竖版优先
+                        b.putString(WD_POSTER, PosterResolver.normalizePath(v.posterPath));
+                        b.putString(WD_BACKDROP, PosterResolver.normalizePath(v.backdropPath));
                         b.putString(WD_WORK_TYPE, v.isTv()
                                 ? PinConfig.CH_SERIES : PinConfig.CH_MOVIE);
                         b.putString(WD_FROM, from == null ? FROM_SEARCH : from);

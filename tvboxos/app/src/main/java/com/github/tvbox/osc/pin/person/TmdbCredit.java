@@ -15,7 +15,10 @@ public final class TmdbCredit {
     public String title = "";
     public String titleOrig = "";
     public int year;
-    public String posterPath = "";
+    /** volatile：MetaResolver 后台线程仅海报字段写回，Adapter 主线程读取需保证可见性。 */
+    public volatile String posterPath = "";
+    /** v3.1.30：TMDB backdrop_path（海报缺失时由 PosterResolver 兜底）。 */
+    public volatile String backdropPath = "";
     public String character = "";
     public String job = "";
     public double popularity;

@@ -317,6 +317,7 @@ public final class TmdbSearchParser {
         // M5：双空标题不得丢片，id>0 即保留，兜底用 TMDB id 占位
         if (v.title.isEmpty()) v.title = String.valueOf(id);
         v.posterPath = PinText.jsonStr(o, "poster_path");
+        v.backdropPath = PinText.jsonStr(o, "backdrop_path");
         v.releaseDate = PinText.jsonStr(o, tv ? "first_air_date" : "release_date");
         v.year = parseYear(v.releaseDate);
         v.overview = PinText.jsonStr(o, "overview");

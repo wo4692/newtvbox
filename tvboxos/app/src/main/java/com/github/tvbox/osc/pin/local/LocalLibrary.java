@@ -28,7 +28,7 @@ import java.util.zip.GZIPInputStream;
 
 /**
  * 内置本地片库（v3.1.1）：{@code assets/pinlib.db.gz} → 首次解压到 {@code files/pinlib/pinlib.db}
- * → 只读 {@link SQLiteDatabase} 查询。
+ * → 单一常驻 {@link SQLiteDatabase} 连接查询（优先读写以支持海报空列写回，失败回落只读）。
  *
  * <p>线程约定：所有 IO（解压/打开/查询）只在 {@link PinConfig#LIB_IO} 上串行执行；
  * 对外回调统一切回主线程；UI 线程零 IO。</p>
@@ -70,6 +70,8 @@ public final class LocalLibrary {
     private static volatile boolean INIT_CALLED;
     private static volatile boolean FAILED;
     private static volatile SQLiteDatabase DB;
+    /** 单一连接是否具备写权限（优先 OPEN_READWRITE，失败回落只读）。 */
+    private static volatile boolean DB_WRITABLE;
     private static volatile String INFO = "";
 
     private LocalLibrary() {
@@ -332,6 +334,44 @@ public final class LocalLibrary {
         return findByTmdbId(tmdbId, "movie");
     }
 
+    /**
+     * v3.1.30：仅补写 {@code works.poster} 空值（海报字段写回，绝不触碰身份/评分/标题列）。
+     * 复用常驻的单一 {@link #DB} 连接（优先以读写方式打开，见 {@link #openDb}），
+     * 不再旁开第二个读写连接，避免与只读连接争抢 SHARED 锁导致 SQLITE_BUSY；
+     * 写失败记录 {@code Log.w}，不静默吞掉。
+     */
+    public static void updatePosterByTmdbId(final long tmdbId, final String mediaType, final String posterUrl) {
+        if (tmdbId <= 0 || TextUtils.isEmpty(posterUrl)) return;
+        final String url = com.github.tvbox.osc.pin.image.PosterResolver.normalizePath(posterUrl);
+        if (TextUtils.isEmpty(url)) return;
+        PinConfig.LIB_IO.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    SQLiteDatabase d = getDb();
+                    if (d == null) {
+                        Log.w(TAG, "updatePoster skipped: db unavailable, tmdbId=" + tmdbId);
+                        return;
+                    }
+                    if (!DB_WRITABLE || !d.isOpen()) {
+                        Log.w(TAG, "updatePoster skipped: db readonly, tmdbId=" + tmdbId);
+                        return;
+                    }
+                    String where = "tv".equals(mediaType)
+                            ? "tmdb_id = ? AND channel IN (1,2,3)"
+                            : ("movie".equals(mediaType)
+                            ? "tmdb_id = ? AND channel = 0" : "tmdb_id = ?");
+                    // Long 绑定（非 String），仅改 poster 空列
+                    d.execSQL("UPDATE works SET poster = ? WHERE " + where
+                                    + " AND (poster IS NULL OR poster = '')",
+                            new Object[]{url, Long.valueOf(tmdbId)});
+                } catch (Throwable th) {
+                    Log.w(TAG, "updatePoster failed, tmdbId=" + tmdbId, th);
+                }
+            }
+        });
+    }
+
     // ---------------- 查询实现（均在 LIB_IO 上） ----------------
 
     private static LocalPage querySync(SQLiteDatabase d, LocalFilterQuery q) {
@@ -534,7 +574,7 @@ public final class LocalLibrary {
                 if (!dir.exists()) dir.mkdirs();
                 boolean needInstall = !dbFile.exists() || dbFile.length() <= 0 || !versionMatches(ctx);
                 if (!needInstall) {
-                    SQLiteDatabase d = openReadOnly(dbFile);
+                    SQLiteDatabase d = openDb(dbFile);
                     if (d != null) {
                         if (d.getVersion() == SCHEMA_VERSION) {
                             DB = d;
@@ -543,6 +583,7 @@ public final class LocalLibrary {
                             return d;
                         }
                         closeQuietly(d);
+                        DB_WRITABLE = false;
                         deleteQuietly(dbFile);
                         deleteQuietly(versionFile(ctx));
                         needInstall = true;
@@ -550,8 +591,8 @@ public final class LocalLibrary {
                 }
                 if (needInstall) {
                     install(ctx, dir, dbFile);
-                    SQLiteDatabase d = openReadOnly(dbFile);
-                    if (d == null) throw new IOException("open readonly failed");
+                    SQLiteDatabase d = openDb(dbFile);
+                    if (d == null) throw new IOException("open db failed");
                     if (d.getVersion() != SCHEMA_VERSION) {
                         closeQuietly(d);
                         throw new IOException("schema version mismatch");
@@ -576,11 +617,27 @@ public final class LocalLibrary {
         return null;
     }
 
-    private static SQLiteDatabase openReadOnly(File f) {
+    /**
+     * 单一常驻连接：优先 {@code OPEN_READWRITE}（支持海报空列写回）；
+     * 文件系统只读等场景回落 {@code OPEN_READONLY} 并置 {@link #DB_WRITABLE=false}。
+     */
+    private static SQLiteDatabase openDb(File f) {
         try {
-            return SQLiteDatabase.openDatabase(f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-        } catch (Throwable th) {
-            return null;
+            SQLiteDatabase d = SQLiteDatabase.openDatabase(f.getAbsolutePath(), null,
+                    SQLiteDatabase.OPEN_READWRITE);
+            DB_WRITABLE = true;
+            return d;
+        } catch (Throwable rwErr) {
+            try {
+                SQLiteDatabase d = SQLiteDatabase.openDatabase(f.getAbsolutePath(), null,
+                        SQLiteDatabase.OPEN_READONLY);
+                DB_WRITABLE = false;
+                Log.w(TAG, "open readonly fallback: " + rwErr.getMessage());
+                return d;
+            } catch (Throwable roErr) {
+                DB_WRITABLE = false;
+                return null;
+            }
         }
     }
 

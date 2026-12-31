@@ -8,8 +8,7 @@ import com.chad.library.adapter.base.BaseMultiItemQuickAdapter;
 import com.chad.library.adapter.base.BaseViewHolder;
 import com.chad.library.adapter.base.entity.MultiItemEntity;
 import com.github.tvbox.osc.R;
-import com.github.tvbox.osc.pin.PinConfig;
-import com.github.tvbox.osc.util.ImgUtil;
+import com.github.tvbox.osc.pin.image.PosterResolver;
 
 import java.util.ArrayList;
 
@@ -81,7 +80,7 @@ public class PersonWorkAdapter extends BaseMultiItemQuickAdapter<PersonWorkAdapt
         // 卡片宽 vs_160、内边距 vs_6 → 海报 148×220（2:3）
         int w = AutoSizeUtils.mm2px(poster.getContext(), 148);
         int h = AutoSizeUtils.mm2px(poster.getContext(), 220);
-        String url = TextUtils.isEmpty(c.posterPath) ? "" : (PinConfig.IMG_POSTER + c.posterPath);
-        ImgUtil.load(url, poster, 6, w, h, title);
+        // v3.1.30：2:3 卡片统一 FIT_CENTER + w500 海报 → backdrop → 文字占位
+        PosterResolver.loadCard(c.posterPath, c.backdropPath, "", poster, 6, w, h, title);
     }
 }

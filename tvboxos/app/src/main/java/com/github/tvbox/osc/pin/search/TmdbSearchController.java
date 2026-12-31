@@ -149,6 +149,8 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
     private boolean legacyActive;
     /** v3.1.22：源站分区对应的查询词（用于带季空态文案）。 */
     private String legacyQuery = "";
+    /** v3.1.30：源站分区是否按「影人命中 · 主演/导演匹配」口径过滤并展示。 */
+    private boolean legacyPersonQuery;
     /** 源站分区是否已结束（全部源返回 / 总超时）。 */
     private boolean legacyDone;
     private boolean legacyTimedOut;
@@ -368,6 +370,8 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         boolean hasVideos = result != null && result.videos != null && !result.videos.isEmpty();
         // v3.1.19：带季查询 或 TMDB 影视结果为空 → 追加「源站搜索」分区（原版逐源搜索兜底）
         boolean needLegacy = SeasonTitle.queryHasSeason(query) || !hasVideos;
+        // v3.1.30：命中影人且无影视结果 = 人名场景，源站分区按片名/主演/导演相关性守门并标注
+        boolean personQuery = result != null && result.personCount() > 0 && !hasVideos;
 
         if (result == null || result.isEmpty()) {
             baseRows = new ArrayList<TmdbSearchAdapter.Row>();
@@ -381,7 +385,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
                     tvEmpty.setText("");
                     tvEmpty.setVisibility(View.GONE);
                 }
-                startLegacy(query);
+                startLegacy(query, personQuery);
             } else if (tvEmpty != null) {
                 tvEmpty.setText("未找到“" + query + "”相关影人或影视");
                 tvEmpty.setVisibility(View.VISIBLE);
@@ -394,7 +398,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         resetLegacyBuckets();
         legacyActive = needLegacy;
         renderList(query, result);
-        if (needLegacy) startLegacy(query);
+        if (needLegacy) startLegacy(query, personQuery);
     }
 
     private void renderList(String query, TmdbSearchResult result) {
@@ -430,7 +434,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
                 tvEmpty.setText("");
                 tvEmpty.setVisibility(View.GONE);
             }
-            startLegacy(query);
+            startLegacy(query, false);
         } else {
             baseRows.add(TmdbSearchAdapter.Row.header("搜索“" + shortQuery(query) + "”"));
             legacyActive = false;
@@ -602,11 +606,12 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         return true;
     }
 
-    /** 源站分区状态行文案：搜索中 / 已找到 K 条 / 暂无结果。 */
+    /** 源站分区状态行文案：搜索中 / 已找到 K 条 / 暂无结果；人名场景标注「按主演匹配」。 */
     private String legacyStatusText() {
         int count = legacyItemCount();
+        String prefix = legacyPersonQuery ? "源站搜索 · 按主演匹配" : "源站搜索";
         if (!legacyDone) {
-            String text = "源站搜索 · 搜索中 " + legacyDoneCount + "/" + legacyTotal + " 源";
+            String text = prefix + " · 搜索中 " + legacyDoneCount + "/" + legacyTotal + " 源";
             if (count > 0) text += " · 已找到 " + count + " 条";
             return text;
         }
@@ -615,9 +620,9 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
             if (SeasonTitle.queryHasSeason(legacyQuery) && legacyTotal > 0 && !legacyTimedOut) {
                 return "源站搜索 · 暂无此季";
             }
-            return legacyTimedOut ? "源站搜索暂无结果（搜索超时）" : "源站搜索暂无结果";
+            return legacyTimedOut ? prefix + " · 暂无结果（搜索超时）" : prefix + " · 暂无结果";
         }
-        return "源站搜索 · 已找到 " + count + " 条" + (legacyTimedOut ? "（部分源超时）" : "");
+        return prefix + " · 已找到 " + count + " 条" + (legacyTimedOut ? "（部分源超时）" : "");
     }
 
     private int legacyItemCount() {
@@ -648,11 +653,12 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         }
         legacyActive = false;
         legacyQuery = "";
+        legacyPersonQuery = false;
         resetLegacyBuckets();
     }
 
-    /** 启动原版源站搜索（逐源兜底，仅可见源）。 */
-    private void startLegacy(final String query) {
+    /** 启动原版源站搜索（逐源兜底，仅可见源；{@code personQuery} 控制主演/导演相关性放行）。 */
+    private void startLegacy(final String query, final boolean personQuery) {
         if (legacy != null) {
             try {
                 legacy.destroy();
@@ -662,6 +668,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         }
         final int myLegacySeq = ++legacySeq;
         this.legacyQuery = query == null ? "" : query;
+        this.legacyPersonQuery = personQuery;
         legacy = new LegacySourceSearchController();
         legacy.start(activity, query, new LegacySourceSearchController.Callback() {
             @Override
@@ -691,7 +698,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
                 renderLegacyTail();
                 showEmptyAfterLegacyIfNeeded(query);
             }
-        });
+        }, personQuery);
     }
 
     /**

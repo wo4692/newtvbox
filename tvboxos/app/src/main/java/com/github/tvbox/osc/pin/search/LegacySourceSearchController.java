@@ -11,6 +11,7 @@ import com.github.tvbox.osc.bean.AbsXml;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.event.RefreshEvent;
+import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.util.SeasonTitle;
 import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
@@ -55,7 +56,11 @@ import java.util.concurrent.Executors;
  *       的 requestTag），取消/单源结束时按 token 精确 {@code cancelTag(token)} 取消在途请求，
  *       不触碰其它搜索链路；同时仍以 seq 丢弃已到达的迟到回调；</li>
  *   <li>v3.1.22：带季查询在 {@link #collect} 阶段即按 {@link SeasonTitle#matches} 硬过滤，
- *       只保留季号一致 + 基名一致的条目（中文数字与阿拉伯数字等价），绝不再回退无季或相似影片。</li>
+ *       只保留季号一致 + 基名一致的条目（中文数字与阿拉伯数字等价），绝不再回退无季或相似影片；</li>
+ *   <li>v3.1.30：无季查询在 {@link #collect} 阶段增加相关性守门 —— 片名归一包含查询词即放行
+ *       （含「片名 主演:xxx」这类网盘混杂标题），人名场景额外放行 {@code actor}/{@code director}
+ *       归一包含查询词的条目；口径与 {@code TmdbSearchParser.scoreOf} 完全一致（全串归一包含，
+ *       不分词、不拼音、不单字 OR），绝不按片名严格包含一刀切误杀合法片源。</li>
  * </ul>
  *
  * <p>线程模型：所有状态只在主线程读写（start / EventBus MAIN 回调 / Handler 主线程超时）；
@@ -127,6 +132,8 @@ public final class LegacySourceSearchController {
     private Callback callback;
     private ExecutorService executor;
     private String query = "";
+    /** v3.1.30：TMDB 命中影人且无影视结果时，人名场景允许按 actor/director 匹配源站片源。 */
+    private boolean personQuery;
     private int seq;
     private int total;
     private int done;
@@ -137,15 +144,25 @@ public final class LegacySourceSearchController {
     private boolean registered;
 
     public void start(Activity owner, String query) {
-        start(owner, query, null);
+        start(owner, query, null, false);
     }
 
     /** 开始搜索（会先取消上一次）。{@code callback} 可为 null（只关心完成与否时）。 */
     public void start(final Activity owner, final String query, final Callback callback) {
+        start(owner, query, callback, false);
+    }
+
+    /**
+     * 开始搜索（v3.1.30 相关性守门）。{@code personQuery=true} 表示本轮查询命中了 TMDB 影人且无影视结果，
+     * 允许无季源站条目通过 {@code actor} / {@code director} 命中；片名包含查询词（含混杂标题）始终放行。
+     */
+    public void start(final Activity owner, final String query, final Callback callback,
+                      final boolean personQuery) {
         cancel();
         this.owner = owner;
         this.callback = callback;
         this.query = query == null ? "" : query.trim();
+        this.personQuery = personQuery;
         this.seq++;
         this.total = 0;
         this.done = 0;
@@ -356,18 +373,33 @@ public final class LegacySourceSearchController {
     }
 
     /**
-     * v3.1.22：归集单个响应里的条目 —— 过滤 folder / 空 id；带季查询在去重与 20 条上限前
-     * 按 {@link SeasonTitle#matches} 硬过滤（季号一致 + 基名一致，中文/阿拉伯数字等价）；
-     * 按 sourceKey|id 去重，单源最多 20 条。不带季行为不变。
+     * v3.1.30：归集单个响应里的条目 —— 过滤 folder / 空 id；在去重与 20 条上限前做相关性守门：
+     * <ul>
+     *   <li>带季查询：沿用 {@link SeasonTitle#matches} 硬过滤（季号一致 + 基名一致，中文/阿拉伯数字等价）；</li>
+     *   <li>不带季查询：{@code PinText.norm(v.name).contains(q)} 即放行（含「片名 主演:xxx」网盘混杂标题）；
+     *       {@link #personQuery} 为真时额外放行 {@code actor}/{@code director} 归一包含 {@code q} 的条目。</li>
+     * </ul>
+     * 口径与 {@code TmdbSearchParser.scoreOf} 一致（全串归一包含，不分词、不拼音、不单字 OR），
+     * 按 sourceKey|id 去重，单源最多 20 条。
      */
     private void collect(SourceSlot slot, AbsXml data) {
         if (data == null || data.movie == null || data.movie.videoList == null) return;
         boolean seasonQuery = SeasonTitle.queryHasSeason(query);
+        String q = seasonQuery ? "" : PinText.norm(query);
         for (Movie.Video v : data.movie.videoList) {
             if (v == null) continue;
             if ("folder".equals(v.tag)) continue;
             if (TextUtils.isEmpty(v.id)) continue;
-            if (seasonQuery && !SeasonTitle.matches(query, v.name)) continue;
+            if (seasonQuery) {
+                if (!SeasonTitle.matches(query, v.name)) continue;
+            } else if (!q.isEmpty()) {
+                boolean hit = PinText.norm(v.name).contains(q);
+                if (!hit && personQuery) {
+                    hit = PinText.norm(v.actor).contains(q)
+                            || PinText.norm(v.director).contains(q);
+                }
+                if (!hit) continue;
+            }
             if (slot.items.size() >= MAX_ITEMS_PER_SOURCE) break;
             String key = slot.sourceKey + "|" + v.id;
             if (!slot.seen.add(key)) continue;

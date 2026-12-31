@@ -17,6 +17,7 @@ import com.chad.library.adapter.base.entity.MultiItemEntity;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.image.PosterResolver;
 import com.github.tvbox.osc.pin.person.TmdbPerson;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.ImgUtil;
@@ -392,13 +393,8 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
         ImageView poster = card.findViewById(R.id.ivPoster);
         int w = AutoSizeUtils.mm2px(card.getContext(), 160);
         int h = AutoSizeUtils.mm2px(card.getContext(), 240);
-        if (!TextUtils.isEmpty(item.posterPath)) {
-            ImgUtil.load(PinConfig.IMG_POSTER + item.posterPath, poster, 6, w, h, title,
-                    ImageView.ScaleType.FIT_CENTER);
-        } else {
-            poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            ImgUtil.load("", poster, 6, w, h, title, ImageView.ScaleType.FIT_CENTER);
-        }
+        // v3.1.30：统一 w500 海报 → backdrop → 文字占位，保证与简介页/人物页一致
+        PosterResolver.loadCard(item.posterPath, item.backdropPath, "", poster, 6, w, h, title);
 
         card.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -425,14 +421,22 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
         TextView tvTitle = card.findViewById(R.id.tvSourceTitle);
         tvTitle.setText(title);
         TextView tvSource = card.findViewById(R.id.tvSourceName);
-        tvSource.setText(sourceName(sourceKey));
+        // v3.1.30：副行补主演（人名场景便于辨识按 actor 命中的合法片源），源名仍保留在前；
+        // 源站 actor 常很长，截取前 3 人避免单行截断后看不到主演信息
+        String src = sourceName(sourceKey);
+        String actor = shortActor(item.actor);
+        if (!TextUtils.isEmpty(actor)) {
+            String actorText = "主演: " + actor;
+            tvSource.setText(TextUtils.isEmpty(src) ? actorText : (src + " · " + actorText));
+        } else {
+            tvSource.setText(src);
+        }
 
         ImageView poster = card.findViewById(R.id.ivSourcePoster);
         int w = AutoSizeUtils.mm2px(card.getContext(), 160);
         int h = AutoSizeUtils.mm2px(card.getContext(), 240);
-        // v3.1.19 L1：清理原先空的 else 分支 —— ImgUtil.load 遇到空/非法 URL 自身会落文字占位图
-        ImgUtil.load(item.pic == null ? "" : item.pic, poster, 6, w, h, title,
-                ImageView.ScaleType.FIT_CENTER);
+        // v3.1.30：源站 pic 经 PosterResolver 归一，宽高比 >1.3 的横图/空代理参数由 ImgUtil 落文字占位
+        PosterResolver.loadCard("", "", item.pic, poster, 6, w, h, title);
 
         card.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -447,6 +451,27 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
                 return listener != null && listener.onCardKey(card, keyCode, event, column, false, rowCount);
             }
         });
+    }
+
+    /** 源站主演串截取前 3 人（顿号连接，仍有更多时追加「等」），避免单行省略后完全不可见。 */
+    private static String shortActor(String raw) {
+        if (TextUtils.isEmpty(raw)) return "";
+        String src = raw.trim().replace('\n', ' ');
+        String[] parts = src.split("[,，/、]");
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (String p : parts) {
+            String n = p == null ? "" : p.trim();
+            if (n.isEmpty()) continue;
+            if (sb.length() > 0) sb.append("、");
+            sb.append(n);
+            count++;
+            if (count >= 3) {
+                if (sb.length() < src.length()) sb.append("等");
+                break;
+            }
+        }
+        return sb.toString();
     }
 
     /** 源名（用于卡片小字）：取当前源配置名，缺失时回退 sourceKey。 */

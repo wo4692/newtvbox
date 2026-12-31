@@ -187,6 +187,7 @@ public final class TmdbPersonClient {
                 c.date = PinText.jsonStr(o, dateKey);
                 c.year = parseYear(c.date);
                 c.posterPath = PinText.jsonStr(o, "poster_path");
+                c.backdropPath = PinText.jsonStr(o, "backdrop_path");
                 c.character = PinText.jsonStr(o, "character");
                 c.job = "Actor";
                 c.popularity = o.optDouble("popularity", 0d);
@@ -216,6 +217,7 @@ public final class TmdbPersonClient {
                 c.date = PinText.jsonStr(o, dateKey);
                 c.year = parseYear(c.date);
                 c.posterPath = PinText.jsonStr(o, "poster_path");
+                c.backdropPath = PinText.jsonStr(o, "backdrop_path");
                 c.job = "Director";
                 c.popularity = o.optDouble("popularity", 0d);
                 c.voteAvg = o.optDouble("vote_average", 0d);
@@ -264,6 +266,32 @@ public final class TmdbPersonClient {
             if (oldest != null) MEM_LRU.remove(oldest.getKey());
         }
         MEM_LRU.put(key, new CacheEntry(value, System.currentTimeMillis() + MEM_TTL_MS));
+    }
+
+    /**
+     * v3.1.30：仅补写人物详情缓存里「同作品 tmdbId + 同 mediaType 且海报为空」的 credit 海报字段；
+     * 不触碰身份/角色/排序/缓存顺序与过期时间，修复影人全部作品页缺海报。
+     */
+    public static synchronized void patchPoster(long tmdbId, String mediaType, String posterPath) {
+        if (tmdbId <= 0 || TextUtils.isEmpty(posterPath)) return;
+        for (Map.Entry<String, CacheEntry> e : MEM_LRU.entrySet()) {
+            CacheEntry ce = e.getValue();
+            Object val = ce == null ? null : ce.value;
+            if (!(val instanceof TmdbPerson.Detail)) continue;
+            TmdbPerson.Detail d = (TmdbPerson.Detail) val;
+            patchCredits(d.movieCredits, "movie", tmdbId, mediaType, posterPath);
+            patchCredits(d.tvCredits, "tv", tmdbId, mediaType, posterPath);
+        }
+    }
+
+    private static void patchCredits(List<TmdbCredit> credits, String creditType,
+                                     long tmdbId, String mediaType, String posterPath) {
+        if (credits == null) return;
+        if (!TextUtils.isEmpty(mediaType) && !mediaType.equals(creditType)) return;
+        for (TmdbCredit c : credits) {
+            if (c == null || c.tmdbId != tmdbId) continue;
+            if (TextUtils.isEmpty(c.posterPath)) c.posterPath = posterPath;
+        }
     }
 
     /** 轻量 HttpUrl 构造器，避免直接暴露 okhttp3 依赖给上层。 */

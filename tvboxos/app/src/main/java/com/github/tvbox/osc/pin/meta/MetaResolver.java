@@ -6,9 +6,12 @@ import android.text.TextUtils;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
+import com.github.tvbox.osc.pin.image.PosterResolver;
 import com.github.tvbox.osc.pin.local.LocalLibrary;
 import com.github.tvbox.osc.pin.local.LocalWork;
 import com.github.tvbox.osc.pin.local.TmdbGenreZh;
+import com.github.tvbox.osc.pin.person.TmdbPersonClient;
+import com.github.tvbox.osc.pin.search.TmdbSearchRepository;
 import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbMeta;
 import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
@@ -248,7 +251,8 @@ public final class MetaResolver {
             List<String> zh = TmdbGenreZh.normalize(t.genres);
             if (!zh.isEmpty()) m.genres = zh;
         }
-        String backdrop = t.backdropUrl();
+        // v3.1.30：与 WD_BACKDROP 统一 w500 口径
+        String backdrop = PosterResolver.normalizePath(t.backdropUrl());
         if (!TextUtils.isEmpty(backdrop)) m.backdrop = backdrop;
         if (t.runtime > 0) m.runtime = t.runtime;
         if (t.directors != null && !t.directors.isEmpty()) m.directors = new ArrayList<>(t.directors);
@@ -394,6 +398,11 @@ public final class MetaResolver {
                 m.score = w.score;
                 m.scoreLabel = PinConfig.scoreSourceLabel(m.workType);
             }
+            // v3.1.30：身份锁下仅当 seed 无海报时用本地库海报补齐（归一 w500），不覆写已有海报
+            if (TextUtils.isEmpty(m.poster) && !TextUtils.isEmpty(w.poster)) {
+                m.poster = PosterResolver.normalizePath(w.poster);
+                m.posterHd = m.poster;
+            }
             m.tmdbRefined = false;
             return m;
         }
@@ -406,8 +415,9 @@ public final class MetaResolver {
         }
         if (w.year > 0 && m.season <= 0) m.year = w.year;
         if (!TextUtils.isEmpty(w.poster) && m.season <= 0) {
-            m.poster = w.poster;
-            m.posterHd = w.poster;
+            // v3.1.30：本地库 w342 全 URL 统一归一 w500，与搜索卡/简介页一致
+            m.poster = PosterResolver.normalizePath(w.poster);
+            m.posterHd = m.poster;
         }
         // v3.1.1 审查 I1：seed 已有明确类型（如来源接口标注）时不覆盖本地频道，只在空值时补齐；
         // 类型冲突的标题命中已在 resolveBlocking 里被丢弃，这里不会再出现冲突。
@@ -417,6 +427,9 @@ public final class MetaResolver {
         if (w.score > 0) {
             m.score = w.score;
             m.scoreLabel = PinConfig.scoreSourceLabel(m.workType);
+        }
+        if (TextUtils.isEmpty(m.posterHd) && !TextUtils.isEmpty(m.poster)) {
+            m.posterHd = PosterResolver.normalizePath(m.poster);
         }
         m.tmdbRefined = false;
         return m;
@@ -447,7 +460,8 @@ public final class MetaResolver {
             List<String> zh = TmdbGenreZh.normalize(t.genres);
             if (!zh.isEmpty()) m.genres = zh;
         }
-        String backdrop = t.backdropUrl();
+        // v3.1.30：与 WD_BACKDROP 统一 w500 口径
+        String backdrop = PosterResolver.normalizePath(t.backdropUrl());
         if (!TextUtils.isEmpty(backdrop)) m.backdrop = backdrop;
         // v3.1.19：带季条目（m.season>0）的标题/简介/年份/海报来自 TMDB 季详情，
         // 节目级 TMDB 详情不得覆盖（否则右栏片源匹配会被冲回无季节目名）；其余字段照常合并。
@@ -460,11 +474,27 @@ public final class MetaResolver {
         String orig = t.pickOriginalName();
         if (!keepSeason && !TextUtils.isEmpty(orig)) m.titleOrig = orig;
         if (!keepSeason && (preferTmdbPoster || TextUtils.isEmpty(m.poster))) {
-            String poster = t.posterUrl();
+            String poster = PosterResolver.normalizePath(t.posterUrl());
             if (!TextUtils.isEmpty(poster)) {
                 m.poster = poster;
                 m.posterHd = poster;
             }
+        }
+        // v3.1.30：poster / posterHd 跨字段兜底与尺寸归一（仅海报字段，不改身份）
+        if (!TextUtils.isEmpty(m.poster)) {
+            m.poster = PosterResolver.normalizePath(m.poster);
+            if (TextUtils.isEmpty(m.posterHd)) m.posterHd = m.poster;
+        } else if (!TextUtils.isEmpty(m.posterHd)) {
+            m.poster = PosterResolver.normalizePath(m.posterHd);
+        }
+        // v3.1.30：海报字段写回（调用前已由 identityMatches 复核身份，绝不触碰身份锁与缓存 TTL）：
+        // 搜索卡内存 LRU / 影人作品内存 LRU / 本地库 poster 空列
+        String posterRel = PosterResolver.relativePath(t.posterUrl());
+        if (!TextUtils.isEmpty(posterRel)) {
+            TmdbSearchRepository.patchPoster(t.tmdbId, t.mediaType, posterRel);
+            TmdbPersonClient.patchPoster(t.tmdbId, t.mediaType, posterRel);
+            LocalLibrary.updatePosterByTmdbId(t.tmdbId, t.mediaType,
+                    PosterResolver.normalizePath(t.posterUrl()));
         }
         if (!keepSeason && t.year > 0) m.year = t.year;
         if (t.runtime > 0) m.runtime = t.runtime;

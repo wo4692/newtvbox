@@ -6,8 +6,7 @@ import android.widget.ImageView;
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.chad.library.adapter.base.BaseViewHolder;
 import com.github.tvbox.osc.R;
-import com.github.tvbox.osc.pin.PinConfig;
-import com.github.tvbox.osc.util.ImgUtil;
+import com.github.tvbox.osc.pin.image.PosterResolver;
 
 import java.util.ArrayList;
 
@@ -40,7 +39,7 @@ public class PersonCreditGridAdapter extends BaseQuickAdapter<TmdbCredit, BaseVi
         ImageView poster = helper.getView(R.id.ivCreditGridPoster);
         int w = AutoSizeUtils.mm2px(poster.getContext(), 160);
         int h = AutoSizeUtils.mm2px(poster.getContext(), 240);
-        String url = TextUtils.isEmpty(c.posterPath) ? "" : (PinConfig.IMG_POSTER + c.posterPath);
-        ImgUtil.load(url, poster, 6, w, h, title, ImageView.ScaleType.FIT_CENTER);
+        // v3.1.30：与搜索卡/人物代表作统一 w500 海报 → backdrop → 文字占位
+        PosterResolver.loadCard(c.posterPath, c.backdropPath, "", poster, 6, w, h, title);
     }
 }

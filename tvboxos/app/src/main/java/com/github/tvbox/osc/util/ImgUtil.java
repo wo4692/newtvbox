@@ -23,6 +23,7 @@ import com.bumptech.glide.load.model.LazyHeaders;
 import com.bumptech.glide.load.resource.bitmap.CenterCrop;
 import com.bumptech.glide.load.resource.bitmap.FitCenter;
 import com.bumptech.glide.load.resource.bitmap.RoundedCorners;
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.request.target.Target;
@@ -109,6 +110,23 @@ public class ImgUtil {
     }
 
     public static void load(String url, ImageView view, int roundingRadius, int newWidth, int newHeight, String label, ImageView.ScaleType scaleType) {
+        load(url, view, roundingRadius, newWidth, newHeight, label, scaleType, false);
+    }
+
+    /**
+     * v3.1.30：2:3 竖版海报槽位的源站 {@code pic} 专用加载入口 —— 保留原图宽高比进入
+     * {@link #getListener} 的 {@code onResourceReady}，横向图（&gt;1.3，如蓝色 Peppa Pig 占位横图）
+     * 或 {@link #isInvalidImageUrl} 命中时一律改用文字占位，杜绝海报槽错配横图。
+     * <p>仅用于竖版海报槽；详情 16:9 横图槽请走 {@link #load}，勿误拒横图。</p>
+     */
+    public static void loadSourcePic(String url, ImageView view, int roundingRadius,
+                                     int newWidth, int newHeight, String label,
+                                     ImageView.ScaleType scaleType) {
+        load(url, view, roundingRadius, newWidth, newHeight, label, scaleType, true);
+    }
+
+    private static void load(String url, ImageView view, int roundingRadius, int newWidth, int newHeight,
+                             String label, ImageView.ScaleType scaleType, boolean rejectWideSource) {
         view.setScaleType(scaleType);
         if (roundingRadius <= 0) roundingRadius = 1;
         Drawable fallback = createTextDrawable(TextUtils.isEmpty(label) ? "TVBox" : label, newWidth, newHeight, roundingRadius);
@@ -120,17 +138,28 @@ public class ImgUtil {
         RequestOptions options = new RequestOptions()
                 .format(DecodeFormat.PREFER_ARGB_8888)
                 .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                .dontAnimate()
-                .transform(new FitCenter(), new RoundedCorners(roundingRadius));
-        if (newWidth > 0 && newHeight > 0) {
-            options = options.override(newWidth, newHeight);
+                .dontAnimate();
+        if (rejectWideSource) {
+            // 不施加 FitCenter/CenterCrop，也不 override 到目标宽高，避免变换后丢失原图宽高比；
+            // 用 AT_MOST + 2 倍槽位上限解码防止超大源图 OOM，缩放交给 ImageView.scaleType。
+            int maxW = newWidth > 0 ? Math.min(720, newWidth * 2) : 720;
+            int maxH = newHeight > 0 ? Math.min(1080, newHeight * 2) : 1080;
+            options = options.downsample(DownsampleStrategy.AT_MOST)
+                    .override(maxW, maxH)
+                    .dontTransform()
+                    .transform(new RoundedCorners(roundingRadius));
+        } else {
+            options = options.transform(new FitCenter(), new RoundedCorners(roundingRadius));
+            if (newWidth > 0 && newHeight > 0) {
+                options = options.override(newWidth, newHeight);
+            }
         }
         Glide.with(App.getInstance())
                 .asBitmap()
                 .load(getUrl(url))
                 .placeholder(placeholder)
                 .error(fallback)
-                .listener(getListener(view, scaleType, fallback))
+                .listener(getListener(view, scaleType, fallback, rejectWideSource))
                 .apply(options)
                 .into(view);
     }
@@ -157,7 +186,7 @@ public class ImgUtil {
                 .load(getUrl(url))
                 .placeholder(placeholder)
                 .error(fallback)
-                .listener(getListener(view, ImageView.ScaleType.CENTER_CROP, fallback))
+                .listener(getListener(view, ImageView.ScaleType.CENTER_CROP, fallback, false))
                 .apply(options)
                 .into(view);
     }
@@ -317,7 +346,11 @@ public class ImgUtil {
         headers.put(key, value.trim());
     }
 
-    private static RequestListener<Bitmap> getListener(final ImageView view, final ImageView.ScaleType scaleType, final Drawable fallback) {
+    /** 源站 pic 判为横向图的宽高比阈值（2:3 竖版海报远小于此值）。 */
+    private static final float SOURCE_POSTER_MAX_RATIO = 1.3f;
+
+    private static RequestListener<Bitmap> getListener(final ImageView view, final ImageView.ScaleType scaleType,
+                                                       final Drawable fallback, final boolean rejectWideSource) {
         return new RequestListener<Bitmap>() {
             @Override
             public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Bitmap> target, boolean isFirstResource) {
@@ -329,6 +362,12 @@ public class ImgUtil {
             @Override
             public boolean onResourceReady(Bitmap resource, Object model, Target<Bitmap> target, DataSource dataSource, boolean isFirstResource) {
                 view.setScaleType(scaleType);
+                if (rejectWideSource && resource != null && resource.getHeight() > 0
+                        && (float) resource.getWidth() / resource.getHeight() > SOURCE_POSTER_MAX_RATIO) {
+                    // 原图宽高比 >1.3 的横图错配到 2:3 海报槽位：改用文字占位，避免蓝色占位图/拉伸
+                    view.setImageDrawable(fallback);
+                    return true;
+                }
                 return false;
             }
         };

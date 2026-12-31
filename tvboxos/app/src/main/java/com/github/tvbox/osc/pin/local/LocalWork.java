@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.pin.PinConfig;
+import com.github.tvbox.osc.pin.image.PosterResolver;
 import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.model.PinWork;
 
@@ -114,8 +115,10 @@ public final class LocalWork {
         m.title = title;
         m.titleOrig = titleOrig;
         m.year = year;
-        m.poster = poster;
-        m.posterHd = poster;
+        // v3.1.30：本地库 w342 全 URL 统一归一 w500，避免与搜索卡/简介页尺寸不一致
+        String hdPoster = PosterResolver.normalizePath(poster);
+        m.poster = hdPoster;
+        m.posterHd = hdPoster;
         m.workType = channelLiteral();
         m.mediaType = isMovie() ? "movie" : "tv";
         m.score = score;

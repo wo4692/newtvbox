@@ -26,6 +26,7 @@ import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
+import com.github.tvbox.osc.pin.image.PosterResolver;
 import com.github.tvbox.osc.pin.local.PinBindingStore;
 import com.github.tvbox.osc.pin.match.ChannelEntry;
 import com.github.tvbox.osc.pin.match.PinChannelMatcher;
@@ -105,8 +106,10 @@ public class WorkDetailActivity extends BaseActivity {
     private int matchGeneration;
     /** I5：由 onProgress 缓存的可见频道总数，避免增量回调重复构造列表。 */
     private int channelTotal = 0;
-    /** 审查 G4：记住已加载的封面 URL，避免同一图重复 load。 */
+    /** 审查 G4：记住已加载的封面 URL（含 scaleType 前缀），避免同一图重复 load。 */
     private String lastImageUrl = "";
+    /** v3.1.30：带入源站的 pic，仅在无 TMDB/本地海报时经宽高比校验兜底展示。 */
+    private String seedPosterPic = "";
     /** v3.1.3：上次从本页起播的源，返回时优先聚焦该条目。 */
     private String lastPlayedSourceKey = "";
     /** v3.1.25：上次起播条目的 vodId，用于同源自名不同 id 并列时精确回焦。 */
@@ -192,13 +195,17 @@ public class WorkDetailActivity extends BaseActivity {
         Intent intent = getIntent();
         Bundle b = intent == null ? null : intent.getExtras();
         meta = new WorkMeta();
+        seedPosterPic = "";
         if (b == null) return;
         meta.pinId = b.getLong(WorkEntry.WD_PIN_ID, 0L);
         meta.tmdbId = b.getLong(WorkEntry.WD_TMDB_ID, 0L);
         meta.title = safe(b.getString(WorkEntry.WD_TITLE, ""));
         meta.titleOrig = safe(b.getString(WorkEntry.WD_TITLE_ORIG, ""));
         meta.year = b.getInt(WorkEntry.WD_YEAR, 0);
-        meta.poster = safe(b.getString(WorkEntry.WD_POSTER, ""));
+        // v3.1.30：海报统一归一 w500 并同步 posterHd；横图 backdrop 单独保存，仅无海报时兜底
+        meta.poster = PosterResolver.normalizePath(safe(b.getString(WorkEntry.WD_POSTER, "")));
+        meta.posterHd = meta.poster;
+        meta.backdrop = PosterResolver.normalizePath(safe(b.getString(WorkEntry.WD_BACKDROP, "")));
         meta.workType = safe(b.getString(WorkEntry.WD_WORK_TYPE, ""));
         // v3.1.25：身份命名空间（movie/tv），与 wd_tmdb_id 一起贯通到 MetaResolver
         meta.mediaType = safe(b.getString(WorkEntry.WD_MEDIA_TYPE, ""));
@@ -231,7 +238,8 @@ public class WorkDetailActivity extends BaseActivity {
         seedYear = b.getInt(WorkEntry.WD_SEED_YEAR, 0);
 
         if (meta.year <= 0 && seedYear > 0) meta.year = seedYear;
-        if (TextUtils.isEmpty(meta.poster) && !seedPic.isEmpty()) meta.poster = seedPic;
+        // v3.1.30：源站 pic 保留为独立兜底，避免宽高比 >1.3 的横图顶替竖版海报
+        if (TextUtils.isEmpty(meta.poster) && !seedPic.isEmpty()) seedPosterPic = seedPic;
         // v3.1.6：详情页简介仅使用 TMDB 简介（MetaResolver 用 TMDB overview/overviewEn 覆盖）；
         // 原接口 seed 的简介（seedDes）不再采用，属于脏数据。
         if (TextUtils.isEmpty(meta.workType) && !seedType.isEmpty()) meta.workType = mapSeedType(seedType);
@@ -310,20 +318,21 @@ public class WorkDetailActivity extends BaseActivity {
         linkFocusChain();
         restorePersonFocus(focusedPerson);
 
-        // v3.1.1：16:9 容器；有横图（TMDB backdrop / seed backdrop）→ 满铺 CENTER_CROP；
-        // 只有竖版海报 → FIT_CENTER 完整显示不裁切（左右露容器底色）
-        boolean hasBackdrop = !TextUtils.isEmpty(m.backdrop);
-        String image = hasBackdrop ? m.backdrop : (!TextUtils.isEmpty(m.posterHd) ? m.posterHd : m.poster);
-        if (!TextUtils.isEmpty(image)) {
-            String imageKey = (hasBackdrop ? "b|" : "p|") + image;
+        // v3.1.30：详情大图竖版 posterHd 优先（FIT_CENTER 不裁切），仅无 poster 时用 backdrop
+        //（CENTER_CROP 满铺），再退源站 pic；ivBackdrop 是 16:9 横图槽，允许横图，不启用
+        // 2:3 海报槽位的「拒绝宽图」校验，避免误杀合法横图；绝不空白/拉伸。
+        PosterResolver.Result img = PosterResolver.resolveDetail(
+                m.posterHd, m.poster, m.backdrop, seedPosterPic);
+        String imageKey = (img.sourcePic ? "s|" : "p|") + img.scaleType.name() + "|" + img.url;
+        if (!TextUtils.isEmpty(img.url)) {
             if (!imageKey.equals(lastImageUrl)) {
                 lastImageUrl = imageKey;
                 int w = backdropWidthPx();
                 int h = Math.max(1, Math.round(w * 9f / 16f));
-                if (hasBackdrop) {
-                    ImgUtil.load(image, ivBackdrop, AutoSizeUtils.mm2px(mContext, 10), w, h, m.title);
+                if (img.scaleType == ImageView.ScaleType.CENTER_CROP) {
+                    ImgUtil.load(img.url, ivBackdrop, AutoSizeUtils.mm2px(mContext, 10), w, h, m.title);
                 } else {
-                    ImgUtil.load(image, ivBackdrop, 0, w, h, m.title, ImageView.ScaleType.FIT_CENTER);
+                    ImgUtil.load(img.url, ivBackdrop, 0, w, h, m.title, img.scaleType);
                 }
             }
         } else {

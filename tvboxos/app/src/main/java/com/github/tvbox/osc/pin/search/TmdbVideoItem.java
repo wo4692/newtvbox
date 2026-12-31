@@ -17,7 +17,10 @@ public final class TmdbVideoItem {
     public String mediaType = "movie";
     public String title = "";
     public String originalTitle = "";
-    public String posterPath = "";
+    /** volatile：MetaResolver 后台线程仅海报字段写回，Adapter 主线程读取需保证可见性。 */
+    public volatile String posterPath = "";
+    /** v3.1.30：TMDB backdrop_path（海报缺失时由 PosterResolver 兜底，避免空白卡片）。 */
+    public volatile String backdropPath = "";
     public int year;
     public String overview = "";
     public double voteAvg;
@@ -64,5 +67,10 @@ public final class TmdbVideoItem {
 
     public String posterHdUrl() {
         return TextUtils.isEmpty(posterPath) ? "" : PinConfig.IMG_POSTER_HD + posterPath;
+    }
+
+    /** v3.1.30：统一经 PosterResolver 输出 w500 海报 / 横图兜底 / 源站 pic / 文字占位。 */
+    public com.github.tvbox.osc.pin.image.PosterResolver.Result posterResult() {
+        return com.github.tvbox.osc.pin.image.PosterResolver.resolve(posterPath, backdropPath, "");
     }
 }
