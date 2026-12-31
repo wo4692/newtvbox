@@ -71,9 +71,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 import okhttp3.Call;
 
@@ -86,6 +88,20 @@ public class SourceViewModel extends ViewModel {
     private static final String PUSH_AGENT = "push_agent";
     private static final String PUSH_FALLBACK = "push_fallback";
     private static final String PUSH_HEADERS_MARKER = "@Headers=";
+    /** v3.1.32：health 旁路结果里携带的 token 字段（只用于分发，不参与播放）。 */
+    public static final String HEALTH_TOKEN_FIELD = "_ht";
+    /**
+     * S2：health 旁路结果类型字段，取值 {@link #HK_OK} / {@link #HK_TIMEOUT} / {@link #HK_IO} /
+     * {@link #HK_EMPTY}。只有 {@code empty}（spider/接口明确返回空）才允许计入「连续 2 次空 → 不可用」，
+     * {@code timeout}/{@code io} 一律由 health 侧判 UNKNOWN（不误杀慢源）。
+     */
+    public static final String HEALTH_KIND_FIELD = "_hk";
+    public static final String HK_OK = "ok";
+    public static final String HK_TIMEOUT = "timeout";
+    public static final String HK_IO = "io";
+    public static final String HK_EMPTY = "empty";
+    /** detail 侧没有 JSON 载体，用 {@code AbsXml.msg} 的保留前缀携带结果类型（health 侧会清掉前缀）。 */
+    public static final String HEALTH_KIND_PREFIX = "@hk:";
 
     public MutableLiveData<AbsSortXml> sortResult;
     public MutableLiveData<AbsXml> listResult;
@@ -95,6 +111,15 @@ public class SourceViewModel extends ViewModel {
     public MutableLiveData<AbsXml> detailResult;
     public MutableLiveData<JSONObject> actionResult;
     public MutableLiveData<JSONObject> playResult;
+    /**
+     * v3.1.32：右栏片源健康检测专用旁路（只探测，不复用直链给播放）。
+     * <p>与 {@link #detailResult}/{@link #playResult} 完全隔离：观察者互不串台，
+     * 也不参与 {@code playRequestSeq} 的 stale 判定（health 用独立 token 分发）。</p>
+     * <p>{@code healthDetailResult} 的 token 落在 {@code AbsXml.searchToken}，
+     * {@code healthPlayResult} 的 token 落在 JSON 字段 {@code _ht}。</p>
+     */
+    public MutableLiveData<AbsXml> healthDetailResult;
+    public MutableLiveData<JSONObject> healthPlayResult;
     public Gson gson;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger playRequestSeq = new AtomicInteger();
@@ -108,11 +133,44 @@ public class SourceViewModel extends ViewModel {
         detailResult = new MutableLiveData<>();
         actionResult = new MutableLiveData<>();
         playResult = new MutableLiveData<>();
+        healthDetailResult = new MutableLiveData<>();
+        healthPlayResult = new MutableLiveData<>();
         gson=new Gson();
     }
 
     public static final ExecutorService spThreadPool = Executors.newSingleThreadExecutor();
     private static final ExecutorService httpPrepareThreadPool = Executors.newFixedThreadPool(3);
+    /**
+     * v3.1.32 + M2：health 侧 spider 执行池——<b>有界 + daemon + 命名 health-spider-*</b>，
+     * 去掉「每请求 newSingleThreadExecutor()」（非 daemon，spider 卡死即泄漏线程）。
+     * 线程数 8 = 并发 4 × 2，留出同 sourceKey 串行锁排队余量。
+     * 超时统一由 health 侧 await（detail 12s / play ≤24s）判定，spider 卡死只占住一个有界线程，
+     * 不会无限增长，也不会阻塞真实播放链路（那条走 spThreadPool）。
+     */
+    private static final int HEALTH_SPIDER_THREADS = 8;
+    private static final ExecutorService healthSpiderPool = Executors.newFixedThreadPool(
+            HEALTH_SPIDER_THREADS, new ThreadFactory() {
+                private final AtomicInteger seq = new AtomicInteger(0);
+
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "health-spider-" + seq.incrementAndGet());
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+    /** M2：同一 sourceKey 的 health spider 调用串行化（真实链路靠单线程 spThreadPool 串行，health 必须等价）。 */
+    private static final ConcurrentHashMap<String, ReentrantLock> healthSourceLocks =
+            new ConcurrentHashMap<String, ReentrantLock>();
+
+    private static ReentrantLock healthSourceLock(String sourceKey) {
+        String key = sourceKey == null ? "" : sourceKey;
+        ReentrantLock lock = healthSourceLocks.get(key);
+        if (lock != null) return lock;
+        ReentrantLock created = new ReentrantLock();
+        ReentrantLock exist = healthSourceLocks.putIfAbsent(key, created);
+        return exist == null ? created : exist;
+    }
 
     //homeContent缓存，最多存储5个sourceKey的AbsSortXml对象
     private static final Map<String, AbsSortXml> sortCache = new LinkedHashMap<String, AbsSortXml>(5, 0.75f, true) {
@@ -957,6 +1015,137 @@ public class SourceViewModel extends ViewModel {
         }
     }
 
+    // ---------------- v3.1.32：右栏片源健康检测旁路（只改投递目标，不动 detailResult/playResult） ----------------
+
+    /**
+     * health 旁路的详情请求：与 {@link #getDetail(String, String)} 同一套 spider/接口调用与
+     * {@code json()/xml()} 解析，只是把结果投递到 {@link #healthDetailResult}，
+     * 并在 {@code AbsXml.searchToken} 上带回 token（供 health 侧按 token 分发）。
+     *
+     * <p>行为约束：绝不写 {@code detailResult}，绝不触发 {@code checkPush/checkThunder}
+     * （那两个分支只把结果推回 {@code detailResult}，会污染真实详情页）。</p>
+     */
+    public void getHealthDetail(String sourceKey, String vodId, String token) {
+        final String tk = token == null ? "" : token;
+        if (TextUtils.isEmpty(sourceKey) || TextUtils.isEmpty(vodId)) {
+            postHealthDetailEmpty(sourceKey, tk, HK_EMPTY);
+            return;
+        }
+        SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
+        if (sourceBean == null) {
+            postHealthDetailEmpty(sourceKey, tk, HK_EMPTY);
+            return;
+        }
+        final String id = vodId;
+        final SourceBean bean = sourceBean;
+        int type = bean.getType();
+        if (type == 3) {
+            // v3.1.32 + M2：health 旁路走「有界 daemon 线程池 healthSpiderPool」并立即返回，
+            // 超时由 health 侧 await(12s) 判定；同一 sourceKey 串行（等价于真实链路的单线程 spThreadPool）。
+            // S2：内层不再自建 newSingleThreadExecutor，也不再把超时/异常当成「空结果」。
+            healthSpiderPool.execute(new Runnable() {
+                @Override
+                public void run() {
+                    String json = null;
+                    String kind = HK_EMPTY;
+                    ReentrantLock lock = healthSourceLock(bean.getKey());
+                    lock.lock();
+                    try {
+                        Spider sp = ApiConfig.get().getCSP(bean);
+                        List<String> ids = new ArrayList<>();
+                        ids.add(id);
+                        json = sp.detailContent(ids);
+                    } catch (Throwable th) {
+                        // spider 抛异常 → 与 IO 同档（UNKNOWN），不计入「连续 2 次空」
+                        kind = HK_IO;
+                        LOG.i("echo--health-detail--error: " + th.getMessage());
+                    } finally {
+                        lock.unlock();
+                    }
+                    if (TextUtils.isEmpty(json)) {
+                        postHealthDetailEmpty(bean.getKey(), tk, kind);
+                    } else {
+                        json(healthDetailResult, json, bean.getKey(), tk);
+                    }
+                }
+            });
+        } else if (type == 0 || type == 1 || type == 4) {
+            // getFixUrl 可能阻塞（最长 6s），留在 health 工作线程；OkGo 请求与其它调用点一致，统一在主线程发起
+            String extend = bean.getExt();
+            final String fixedExtend = getFixUrl(extend, 6);
+            final int beanType = type;
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    GetRequest<String> request = OkGo.<String>get(bean.getApi())
+                            .tag("health_detail")
+                            .params("ac", beanType == 0 ? "videolist" : "detail")
+                            .params("ids", id);
+                    if (fixedExtend != null && !fixedExtend.isEmpty()) {
+                        request.params("extend", fixedExtend);
+                    }
+                    request.execute(new AbsCallback<String>() {
+                        @Override
+                        public String convertResponse(okhttp3.Response response) throws Throwable {
+                            if (response.body() != null) return response.body().string();
+                            throw new IllegalStateException("网络请求错误");
+                        }
+
+                        @Override
+                        public void onSuccess(Response<String> response) {
+                            if (beanType == 0) {
+                                xml(healthDetailResult, response.body(), bean.getKey(), tk);
+                            } else {
+                                json(healthDetailResult, response.body(), bean.getKey(), tk);
+                            }
+                        }
+
+                        @Override
+                        public void onError(Response<String> response) {
+                            super.onError(response);
+                            // S2：网络超时 → timeout，其余接口错误 → io（都不计入「连续 2 次空」）
+                            postHealthDetailEmpty(bean.getKey(), tk,
+                                    isTimeoutError(response == null ? null : response.getException())
+                                            ? HK_TIMEOUT : HK_IO);
+                        }
+                    });
+                }
+            });
+        } else {
+            postHealthDetailEmpty(sourceKey, tk, HK_EMPTY);
+        }
+    }
+
+    /** S2：区分「网络超时」与「其它 IO/接口错误」，供 health 侧结果类型使用。 */
+    private static boolean isTimeoutError(Throwable th) {
+        if (th == null) return false;
+        if (th instanceof java.net.SocketTimeoutException) return true;
+        String msg = th.getMessage();
+        return msg != null && msg.toLowerCase().contains("timeout");
+    }
+
+    /**
+     * v3.1.32：health 旁路的「空结果」投递。
+     *
+     * <p>必须带 token（否则 health 侧无法归属只能等超时），并带 S2 结果类型
+     * {@code kind}（写入 {@code AbsXml.msg} 的保留前缀 {@link #HEALTH_KIND_PREFIX}）。</p>
+     */
+    private void postHealthDetailEmpty(String sourceKey, String token, String kind) {
+        AbsXml data = new AbsXml();
+        data.sourceKey = sourceKey == null ? "" : sourceKey;
+        data.searchToken = token == null ? "" : token;
+        data.msg = HEALTH_KIND_PREFIX + (kind == null ? HK_EMPTY : kind);
+        postResultValue(healthDetailResult, data);
+    }
+
+    /**
+     * v3.1.32：health 旁路的播放请求。与 {@link #getPlay} 同一套逻辑（{@link #doGetPlay}），
+     * 但结果投递到 {@link #healthPlayResult} 并带 token，不占用 {@code playRequestSeq}。
+     */
+    public void getHealthPlay(String sourceKey, String playFlag, String url, String token) {
+        doGetPlay(sourceKey, playFlag, "", url, "", healthPlayResult, token == null ? "" : token, 0);
+    }
+
     public void action(String sourceKey, String action) {
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         if (sourceBean == null || action == null) {
@@ -1207,16 +1396,76 @@ public class SourceViewModel extends ViewModel {
     // playerContent
     public void getPlay(String sourceKey, String playFlag, String progressKey, String url, String subtitleKey) {
         final int requestSeq = playRequestSeq.incrementAndGet();
+        doGetPlay(sourceKey, playFlag, progressKey, url, subtitleKey, playResult, null, requestSeq);
+    }
+
+    /**
+     * v3.1.32：{@link #getPlay} 的公共主体。<b>语义与改动前完全一致</b>，只是把「投递目标 + stale 判定」
+     * 参数化：真实播放链路（{@code playResult} + {@code playRequestSeq}）行为不变；
+     * health 旁路走 {@code healthPlayResult} + token，不参与 {@code playRequestSeq} 的 stale 判定。
+     */
+    private void doGetPlay(String sourceKey, String playFlag, String progressKey, String url, String subtitleKey,
+                           MutableLiveData<JSONObject> target, String token, int requestSeq) {
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         boolean pushFallback = isPushFallback(sourceKey, sourceBean);
         PushUrl pushUrl = pushFallback ? parsePushUrl(url) : createPushUrl(url);
         String requestUrl = pushUrl.url;
         if (pushFallback) {
-            postPlayResult(requestSeq, createPushPlayResult(url, pushUrl, progressKey, subtitleKey, playFlag));
+            postPlayResult(requestSeq, target, token,
+                    createPushPlayResult(url, pushUrl, progressKey, subtitleKey, playFlag), HK_OK);
             return;
         }
         int type = sourceBean.getType();
         if (type == 3) {
+            if (token != null) {
+                // v3.1.32 + M2 + S2：health 旁路走「有界 daemon 线程池 healthSpiderPool」，
+                // 同一 sourceKey 串行（等价真实链路的单线程 spThreadPool）；
+                // 不再每请求 newSingleThreadExecutor，超时/异常用结果类型回报（不冒充「空结果」）。
+                healthSpiderPool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        String json = null;
+                        String kind = HK_EMPTY;
+                        ReentrantLock lock = healthSourceLock(sourceBean.getKey());
+                        lock.lock();
+                        try {
+                            Spider sp = ApiConfig.get().getCSP(sourceBean);
+                            if (!TextUtils.isEmpty(requestUrl)) {
+                                LOG.i("echo--health-play--id: " + requestUrl);
+                                json = sp.playerContent(playFlag, requestUrl, ApiConfig.get().getVipParseFlags());
+                            }
+                        } catch (Throwable th) {
+                            // spider 抛异常 → 与 IO 同档（UNKNOWN）
+                            kind = HK_IO;
+                            LOG.i("echo--health-play--error: " + th.getMessage());
+                        } finally {
+                            lock.unlock();
+                        }
+                        if (TextUtils.isEmpty(json)) {
+                            postPlayResult(requestSeq, target, token, null, kind);
+                            return;
+                        }
+                        try {
+                            JSONObject result = normalizePlayerResult(new JSONObject(json));
+                            result.put("key", url);
+                            mergePushHeaders(result, pushUrl);
+                            result.put("proKey", progressKey);
+                            result.put("subtKey", subtitleKey);
+                            if (!result.has("flag")) result.put("flag", playFlag);
+                            if (TextUtils.isEmpty(result.optString("url", "")) && shouldDirectPlay(sourceBean, requestUrl)) {
+                                postPlayResult(requestSeq, target, token,
+                                        createDirectPlayResult(url, pushUrl, progressKey, subtitleKey, playFlag), HK_OK);
+                            } else {
+                                postPlayResult(requestSeq, target, token, result, HK_OK);
+                            }
+                        } catch (Throwable th) {
+                            th.printStackTrace();
+                            postPlayResult(requestSeq, target, token, null, HK_EMPTY);
+                        }
+                    }
+                });
+                return;
+            }
             spThreadPool.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -1249,22 +1498,22 @@ public class SourceViewModel extends ViewModel {
                             if (!result.has("flag"))
                                 result.put("flag", playFlag);
                             if (TextUtils.isEmpty(result.optString("url", "")) && shouldDirectPlay(sourceBean, requestUrl)) {
-                                postPlayResult(requestSeq, createDirectPlayResult(url, pushUrl, progressKey, subtitleKey, playFlag));
+                                postPlayResult(requestSeq, target, token, createDirectPlayResult(url, pushUrl, progressKey, subtitleKey, playFlag));
                             } else {
-                                postPlayResult(requestSeq, result);
+                                postPlayResult(requestSeq, target, token, result);
                             }
                         } else {
-                            postPlayResult(requestSeq, null);
+                            postPlayResult(requestSeq, target, token, null, HK_EMPTY);
                         }
                     } catch (TimeoutException e) {
                         // 如果超时了，处理超时逻辑
                         LOG.i("echo--getPlay--timeout");
                         future.cancel(true);
-                        postPlayResult(requestSeq, null);
+                        postPlayResult(requestSeq, target, token, null, HK_TIMEOUT);
                     } catch (Exception e) {
                         // 捕获其他异常
                         LOG.i("echo--getPlay--error: " + e.getMessage());
-                        postPlayResult(requestSeq, null);
+                        postPlayResult(requestSeq, target, token, null, HK_IO);
                     } finally {
                         executor.shutdown();
                     }
@@ -1287,60 +1536,73 @@ public class SourceViewModel extends ViewModel {
                 result.put("subtKey", subtitleKey);
                 result.put("playUrl", playUrl);
                 result.put("flag", playFlag);
-                postPlayResult(requestSeq, result);
+                postPlayResult(requestSeq, target, token, result, HK_OK);
             } catch (Throwable th) {
                 th.printStackTrace();
-                postPlayResult(requestSeq, null);
+                postPlayResult(requestSeq, target, token, null, HK_EMPTY);
             }
         } else if (type == 4) {
             String extend=sourceBean.getExt();
             extend=getFixUrl(extend);
+            final String playExtend = extend;
+            Runnable okGoTask = new Runnable() {
+                @Override
+                public void run() {
+                    GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
+                            .tag("play")
+                            .params("play", requestUrl)
+                            .params("flag" ,playFlag);
+                    // 当 extend 不为空且非空字符串时添加参数
+                    if (playExtend != null && !playExtend.isEmpty()) {
+                        request.params("extend", playExtend);
+                    }
+                    request.execute(new AbsCallback<String>() {
+                        @Override
+                        public String convertResponse(okhttp3.Response response) throws Throwable {
+                            if (response.body() != null) {
+                                return response.body().string();
+                            } else {
+                                throw new IllegalStateException("网络请求错误");
+                            }
+                        }
 
-            GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
-                    .tag("play")
-                    .params("play", requestUrl)
-                    .params("flag" ,playFlag);
-            // 当 extend 不为空且非空字符串时添加参数
-            if (extend != null && !extend.isEmpty()) {
-                request.params("extend", extend);
+                        @Override
+                        public void onSuccess(Response<String> response) {
+                            String json = response.body();
+                            LOG.i(json);
+                            try {
+                                JSONObject result = normalizePlayerResult(new JSONObject(json));
+                                result.put("key", url);
+                                mergePushHeaders(result, pushUrl);
+                                result.put("proKey", progressKey);
+                                result.put("subtKey", subtitleKey);
+                                if (!result.has("flag"))
+                                    result.put("flag", playFlag);
+                                postPlayResult(requestSeq, target, token, result, HK_OK);
+                            } catch (Throwable th) {
+                                th.printStackTrace();
+                                postPlayResult(requestSeq, target, token, null, HK_EMPTY);
+                            }
+                        }
+
+                        @Override
+                        public void onError(Response<String> response) {
+                            super.onError(response);
+                            postPlayResult(requestSeq, target, token, null,
+                                    isTimeoutError(response == null ? null : response.getException())
+                                            ? HK_TIMEOUT : HK_IO);
+                        }
+                    });
+                }
+            };
+            // v3.1.32：health 旁路在主线程发起 OkGo（与其它调用点一致），真实播放链路行为不变
+            if (token != null) {
+                mainHandler.post(okGoTask);
+            } else {
+                okGoTask.run();
             }
-            request.execute(new AbsCallback<String>() {
-                    @Override
-                    public String convertResponse(okhttp3.Response response) throws Throwable {
-                        if (response.body() != null) {
-                            return response.body().string();
-                        } else {
-                            throw new IllegalStateException("网络请求错误");
-                        }
-                    }
-
-                    @Override
-                    public void onSuccess(Response<String> response) {
-                        String json = response.body();
-                        LOG.i(json);
-                        try {
-                            JSONObject result = normalizePlayerResult(new JSONObject(json));
-                            result.put("key", url);
-                            mergePushHeaders(result, pushUrl);
-                            result.put("proKey", progressKey);
-                            result.put("subtKey", subtitleKey);
-                            if (!result.has("flag"))
-                                result.put("flag", playFlag);
-                            postPlayResult(requestSeq, result);
-                        } catch (Throwable th) {
-                            th.printStackTrace();
-                            postPlayResult(requestSeq, null);
-                        }
-                    }
-
-                    @Override
-                    public void onError(Response<String> response) {
-                        super.onError(response);
-                        postPlayResult(requestSeq, null);
-                    }
-                });
         }else {
-            postPlayResult(requestSeq, null);
+            postPlayResult(requestSeq, target, token, null, HK_EMPTY);
         }
     }
 
@@ -1520,15 +1782,42 @@ public class SourceViewModel extends ViewModel {
         HashMap<String, String> headers = new HashMap<>();
     }
 
-    private void postPlayResult(int requestSeq, JSONObject result) {
+    private void postPlayResult(final int requestSeq, final MutableLiveData<JSONObject> target,
+                                final String token, final JSONObject result) {
+        postPlayResult(requestSeq, target, token, result, HK_OK);
+    }
+
+    /**
+     * v3.1.32：{@link #getPlay} 的投递入口。
+     *
+     * <p>S2：health 旁路（{@code token != null}）必须携带结果类型 {@code kind}：
+     * {@code ok | timeout | io | empty}。health 侧据此区分「明确返回空」与「超时/IO」，
+     * 后者判 UNKNOWN，只有后者为 empty 才计入「连续 2 次空 → 不可用」。</p>
+     */
+    private void postPlayResult(final int requestSeq, final MutableLiveData<JSONObject> target,
+                                final String token, final JSONObject result, final String kind) {
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                if (requestSeq != playRequestSeq.get()) {
-                    LOG.i("echo--getPlay--ignore stale result");
+                if (token == null) {
+                    // 真实播放链路：沿用 playRequestSeq 的 stale 判定（逻辑不变）
+                    if (requestSeq != playRequestSeq.get()) {
+                        LOG.i("echo--getPlay--ignore stale result");
+                        return;
+                    }
+                    target.setValue(result);
                     return;
                 }
-                playResult.setValue(result);
+                // health 旁路：不参与 playRequestSeq；把 token 与结果类型塞进结果对象供按 token 分发
+                JSONObject payload = result;
+                if (payload == null) payload = new JSONObject();
+                try {
+                    payload.put(HEALTH_TOKEN_FIELD, token);
+                    payload.put(HEALTH_KIND_FIELD, kind == null ? HK_EMPTY : kind);
+                } catch (Throwable ignored) {
+                }
+                if (target == null) return;
+                target.setValue(payload);
             }
         });
     }
@@ -1949,6 +2238,8 @@ public class SourceViewModel extends ViewModel {
                     AbsXml data = new AbsXml();
                     data.sourceKey = sourceKey;
                     result.postValue(data);
+                } else if (result == healthDetailResult) {
+                    postHealthDetailEmpty(sourceKey, searchToken, HK_EMPTY);
                 } else {
                     result.postValue(null);
                 }
@@ -2005,6 +2296,8 @@ public class SourceViewModel extends ViewModel {
                     AbsXml data = new AbsXml();
                     data.sourceKey = sourceKey;
                     result.postValue(data);
+                } else if (result == healthDetailResult) {
+                    postHealthDetailEmpty(sourceKey, searchToken, HK_EMPTY);
                 } else {
                     result.postValue(null);
                 }
@@ -2061,7 +2354,25 @@ public class SourceViewModel extends ViewModel {
     }
 
     private void postSearchResult(final MutableLiveData<AbsXml> result, final AbsXml data) {
-        if (result == detailFallbackSearchResult) {
+        if (result == detailFallbackSearchResult || result == healthDetailResult) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    result.setValue(data);
+                }
+            });
+        } else {
+            result.postValue(data);
+        }
+    }
+
+    /**
+     * v3.1.32：healthDetailResult 必须「逐条投递」——{@code postValue} 在同一帧内会合并只保留最后一个值，
+     * 并发 4 条检测时会丢结果（被丢的那条只能等超时误判为 UNKNOWN），因此改走主线程 {@code setValue}。
+     */
+    private void postResultValue(final MutableLiveData<AbsXml> result, final AbsXml data) {
+        if (result == null) return;
+        if (result == healthDetailResult) {
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {

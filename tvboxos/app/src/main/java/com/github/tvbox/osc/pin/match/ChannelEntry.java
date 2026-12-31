@@ -28,6 +28,20 @@ public final class ChannelEntry implements Serializable {
     /** 匹配得分（仅用于内部排序/调试）。 */
     public int score;
 
+    /**
+     * v3.1.32：片源健康度状态（{@link com.github.tvbox.osc.pin.health.SourceHealth} 的
+     * PENDING/TESTING/OK/FAILED/UNKNOWN）。<b>仅内存</b>（transient，不序列化、不落盘、不写绑定表）。
+     */
+    public transient int healthState = com.github.tvbox.osc.pin.health.SourceHealth.PENDING;
+    /** v3.1.32：健康度展示原因（如「地址不存在(404)」）；OK/TESTING 为空串。 */
+    public transient String healthReason = "";
+    /** v3.1.32：右栏「已折叠 N 个不可用片源」折叠行标记（不对应真实片源）。 */
+    public transient boolean foldRow;
+    /** v3.1.32：折叠行折叠的不可用片源数量。 */
+    public transient int foldCount;
+    /** v3.1.32：不可用但已被展开置灰显示（点击只重测该条，不进入播放/不写绑定）。 */
+    public transient boolean demoted;
+
     public String displayName() {
         return sourceName == null || sourceName.isEmpty() ? sourceKey : sourceName;
     }

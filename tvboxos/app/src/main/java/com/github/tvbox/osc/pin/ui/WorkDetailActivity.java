@@ -26,6 +26,8 @@ import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
+import com.github.tvbox.osc.pin.health.SourceHealth;
+import com.github.tvbox.osc.pin.health.SourceHealthTester;
 import com.github.tvbox.osc.pin.image.PosterResolver;
 import com.github.tvbox.osc.pin.local.PinBindingStore;
 import com.github.tvbox.osc.pin.match.ChannelEntry;
@@ -50,6 +52,7 @@ import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 
@@ -85,6 +88,19 @@ public class WorkDetailActivity extends BaseActivity {
     private TvRecyclerView rvChannels;
 
     private PinChannelAdapter channelAdapter;
+
+    /**
+     * v3.1.32：片源健康检测编排器（先测后入列）。只标状态、只折叠「证据充分判不可用」的条目，
+     * UNKNOWN 一律保留展示，seed/已绑定源只标状态不隐藏。
+     */
+    private SourceHealthTester healthTester;
+    /** v3.1.32：已折叠（判不可用、默认不展示）的片源条目，展开后置灰显示。 */
+    private final List<ChannelEntry> hiddenEntries = new ArrayList<ChannelEntry>();
+    /** v3.1.32：不可用片源是否已由用户展开（展开后不再折叠，仅置灰）。 */
+    private boolean foldExpanded;
+    /** v3.1.32：entryKey → 在测会话（取消/重测用）。 */
+    private final HashMap<String, SourceHealthTester.Session> healthSessions =
+            new HashMap<String, SourceHealthTester.Session>();
 
     private WorkMeta meta = new WorkMeta();
     /** v3.1.29 A2：搜索卡（WD_OVERVIEW）自带简介，MetaResolver 交付的 seed 简介为空时优先显示。 */
@@ -137,6 +153,9 @@ public class WorkDetailActivity extends BaseActivity {
     @Override
     protected void init() {
         sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
+        // v3.1.32：health 旁路观察者（healthDetailResult/healthPlayResult），与真实详情/播放互不干扰
+        healthTester = new SourceHealthTester(sourceViewModel);
+        healthTester.start();
         bindViews();
         readExtras();
         renderMeta(meta);
@@ -166,6 +185,8 @@ public class WorkDetailActivity extends BaseActivity {
             public String keyOf(Object item, int position, View focusedView) {
                 if (!(item instanceof ChannelEntry)) return null;
                 ChannelEntry entry = (ChannelEntry) item;
+                // v3.1.32：折叠行用固定 key，展开/收起后仍能回焦到折叠行本身
+                if (entry.foldRow) return "|#fold";
                 return (entry.sourceKey == null ? "" : entry.sourceKey)
                         + "|" + (entry.vodId == null ? "" : entry.vodId);
             }
@@ -1014,8 +1035,18 @@ public class WorkDetailActivity extends BaseActivity {
             ChannelEntry e = data.get(i);
             if (e != null && !e.seed) data.remove(i);
         }
+        // v3.1.32：重匹配前清掉上一轮的折叠区与在测会话（条目已不在列表里，结果会被丢弃）
+        hiddenEntries.clear();
+        for (SourceHealthTester.Session s : healthSessions.values()) {
+            if (s != null) s.cancel();
+        }
+        healthSessions.clear();
+        // S4：换片/重新绑定后必须重置折叠态，否则 FAILED 不再折叠、折叠行永久消失
+        foldExpanded = false;
+        rebuildFoldRow();
         channelAdapter.notifyDataSetChanged();
         FocusCoordinator.restoreAnchor(rvChannels);
+        updateChannelHeaderCount();
     }
 
     private void startChannelMatch() {
@@ -1052,7 +1083,8 @@ public class WorkDetailActivity extends BaseActivity {
                         if (gen != matchGeneration || destroyed || isFinishing()) return;
                         channelTotal = total;
                         // v3.1.26 M2：灰区并列时 matched 可大于频道数，按实际条目数展示避免失真
-                        tvChannelHeader.setText("播放源 · " + channelAdapter.getData().size()
+                        // v3.1.32：显示中条目数不含折叠行
+                        tvChannelHeader.setText("播放源 · " + visibleChannelCount()
                                 + " 条 · 共 " + total + " 个频道");
                     }
 
@@ -1063,7 +1095,7 @@ public class WorkDetailActivity extends BaseActivity {
                         channelLoading = false;
                         showChannelLoading(false);
                         // R1：早退（无可见源/无片名）时无 onProgress，补写最终 header 防残留「正在检索」
-                        tvChannelHeader.setText("播放源 · " + channelAdapter.getData().size()
+                        tvChannelHeader.setText("播放源 · " + visibleChannelCount()
                                 + " 条 · 共 " + channelTotal + " 个频道");
                         updateChannelEmpty(timedOut, failureReason);
                         // I4：仅当页面确实没有有效焦点时才补焦，绝不抢走左栏简介焦点
@@ -1078,12 +1110,22 @@ public class WorkDetailActivity extends BaseActivity {
 
     private boolean hasNonSeedChannel() {
         for (ChannelEntry e : channelAdapter.getData()) {
-            if (e != null && !e.seed) return true;
+            if (e != null && !e.seed && !e.foldRow) return true;
         }
         return false;
     }
 
+    /**
+     * v3.1.32：条目先「原样立即入列」（不改原有排序/去重/置顶语义、不阻塞列表与点击），
+     * 再异步做健康检测：只有证据充分（FAILED）才收进折叠区，UNKNOWN 保留展示，seed 只标状态。
+     */
     private void addChannelEntry(ChannelEntry entry) {
+        if (entry == null) return;
+        addChannelEntryInternal(entry);
+        enqueueHealthCheck(entry, false);
+    }
+
+    private void addChannelEntryInternal(ChannelEntry entry) {
         if (entry == null) return;
         List<ChannelEntry> data = channelAdapter.getData();
         // seed 唯一置顶：已有 seed（无论 sourceKey 是否相同）一律原位替换 index 0，不重复插入
@@ -1091,7 +1133,7 @@ public class WorkDetailActivity extends BaseActivity {
             // v3.1.26 S3：绑定直连与 seed 同 (sourceKey, vodId) 时先移除非 seed 重复条目
             for (int i = data.size() - 1; i >= 0; i--) {
                 ChannelEntry old = data.get(i);
-                if (old != null && !old.seed
+                if (old != null && !old.seed && !old.foldRow
                         && TextUtils.equals(old.sourceKey, entry.sourceKey)
                         && TextUtils.equals(safe(old.vodId), safe(entry.vodId))) {
                     data.remove(i);
@@ -1122,7 +1164,7 @@ public class WorkDetailActivity extends BaseActivity {
         // 原位替换不移动、不抢焦、不动 header；seed 置顶逻辑见上方分支。
         for (int i = 0; i < data.size(); i++) {
             ChannelEntry old = data.get(i);
-            if (old == null || old.seed) continue;
+            if (old == null || old.seed || old.foldRow) continue;
             if (TextUtils.equals(old.sourceKey, entry.sourceKey)
                     && TextUtils.equals(safe(old.vodId), safe(entry.vodId))) {
                 data.set(i, entry);
@@ -1147,6 +1189,11 @@ public class WorkDetailActivity extends BaseActivity {
         int start = (!data.isEmpty() && data.get(0) != null && data.get(0).seed) ? 1 : 0;
         for (int i = start; i < data.size(); i++) {
             ChannelEntry old = data.get(i);
+            // M5：折叠行固定在列表末尾，新条目一律插在它之前（不能被 append 到折叠行之后）
+            if (old != null && old.foldRow) {
+                insertAt = i;
+                break;
+            }
             int oldRank = old == null ? Integer.MAX_VALUE : sourceRank(rank, old.sourceKey);
             if (oldRank > newRank) {
                 insertAt = i;
@@ -1164,6 +1211,314 @@ public class WorkDetailActivity extends BaseActivity {
         if (rank == null || TextUtils.isEmpty(sourceKey)) return Integer.MAX_VALUE;
         Integer idx = rank.get(sourceKey);
         return idx == null ? Integer.MAX_VALUE : idx.intValue();
+    }
+
+    // ---------------- v3.1.32：片源健康检测（先测后入列 / 折叠 / 重测） ----------------
+
+    /** 条目身份键：{@code sourceKey|vodId}（与 FocusAnchor / 绑定表同口径）。 */
+    private static String channelKey(ChannelEntry entry) {
+        if (entry == null) return "";
+        return SourceHealthTester.entryKey(entry.sourceKey, entry.vodId);
+    }
+
+    /**
+     * 启动/加入一条健康检测。
+     *
+     * <p>命中进程内缓存（TTL 内）直接回注，不重复打真实接口；{@code force=true}（重测）忽略 TTL。</p>
+     */
+    private void enqueueHealthCheck(final ChannelEntry entry, boolean force) {
+        if (entry == null || entry.foldRow || destroyed || healthTester == null) return;
+        final String key = channelKey(entry);
+        if (TextUtils.isEmpty(key) || "|".equals(key)) return;
+        if (!force) {
+            SourceHealth cached = SourceHealthTester.cached(key);
+            if (cached != null && cached.isSettled()) {
+                // 与检测完成走同一条回注路径（含 FAILED 折叠），保证「先测后入列」结果一致
+                applyHealth(key, cached);
+                return;
+            }
+        }
+        cancelHealth(entry);
+        // M4：开始重测即恢复常色（清 demoted）并显示「检测中」
+        entry.demoted = false;
+        entry.healthState = SourceHealth.TESTING;
+        entry.healthReason = "";
+        refreshHealthRow(entry);
+        healthSessions.put(key, healthTester.enqueue(key, entry, force, new SourceHealthTester.Callback() {
+            @Override
+            public void onHealth(String k, SourceHealth h) {
+                if (destroyed || isFinishing()) return;
+                healthSessions.remove(k);
+                applyHealth(k, h);
+            }
+        }));
+    }
+
+    /**
+     * 检测结果回注（主线程）。
+     *
+     * <p>默认策略：<b>FAILED 折叠</b>（移出可见区并记入 hiddenEntries），<b>UNKNOWN 不折叠</b>；
+     * seed / 已绑定源只标状态、不隐藏、不删除。</p>
+     */
+    private void applyHealth(String key, SourceHealth h) {
+        if (h == null || TextUtils.isEmpty(key) || destroyed) return;
+        List<ChannelEntry> data = channelAdapter.getData();
+        ChannelEntry target = null;
+        int pos = -1;
+        for (int i = 0; i < data.size(); i++) {
+            ChannelEntry e = data.get(i);
+            if (e == null || e.foldRow) continue;
+            if (key.equals(channelKey(e))) {
+                target = e;
+                pos = i;
+                break;
+            }
+        }
+        if (target == null) {
+            for (ChannelEntry e : hiddenEntries) {
+                if (e != null && !e.foldRow && key.equals(channelKey(e))) {
+                    target = e;
+                    break;
+                }
+            }
+        }
+        if (target == null) return;
+        target.healthState = h.state;
+        target.healthReason = displayReason(h);
+        boolean failed = h.state == SourceHealth.FAILED;
+        boolean shouldCollapse = failed && !target.seed && !foldExpanded;
+        if (shouldCollapse) {
+            collapseFailedEntry(target, pos);
+            return;
+        }
+        if (pos >= 0) {
+            // 已展开的不可用条目置灰；FAILED→OK 时恢复常态
+            target.demoted = failed && !target.seed;
+            channelAdapter.notifyItemChanged(pos);
+            return;
+        }
+        // 不在可见区（上一轮被折叠）：
+        //   · 重测不再 FAILED → 移回可见区（HP-2 同理：绝不静默丢弃条目）
+        //   · 处于展开态的新 FAILED → 也拉回可见区并置灰，不静默移除
+        if (!hiddenEntries.contains(target)) return;
+        if (foldExpanded || !failed) {
+            promoteHiddenEntry(target, failed && !target.seed);
+        } else {
+            // 仍是折叠态且仍判不可用：只需同步折叠行计数
+            rebuildFoldRow();
+            channelAdapter.notifyDataSetChanged();
+        }
+    }
+
+    /** 把判不可用的条目移出可见区，并在列表底部补一行折叠行（记锚点后整表刷新，不抢焦点）。 */
+    private void collapseFailedEntry(ChannelEntry entry, int pos) {
+        if (entry == null) return;
+        // HP-2 防御：展开态下绝不折叠（保留在可见区并置灰），避免条目静默消失
+        if (foldExpanded) {
+            entry.demoted = !entry.seed;
+            if (pos >= 0) channelAdapter.notifyItemChanged(pos);
+            return;
+        }
+        List<ChannelEntry> data = channelAdapter.getData();
+        rememberChannelAnchor();
+        boolean changed = false;
+        if (pos >= 0 && pos < data.size() && data.get(pos) == entry) {
+            data.remove(pos);
+            changed = true;
+        }
+        if (!hiddenEntries.contains(entry)) {
+            hiddenEntries.add(entry);
+            changed = true;
+        }
+        if (!changed) return;
+        entry.demoted = false;
+        rebuildFoldRow();
+        channelAdapter.notifyDataSetChanged();
+        FocusCoordinator.restoreAnchor(rvChannels);
+        updateChannelHeaderCount();
+        updateChannelEmpty(false, null);
+    }
+
+    /**
+     * 把条目从折叠区放回可见区（按用户源顺序插在折叠行之前）。
+     *
+     * @param dim true = 置灰显示（展开态的不可用条目，点击只重测）
+     */
+    private void promoteHiddenEntry(ChannelEntry entry, boolean dim) {
+        if (entry == null || !hiddenEntries.contains(entry)) return;
+        rememberChannelAnchor();
+        hiddenEntries.remove(entry);
+        entry.demoted = dim;
+        List<ChannelEntry> data = channelAdapter.getData();
+        int at = visibleInsertIndex(data, entry);
+        if (at < 0 || at > data.size()) at = data.size();
+        data.add(at, entry);
+        rebuildFoldRow();
+        channelAdapter.notifyDataSetChanged();
+        FocusCoordinator.restoreAnchor(rvChannels);
+        updateChannelHeaderCount();
+        updateChannelEmpty(false, null);
+    }
+
+    /** 与 {@link #addChannelEntryInternal} 同口径的稳定插入位（源顺序；折叠行之前）。 */
+    private int visibleInsertIndex(List<ChannelEntry> data, ChannelEntry entry) {
+        LinkedHashMap<String, Integer> rank = new LinkedHashMap<>();
+        List<SourceBean> visible = SourceManager.getVisibleSources();
+        if (visible != null) {
+            for (int i = 0; i < visible.size(); i++) {
+                SourceBean b = visible.get(i);
+                if (b != null && !TextUtils.isEmpty(b.getKey())) {
+                    rank.put(b.getKey(), Integer.valueOf(i));
+                }
+            }
+        }
+        int newRank = sourceRank(rank, entry.sourceKey);
+        int insertAt = data.size();
+        int start = (!data.isEmpty() && data.get(0) != null && data.get(0).seed) ? 1 : 0;
+        for (int i = start; i < data.size(); i++) {
+            ChannelEntry old = data.get(i);
+            if (old == null || old.foldRow) {
+                insertAt = i;
+                break;
+            }
+            int oldRank = sourceRank(rank, old.sourceKey);
+            if (oldRank > newRank) {
+                insertAt = i;
+                break;
+            }
+        }
+        return insertAt;
+    }
+
+    /** 重建折叠行：折叠态且存在折叠条目时，列表末尾补一行 foldRow。 */
+    private void rebuildFoldRow() {
+        List<ChannelEntry> data = channelAdapter.getData();
+        for (int i = data.size() - 1; i >= 0; i--) {
+            ChannelEntry e = data.get(i);
+            if (e != null && e.foldRow) data.remove(i);
+        }
+        if (hiddenEntries.isEmpty()) return;
+        if (foldExpanded) {
+            // HP-2 防御：展开态下不允许条目滞留在折叠区（那等于「静默消失」），一律拉回可见区并置灰
+            for (ChannelEntry e : new ArrayList<ChannelEntry>(hiddenEntries)) {
+                if (e == null) continue;
+                e.demoted = true;
+                if (!data.contains(e)) {
+                    int at = visibleInsertIndex(data, e);
+                    if (at < 0 || at > data.size()) at = data.size();
+                    data.add(at, e);
+                }
+            }
+            hiddenEntries.clear();
+            return;
+        }
+        ChannelEntry row = new ChannelEntry();
+        row.foldRow = true;
+        row.foldCount = hiddenEntries.size();
+        row.healthState = SourceHealth.FAILED;
+        row.healthReason = "";
+        data.add(row);
+    }
+
+    /** 展开折叠区：置灰显示全部判不可用条目（点单条只重测该条，不进播放）。 */
+    private void expandFold() {
+        if (foldExpanded || hiddenEntries.isEmpty()) return;
+        List<ChannelEntry> data = channelAdapter.getData();
+        rememberChannelAnchor();
+        foldExpanded = true;
+        for (int i = data.size() - 1; i >= 0; i--) {
+            ChannelEntry e = data.get(i);
+            if (e != null && e.foldRow) data.remove(i);
+        }
+        for (ChannelEntry e : hiddenEntries) {
+            if (e == null) continue;
+            e.demoted = true;
+            data.add(e);
+        }
+        hiddenEntries.clear();
+        channelAdapter.notifyDataSetChanged();
+        FocusCoordinator.restoreAnchor(rvChannels);
+        updateChannelHeaderCount();
+        updateChannelEmpty(false, null);
+        Toast.makeText(mContext, getString(R.string.pin_health_expand_tip), Toast.LENGTH_SHORT).show();
+    }
+
+    /** 折叠/展开/移回前的焦点锚点（稳定 key = sourceKey|vodId，折叠行 = |#fold）。 */
+    private void rememberChannelAnchor() {
+        List<ChannelEntry> data = channelAdapter.getData();
+        if (data.isEmpty()) return;
+        View focused = rvChannels.findFocus();
+        int pos = focused == null
+                ? rvChannels.getSelectedPosition()
+                : FocusAnchor.positionOf(rvChannels, focused);
+        String key = null;
+        if (pos >= 0 && pos < data.size()) {
+            ChannelEntry e = data.get(pos);
+            if (e != null) key = e.foldRow ? "|#fold" : channelKey(e);
+        }
+        FocusCoordinator.rememberAnchor(rvChannels, pos, key, rvChannels.hasFocus());
+    }
+
+    /** 仅刷新某条目的健康度渲染（不增删条目、不抢焦点）。 */
+    private void refreshHealthRow(ChannelEntry entry) {
+        if (entry == null) return;
+        List<ChannelEntry> data = channelAdapter.getData();
+        for (int i = 0; i < data.size(); i++) {
+            if (data.get(i) == entry) {
+                channelAdapter.notifyItemChanged(i);
+                return;
+            }
+        }
+    }
+
+    private void cancelHealth(ChannelEntry entry) {
+        if (entry == null) return;
+        SourceHealthTester.Session session = healthSessions.remove(channelKey(entry));
+        if (session != null) session.cancel();
+    }
+
+    /** 单条重测（忽略 TTL 强制重算）。 */
+    private void retestEntry(ChannelEntry entry) {
+        if (entry == null || entry.foldRow || destroyed) return;
+        enqueueHealthCheck(entry, true);
+    }
+
+    /** 重测全部不可用/未确认片源（折叠区 + 展开区），返回本次重测条数。 */
+    private int retestAllFailed() {
+        List<ChannelEntry> targets = new ArrayList<ChannelEntry>();
+        for (ChannelEntry e : channelAdapter.getData()) {
+            if (e == null || e.foldRow) continue;
+            if (e.healthState == SourceHealth.FAILED || e.healthState == SourceHealth.UNKNOWN) {
+                targets.add(e);
+            }
+        }
+        for (ChannelEntry e : hiddenEntries) {
+            if (e != null && !e.foldRow) targets.add(e);
+        }
+        for (ChannelEntry e : targets) enqueueHealthCheck(e, true);
+        return targets.size();
+    }
+
+    /** 注脚展示用原因：OK/TESTING 不展示原因（状态位已表达），FAILED/UNKNOWN 展示证据。 */
+    private static String displayReason(SourceHealth h) {
+        if (h == null) return "";
+        if (h.state != SourceHealth.FAILED && h.state != SourceHealth.UNKNOWN) return "";
+        return h.reason == null ? "" : h.reason;
+    }
+
+    /** v3.1.32：可见片源条数（不含折叠行）。 */
+    private int visibleChannelCount() {
+        int n = 0;
+        for (ChannelEntry e : channelAdapter.getData()) {
+            if (e != null && !e.foldRow) n++;
+        }
+        return n;
+    }
+
+    private void updateChannelHeaderCount() {
+        if (tvChannelHeader == null) return;
+        tvChannelHeader.setText("播放源 · " + visibleChannelCount()
+                + " 条 · 共 " + channelTotal + " 个频道");
     }
 
     private void showChannelLoading(boolean show) {
@@ -1251,6 +1606,24 @@ public class WorkDetailActivity extends BaseActivity {
 
     private void onChannelClicked(final ChannelEntry entry) {
         if (entry == null || destroyed || isFinishing()) return;
+        // v3.1.32：折叠行 → 展开不可用片源（置灰显示，点单条再重测）
+        if (entry.foldRow) {
+            expandFold();
+            return;
+        }
+        // M4：检测中点击优先级高于「置灰重测」——测试只做筛选不拦用户，必须直接进播放并取消在测任务
+        if (entry.healthState == SourceHealth.TESTING) {
+            cancelHealth(entry);
+            entry.demoted = false;
+            entry.healthState = SourceHealth.PENDING;
+            entry.healthReason = "";
+            refreshHealthRow(entry);
+        } else if (entry.demoted) {
+            // v3.1.32：展开后被置灰的不可用条目 → 点击只重测该条（忽略 TTL），不写绑定、不进播放
+            Toast.makeText(mContext, "正在重测该片源…", Toast.LENGTH_SHORT).show();
+            retestEntry(entry);
+            return;
+        }
         SourceBean bean = ApiConfig.get().getSource(entry.sourceKey);
         if (bean == null) {
             Toast.makeText(mContext, "该数据源已失效", Toast.LENGTH_SHORT).show();
@@ -1349,6 +1722,13 @@ public class WorkDetailActivity extends BaseActivity {
             currentMatch = null;
         }
         matchGeneration++;
+        // v3.1.32：取消在测的片源健康检测并注销 health 旁路观察者
+        if (healthTester != null) {
+            healthTester.cancel();
+            healthTester = null;
+        }
+        healthSessions.clear();
+        hiddenEntries.clear();
         super.onDestroy();
     }
 
@@ -1370,6 +1750,19 @@ public class WorkDetailActivity extends BaseActivity {
                 && focusInChannelList()) {
             View target = nearestCreditChip(currentFocusView());
             if (target != null && target.requestFocus()) return true;
+        }
+        // v3.1.32：长按菜单键（首个重复事件）→ 重测全部不可用/未确认片源
+        if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_MENU
+                && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 1) {
+            int n = retestAllFailed();
+            if (n > 0) {
+                Toast.makeText(mContext, getString(R.string.pin_health_retest_tip, n),
+                        Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(mContext, getString(R.string.pin_health_retest_none),
+                        Toast.LENGTH_SHORT).show();
+            }
+            return true;
         }
         return super.dispatchKeyEvent(event);
     }
