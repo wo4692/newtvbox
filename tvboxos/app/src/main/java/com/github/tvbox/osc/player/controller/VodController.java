@@ -58,7 +58,6 @@ import com.lzy.okgo.OkGo;
 import com.lzy.okgo.callback.AbsCallback;
 import com.lzy.okgo.model.HttpHeaders;
 import com.lzy.okgo.model.Response;
-import com.orhanobut.hawk.Hawk;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
@@ -117,13 +116,7 @@ public class VodController extends BaseController {
                         mPlayTitle.setVisibility(GONE);
                         mBottomRoot.setVisibility(VISIBLE);
                         mTopRoot1.setVisibility(VISIBLE);
-                        mTopRoot2.setVisibility(VISIBLE);
-                        mPlayLoadNetSpeedRightTop.setVisibility(VISIBLE);
-                        if(Hawk.get(HawkConfig.SCREEN_DISPLAY,GONE)==GONE){
-                            mPlayPauseTime.setVisibility(VISIBLE);
-                        }else {
-                            net_play_speed.setVisibility(GONE);
-                        }
+                        applyScreenDisplayMode();
                         boolean isPortrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
                         backBtn.setVisibility(ScreenUtils.isTv(context) || isPortrait ? INVISIBLE : VISIBLE);
                         showLockView();
@@ -132,7 +125,6 @@ public class VodController extends BaseController {
                     case 1003: { // 隐藏底部菜单
                         mBottomRoot.setVisibility(GONE);
                         mTopRoot1.setVisibility(GONE);
-                        mPlayLoadNetSpeedRightTop.setVisibility(GONE);
                         if (videoPlayState == VideoView.STATE_PAUSED) {
                             showPauseRoot();
                             mPlayTitle.setVisibility(VISIBLE);
@@ -140,11 +132,7 @@ public class VodController extends BaseController {
                             hidePauseRoot();
                             mPlayTitle.setVisibility(GONE);
                         }
-                        if(Hawk.get(HawkConfig.SCREEN_DISPLAY,GONE)==GONE){
-                            mPlayPauseTime.setVisibility(GONE);
-                        }else {
-                            net_play_speed.setVisibility(VISIBLE);
-                        }
+                        applyScreenDisplayMode();
                         backBtn.setVisibility(INVISIBLE);
                         mHandler.removeCallbacks(lockRunnable);
                         if (mLockView != null) {
@@ -258,6 +246,8 @@ public class VodController extends BaseController {
     LinearLayout tv_screen_display; //增加屏显布局
     TextView mCastBtn;
     TextView net_play_speed;
+    /** v3.1.34：当前屏显模式缓存，initView 时由 HawkConfig.getScreenDisplayMode() 初始化（含旧键迁移） */
+    private int screenDisplayMode = HawkConfig.MODE_OFF;
     private boolean hasDanmu = false;
     private boolean showParse;
 
@@ -274,15 +264,11 @@ public class VodController extends BaseController {
         @SuppressLint("SetTextI18n")
         @Override
         public void run() {
-            Date date = new Date();
-            @SuppressLint("SimpleDateFormat") SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm");
-            mPlayPauseTime.setText(timeFormat.format(date));
-            long mSpeed = mControlWrapper.getTcpSpeed();
-            String speed = PlayerHelper.getDisplaySpeed(mSpeed,false);
-            String speedBps = PlayerHelper.getDisplaySpeedBps(mSpeed,true);
-            mPlayLoadNetSpeedRightTop.setText(speedBps);
-            mPlayLoadNetSpeed.setText(speed);
-            net_play_speed.setText(speedBps);
+            if (mPlayPauseTime != null && mPlayPauseTime.getVisibility() == VISIBLE) {
+                Date date = new Date();
+                @SuppressLint("SimpleDateFormat") SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm");
+                mPlayPauseTime.setText(timeFormat.format(date));
+            }
             int[] mVideoSizes = mControlWrapper.getVideoSize();
             String width = Integer.toString(mVideoSizes[0]);
             String height = Integer.toString(mVideoSizes[1]);
@@ -938,24 +924,24 @@ public class VodController extends BaseController {
                 hideBottom();
             }
         });
-        //屏显
-        int disPlay = Hawk.get(HawkConfig.SCREEN_DISPLAY, GONE);
-        mTopRoot2.setVisibility(disPlay);
-        tv_screen_display.setVisibility(disPlay);
-        seekTime.setVisibility(disPlay);
-        net_play_speed.setVisibility(disPlay);
-        mPlayPauseTime.setVisibility(disPlay);
-        mScreenDisplay.setTextColor(disPlay==VISIBLE?getResources().getColor(R.color.color_02F8E1): Color.WHITE);
+        //屏显：4 档组合循环切换，统一口径由 applyScreenDisplayMode() 收敛
+        screenDisplayMode = HawkConfig.getScreenDisplayMode(); // 含旧 SCREEN_DISPLAY 一次性迁移
+        applyScreenDisplayMode();
         mScreenDisplay.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
-                int disPlay =(Hawk.get(HawkConfig.SCREEN_DISPLAY, GONE) == VISIBLE) ? GONE : VISIBLE;
-                tv_screen_display.setVisibility(disPlay);
-                seekTime.setVisibility(disPlay);
-                net_play_speed.setVisibility(disPlay);
-                if(disPlay==VISIBLE)mPlayPauseTime.setVisibility(disPlay);
-                Hawk.put(HawkConfig.SCREEN_DISPLAY, disPlay);
-                mScreenDisplay.setTextColor(disPlay==VISIBLE?getResources().getColor(R.color.color_02F8E1): Color.WHITE);
+                FastClickCheckUtil.check(view);
+                int nextMode = (screenDisplayMode % 4) + 1;
+                if (HawkConfig.setScreenDisplayMode(nextMode)) {
+                    screenDisplayMode = nextMode;
+                    applyScreenDisplayMode();
+                    Toast.makeText(getContext(), "屏显：" + screenDisplayModeLabel(nextMode), Toast.LENGTH_SHORT).show();
+                } else {
+                    // 写入失败：按实际生效模式播报，保证文案与显隐一致
+                    screenDisplayMode = HawkConfig.getScreenDisplayMode();
+                    applyScreenDisplayMode();
+                    Toast.makeText(getContext(), "屏显保存失败，当前：" + screenDisplayModeLabel(screenDisplayMode), Toast.LENGTH_SHORT).show();
+                }
                 hideBottom();
             }
         });
@@ -972,6 +958,40 @@ public class VodController extends BaseController {
         }
         mScreenDisplay.setNextFocusRightId(R.id.play_next);
         mNextBtn.setNextFocusLeftId(R.id.screen_display);
+    }
+
+    /**
+     * 统一收敛点播屏显口径：4 档组合（关闭 / 仅当前时间 / 仅播放进度 / 当前时间+进度），
+     * 三处下载速度视图恒 GONE，屏显按钮高亮与关闭态一致。
+     */
+    private void applyScreenDisplayMode() {
+        if (mTopRoot2 == null || tv_screen_display == null || mScreenDisplay == null) return;
+        int mode = screenDisplayMode;
+        boolean showBar = mode != HawkConfig.MODE_OFF;
+        boolean showProgress = showBar && (mode == HawkConfig.MODE_PROGRESS_ONLY || mode == HawkConfig.MODE_BOTH);
+        boolean showTime = showBar && (mode == HawkConfig.MODE_TIME_ONLY || mode == HawkConfig.MODE_BOTH);
+        mTopRoot2.setVisibility(showBar ? VISIBLE : GONE);
+        tv_screen_display.setVisibility(showBar ? VISIBLE : GONE);
+        seekTime.setVisibility(showProgress ? VISIBLE : GONE);
+        mPlayPauseTime.setVisibility(showTime ? VISIBLE : GONE);
+        mPlayLoadNetSpeedRightTop.setVisibility(GONE);
+        mPlayLoadNetSpeed.setVisibility(GONE);
+        net_play_speed.setVisibility(GONE);
+        mScreenDisplay.setTextColor(showBar ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+    }
+
+    private static String screenDisplayModeLabel(int mode) {
+        switch (mode) {
+            case HawkConfig.MODE_TIME_ONLY:
+                return "仅当前时间";
+            case HawkConfig.MODE_PROGRESS_ONLY:
+                return "仅播放进度";
+            case HawkConfig.MODE_BOTH:
+                return "当前时间+进度";
+            case HawkConfig.MODE_OFF:
+            default:
+                return "关闭";
+        }
     }
 
     private void showScaleDialog() {
@@ -1102,6 +1122,7 @@ public class VodController extends BaseController {
     }
 
     private void updatePortraitMenu(boolean isPortrait) {
+        applyScreenDisplayMode();
         if (isPortrait) {
             mParseRoot.setVisibility(GONE);
             mPlayLabel.setVisibility(GONE);
@@ -1509,8 +1530,7 @@ public class VodController extends BaseController {
                 break;
             case VideoView.STATE_PAUSED:
                 mTopRoot1.setVisibility(GONE);
-//                mTopRoot2.setVisibility(GONE);
-                mPlayLoadNetSpeedRightTop.setVisibility(GONE);
+                applyScreenDisplayMode();
                 if (isBottomVisible()) {
                     hideBottom();
                 }
@@ -1521,14 +1541,14 @@ public class VodController extends BaseController {
                 listener.errReplay();
                 break;
             case VideoView.STATE_PREPARED:
-                mPlayLoadNetSpeed.setVisibility(GONE);
+                applyScreenDisplayMode();
                 hideLiveAboutBtn();
                 listener.prepared();
                 break;
             case VideoView.STATE_BUFFERED:
             case VideoView.STATE_PREPARING:
             case VideoView.STATE_BUFFERING:
-                mPlayLoadNetSpeed.setVisibility(GONE);
+                applyScreenDisplayMode();
                 break;
             case VideoView.STATE_PLAYBACK_COMPLETED:
                 listener.playNext(true);

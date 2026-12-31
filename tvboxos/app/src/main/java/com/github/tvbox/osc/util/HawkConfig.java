@@ -1,5 +1,9 @@
 package com.github.tvbox.osc.util;
 
+import android.view.View;
+
+import com.orhanobut.hawk.Hawk;
+
 /**
  * @author pj567
  * @date :2020/12/23
@@ -57,6 +61,12 @@ public class HawkConfig {
     public static final String M3U8_PURIFY = "m3u8_purify";
     public static final String AUTO_SWITCH_LINE = "auto_switch_line";
     public static final String SCREEN_DISPLAY = "screen_display";
+    /** v3.1.34：点播屏显组合模式（1..4，避开 View.VISIBLE=0 / View.GONE=8） */
+    public static final String SCREEN_DISPLAY_MODE = "screen_display_mode";
+    public static final int MODE_OFF = 1;             // 关闭屏显
+    public static final int MODE_TIME_ONLY = 2;       // 仅当前时间（系统时间 HH:mm）
+    public static final int MODE_PROGRESS_ONLY = 3;   // 仅播放进度（当前进度/总时长）
+    public static final int MODE_BOTH = 4;            // 当前时间 + 播放进度同时显示
     public static final String LIVE_WEB_HEADER = "live_web_header";
     public static final String DEFAULT_LOAD_LIVE = "DEFAULT_LOAD_LIVE";
     public static final String SEARCH_HISTORY = "search_history";
@@ -89,4 +99,50 @@ public class HawkConfig {
     public static final String PIN_LIBRARY_SEARCH = "pin_library_search";
 
     public static boolean hotVodDelete;
+
+    /**
+     * 获取点播屏显模式，并在首次读取时把旧 {@link #SCREEN_DISPLAY} 一次性迁移到 {@link #SCREEN_DISPLAY_MODE}。
+     * 旧 View.GONE(8) → {@link #MODE_OFF}，旧 View.VISIBLE(0) → {@link #MODE_BOTH}（信息量最接近，
+     * 避免老用户升级后误判屏显丢失）；非法值或 Hawk 反序列化异常兜底 {@link #MODE_OFF}。
+     * 迁移成功后删除旧键，避免重复迁移。
+     */
+    public static int getScreenDisplayMode() {
+        try {
+            int mode = Hawk.get(SCREEN_DISPLAY_MODE, -1);
+            if (mode >= MODE_OFF && mode <= MODE_BOTH) {
+                return mode;
+            }
+            int legacy = Hawk.get(SCREEN_DISPLAY, View.GONE);
+            mode = legacy == View.VISIBLE ? MODE_BOTH : MODE_OFF;
+            if (Hawk.put(SCREEN_DISPLAY_MODE, mode)) {
+                try {
+                    Hawk.delete(SCREEN_DISPLAY);
+                } catch (Exception ignored) {
+                }
+            }
+            return mode;
+        } catch (Exception e) {
+            return MODE_OFF;
+        }
+    }
+
+    /**
+     * 保存点播屏显模式，返回 Hawk 是否写入成功；仅合法模式 1..4 允许写入，成功后清理旧键。
+     * 写入失败时返回 false，调用方需以 {@link #getScreenDisplayMode()} 的实际生效模式为准。
+     */
+    public static boolean setScreenDisplayMode(int mode) {
+        try {
+            if (mode < MODE_OFF || mode > MODE_BOTH) return false;
+            boolean saved = Hawk.put(SCREEN_DISPLAY_MODE, mode);
+            if (saved) {
+                try {
+                    Hawk.delete(SCREEN_DISPLAY);
+                } catch (Exception ignored) {
+                }
+            }
+            return saved;
+        } catch (Exception e) {
+            return false;
+        }
+    }
 }
