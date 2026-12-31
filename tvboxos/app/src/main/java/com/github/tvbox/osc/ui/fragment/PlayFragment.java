@@ -2036,14 +2036,18 @@ public class PlayFragment extends BaseLazyFragment {
     /** 审查 G5：终端失败文案带可读原因；自动换线关闭时不再误报「所有线路都无法播放」。 */
     private String buildAllLinesFailedMessage(String reason) {
         String detail = PinText.friendlyError(reason, "");
+        Activity activity = getActivity();
+        boolean strictSource = activity != null && activity.getIntent() != null
+                && activity.getIntent().getBooleanExtra(DetailActivity.EXTRA_STRICT_ORIGINAL_SOURCE, false);
+        String actionHint = strictSource ? "，请返回重试或稍后再看" : "，请返回重选其它片源";
         if (!Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true)) {
             return TextUtils.isEmpty(detail)
-                    ? "自动换线已关闭，当前片源无法播放，请返回重选其它片源"
-                    : "自动换线已关闭，" + detail + "，请返回重选其它片源";
+                    ? "自动换线已关闭，当前片源无法播放" + actionHint
+                    : "自动换线已关闭，" + detail + actionHint;
         }
         return TextUtils.isEmpty(detail)
-                ? "该片源所有线路都无法播放，请返回重选其它片源"
-                : "该片源所有线路都无法播放，" + detail + "，请返回重选其它片源";
+                ? "该片源所有线路都无法播放" + actionHint
+                : "该片源所有线路都无法播放，" + detail + actionHint;
     }
 
     boolean tryNextLine() {

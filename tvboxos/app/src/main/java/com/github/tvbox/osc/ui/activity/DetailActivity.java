@@ -100,12 +100,17 @@ public class DetailActivity extends BaseActivity {
     private static final String STATE_FULL_WINDOWS = "detail_full_windows";
     /** v3.1.19 M4：stayDetail 下「用户是否已主动起播」需要跨配置变更/进程重建保留。 */
     private static final String STATE_PREVIEW_STARTED = "detail_preview_started";
+    /** v3.1.33：旋转重建后保留用户已切换的线路/集数，避免被 intent 初始值覆盖。 */
+    private static final String STATE_AUTO_PLAY_FLAG = "detail_auto_play_flag";
+    private static final String STATE_AUTO_PLAY_INDEX = "detail_auto_play_index";
     private static final String DETAIL_FALLBACK_SEARCH_TAG = "detail_fallback_search";
     public static final String EXTRA_DETAIL_FALLBACK_CANDIDATES = "detailFallbackCandidates";
-    /** v3.1.0：由 WorkDetailActivity 预检通过后直达全屏播放。 */
+    /** v3.1.33：由 HistoryDirectPlay 从历史直达全屏播放（原 v3.1.0 生产方为 WorkDetailActivity）。 */
     public static final String EXTRA_AUTO_PLAY = "autoPlay";
     public static final String EXTRA_AUTO_PLAY_FLAG = "autoPlayFlag";
     public static final String EXTRA_AUTO_PLAY_INDEX = "autoPlayIndex";
+    /** v3.1.33：严格锁定原片源，禁止跨源 fallback / 自动换源（历史直达入口置 true）。 */
+    public static final String EXTRA_STRICT_ORIGINAL_SOURCE = "strictOriginalSource";
     /**
      * v3.1.3：来自 WorkDetailActivity 右栏的直接起播（返回直达简介页、禁自动换源、失败提示并返回）。
      *
@@ -139,9 +144,12 @@ public class DetailActivity extends BaseActivity {
      * （开 → 小窗播；关 → 全屏）。
      */
     private boolean previewStarted = false;
+    /** v3.1.33：onCreate 保存的重建状态，供 readIntentFlags 读取旋转后的线路/集数。 */
+    private Bundle restoredInstanceState = null;
     private boolean autoPlayPending = false;
     private String autoPlayFlag = "";
     private int autoPlayIndex = 0;
+    private boolean strictOriginalSource = false;
     private static final int DETAIL_FALLBACK_MAX_SEARCH = 20;
     private static final long DETAIL_FALLBACK_SEARCH_TIMEOUT_MS = 8000L;
     /**
@@ -212,6 +220,7 @@ public class DetailActivity extends BaseActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        restoredInstanceState = savedInstanceState;
         if (savedInstanceState != null) {
             fullWindows = savedInstanceState.getBoolean(STATE_FULL_WINDOWS, false);
             // v3.1.19 M4：previewStarted 一并还原（未保存过旧状态时默认为 false，stayDetail 语义安全）
@@ -236,7 +245,11 @@ public class DetailActivity extends BaseActivity {
     }
 
     /**
-     * 读取 intent 标记：仅 autoPlay 三字段（兼容桩，v3.1.17 起无生产方，仅保留 applyAutoPlayOverride 能力）。
+     * 读取 intent 标记：autoPlay 三字段（v3.1.33 起由 {@link HistoryDirectPlay} 恢复为生产方，
+     * 用于历史「继续播放」直达原片源全屏起播；{@code applyAutoPlayOverride} 负责校验线路存活）
+     * 与 {@link #EXTRA_STRICT_ORIGINAL_SOURCE}（严格锁定原片源，禁止跨源 fallback）。
+     * <p>v3.1.33：旋转重建时优先使用 {@code onSaveInstanceState} 保存的用户当前线路/集数，
+     * 避免 intent 中的初始值覆盖旋转前已切换的线路/集数。</p>
      * <p>v3.1.17：原版详情页恢复 —— {@code showPreview} 统一跟随 {@code HawkConfig.SHOW_PREVIEW}（默认开），
      * 不再由「来自简介页」推导选择页形态。</p>
      */
@@ -245,8 +258,7 @@ public class DetailActivity extends BaseActivity {
         Bundle bundle = intent == null ? null : intent.getExtras();
         if (bundle != null) {
             autoPlayPending = bundle.getBoolean(EXTRA_AUTO_PLAY, false);
-            autoPlayFlag = bundle.getString(EXTRA_AUTO_PLAY_FLAG, "");
-            autoPlayIndex = bundle.getInt(EXTRA_AUTO_PLAY_INDEX, 0);
+            strictOriginalSource = bundle.getBoolean(EXTRA_STRICT_ORIGINAL_SOURCE, false);
             // v3.1.19：来自简介页 / 源站搜索结果的「不自动播放」标记（其它入口无此标记，行为不变）
             stayDetail = bundle.getBoolean(EXTRA_STAY_DETAIL, false);
             canonTmdbId = bundle.getLong(EXTRA_CANON_TMDB_ID, 0L);
@@ -256,14 +268,23 @@ public class DetailActivity extends BaseActivity {
             canonMediaType = "tv".equals(mt) ? "tv" : ("movie".equals(mt) ? "movie" : "");
         } else {
             autoPlayPending = false;
-            autoPlayFlag = "";
-            autoPlayIndex = 0;
+            strictOriginalSource = false;
             stayDetail = false;
             canonTmdbId = 0L;
             canonYear = 0;
             canonSeason = 0;
             canonMediaType = "";
         }
+        // v3.1.33：旋转态优先取已保存的当前线路/集数；否则取 intent 初始值
+        if (restoredInstanceState != null && restoredInstanceState.containsKey(STATE_AUTO_PLAY_FLAG)) {
+            autoPlayFlag = restoredInstanceState.getString(STATE_AUTO_PLAY_FLAG, "");
+            autoPlayIndex = restoredInstanceState.getInt(STATE_AUTO_PLAY_INDEX, 0);
+        } else {
+            autoPlayFlag = bundle == null ? "" : bundle.getString(EXTRA_AUTO_PLAY_FLAG, "");
+            autoPlayIndex = bundle == null ? 0 : bundle.getInt(EXTRA_AUTO_PLAY_INDEX, 0);
+        }
+        // v3.1.33：已消费重建状态，及时释放整个 saved Bundle 引用
+        restoredInstanceState = null;
         showPreview = Hawk.get(HawkConfig.SHOW_PREVIEW, true);
         // v3.1.19 M4：stayDetail 且尚未主动起播时，不存在可全屏的播放器；忽略残留的 fullWindows 恢复值
         if (stayDetail && fullWindows && !previewStarted) {
@@ -766,11 +787,13 @@ public class DetailActivity extends BaseActivity {
     }
 
     /**
-     * v3.1.0：应用 WorkDetailActivity 传入的 autoPlay 线路/集数覆盖。
+     * v3.1.33：应用 {@link HistoryDirectPlay} 传入的 autoPlay 线路/集数覆盖
+     * （原 v3.1.0 生产方为 WorkDetailActivity）。
      *
      * <p>审查 S6 / I13：</p>
      * <ul>
      *   <li>详情为空/无剧集时<b>不消费</b> pending，等后续有效 detailResult 再尝试；</li>
+     *   <li>autoPlayFlag 为空时不覆盖 {@code vodInfo.playFlag}（沿用历史恢复或首线路），直接返回 true；</li>
      *   <li>指定了 autoPlayFlag 但该线路已不存在时返回 false（不静默播默认线路/第 1 集），并消费 pending；</li>
      *   <li>成功后只消费一次。</li>
      * </ul>
@@ -1179,7 +1202,7 @@ public class DetailActivity extends BaseActivity {
 
                         restoreDetailFallbackEpisode();
                         resetDetailFallback();
-                        // v3.1.0：命中 autoPlay 时覆盖线路/集数（在选 flag 与 clamp 之前生效）
+                        // v3.1.33：命中 autoPlay 时在默认选 flag 之后、集数 clamp 之前覆盖线路/集数
                         boolean autoPlayNow = applyAutoPlayOverride();
                         List<VodInfo.VodSeries> playingSeriesList = vodInfo.seriesMap.get(vodInfo.playFlag);
                         vodInfo.playIndex = Math.max(0, Math.min(vodInfo.playIndex, playingSeriesList.size() - 1));
@@ -1271,7 +1294,7 @@ public class DetailActivity extends BaseActivity {
             if (fallbackCandidates instanceof ArrayList) {
                 cacheDetailFallbackCandidates(vod_name, (ArrayList<Movie.Video>) fallbackCandidates);
             }
-            // v3.1.17：autoPlay 三字段（兼容桩）与 showPreview 已由 readIntentFlags() 统一读取
+            // v3.1.33：autoPlay 三字段（历史直达起播）与 showPreview 已由 readIntentFlags() 统一读取
             loadDetail(bundle.getString("id", null), bundle.getString("sourceKey", ""));
         }
     }
@@ -1329,6 +1352,12 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void handleNoPlayableDetail() {
+        // v3.1.33：历史直达严格锁定原片源，失败即提示并返回，绝不跨源 fallback
+        if (strictOriginalSource) {
+            Toast.makeText(this, "原片源暂不可用，请稍后重试", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
         if (detailFallbackActive) {
             detailFallbackLoadingCandidate = false;
             loadNextDetailFallbackSource();
@@ -1342,12 +1371,19 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void startDetailFallbackFromMenu() {
+        // v3.1.33：严格原片源模式下区分「已锁定」与普通「无可用源」提示
+        if (strictOriginalSource) {
+            Toast.makeText(this, "已锁定原片源，不支持换源", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (!startDetailFallback(true)) {
             Toast.makeText(this, "暂无可切换的片源", Toast.LENGTH_SHORT).show();
         }
     }
 
     private boolean startDetailFallback(boolean manual) {
+        // v3.1.33：严格原片源模式禁止跨源 fallback 会话（含自动耗尽与手动换源）
+        if (strictOriginalSource) return false;
         SourceBean currentSource = ApiConfig.get().getSource(sourceKey);
         if (isFinishing() || currentSource == null || !currentSource.isChangeable()) {
             return false;
@@ -1377,6 +1413,8 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void startDetailFallback() {
+        // v3.1.33：兜底守卫，确保严格原片源模式在任何路径下都不启动 fallback 会话
+        if (strictOriginalSource) return;
         detailFallbackTitle = vod_name == null ? "" : vod_name.trim();
         if (TextUtils.isEmpty(detailFallbackTitle)) {
             showDetailEmpty();
@@ -1985,6 +2023,8 @@ public class DetailActivity extends BaseActivity {
         } else if (event.type == RefreshEvent.TYPE_PLAY_QUALITY) {
             updateQualityOptions(event.obj instanceof JSONObject ? (JSONObject) event.obj : null);
         } else if (event.type == RefreshEvent.TYPE_QUICK_SEARCH_SELECT) {
+            // v3.1.33：历史直达严格锁定原片源，禁止快搜选片改源（非 strict 入口行为不变）
+            if (strictOriginalSource) return;
             if (event.obj != null) {
                 Movie.Video video = (Movie.Video) event.obj;
                 vod_name = video.name;
@@ -2368,6 +2408,12 @@ public class DetailActivity extends BaseActivity {
         outState.putBoolean(STATE_FULL_WINDOWS, fullWindows);
         // v3.1.19 M4：stayDetail 起播态需持久化，重建后仍按「未起播 = 静态占位」处理
         outState.putBoolean(STATE_PREVIEW_STARTED, previewStarted);
+        // v3.1.33：自动起播入口保存用户当前线路/集数，旋转重建后 readIntentFlags 优先于 intent 旧值
+        Intent entryIntent = getIntent();
+        if (entryIntent != null && entryIntent.getBooleanExtra(EXTRA_AUTO_PLAY, false) && vodInfo != null) {
+            outState.putString(STATE_AUTO_PLAY_FLAG, vodInfo.playFlag == null ? "" : vodInfo.playFlag);
+            outState.putInt(STATE_AUTO_PLAY_INDEX, Math.max(vodInfo.playIndex, 0));
+        }
         super.onSaveInstanceState(outState);
     }
 

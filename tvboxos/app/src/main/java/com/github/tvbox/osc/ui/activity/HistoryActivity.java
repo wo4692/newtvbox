@@ -128,10 +128,10 @@ public class HistoryActivity extends BaseActivity {
                         historyAdapter.remove(position);
                         RoomDataManger.deleteVodRecord(vodInfo.sourceKey, vodInfo);
                     } else {
-                        // v3.1.0（审查 S1）：无论源是否存活都进入新详情页；源失效时仍带原接口
-                        // title/type/area/lang/actor/director/des，由右栏按标题匹配可见源
+                        // v3.1.33：历史条目是权威的原片源直连入口，直达原片源全屏起播并自动续播进度；
+                        // 原片源失效时由 HistoryDirectPlay 提示并消费点击，绝不退回简介页重新选源
                         SourceBean sourceBean = ApiConfig.get().getSource(vodInfo.sourceKey);
-                        com.github.tvbox.osc.pin.entry.WorkEntry.openFromHistory(mContext, vodInfo, sourceBean != null);
+                        HistoryDirectPlay.tryResume(mContext, vodInfo, sourceBean);
                     }
                 }
             }
