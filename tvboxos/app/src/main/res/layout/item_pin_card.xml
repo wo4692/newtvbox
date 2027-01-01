@@ -11,9 +11,11 @@
     android:orientation="vertical"
     android:padding="@dimen/vs_1">
 
+    <!-- v3.1.40 M4：海报高度对齐搜索网格（与 item_tmdb_source_card 的 vs_240 一致），
+         fitCenter 保住 2:3 比例不裁切；全出血 + 底部渐变叠字 + 左上类型角标的视觉不变 -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="@dimen/vs_280">
+        android:layout_height="@dimen/vs_240">
 
         <ImageView
             android:id="@+id/ivPoster"

@@ -415,8 +415,10 @@ public class DetailActivity extends BaseActivity {
         llPlayerFragmentContainerBlock.setOnClickListener(v -> {
             // v3.1.40：数据异常态下手动点击小窗区域 = 用户同意起播，先绑定数据再进全屏
             if (detailAbnormal) {
-                jumpToPlay();
-                enterFullPreview();
+                if (jumpToPlay()) {
+                    detailAbnormal = false;
+                    enterFullPreview();
+                }
                 firstReverse = false;
                 return;
             }
@@ -433,8 +435,10 @@ public class DetailActivity extends BaseActivity {
                 FastClickCheckUtil.check(v);
                 // v3.1.40：数据异常态只拦自动起播，手动点「全屏」仍可播
                 if (detailAbnormal) {
-                    jumpToPlay();
-                    enterFullPreview();
+                    if (jumpToPlay()) {
+                        detailAbnormal = false;
+                        enterFullPreview();
+                    }
                     firstReverse = false;
                     return;
                 }
@@ -884,7 +888,7 @@ public class DetailActivity extends BaseActivity {
 
     private List<Runnable> pauseRunnable = null;
 
-    private void jumpToPlay() {
+    private boolean jumpToPlay() {
         if (vodInfo != null && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
             preFlag = vodInfo.playFlag;
             //更新播放地址
@@ -906,7 +910,10 @@ public class DetailActivity extends BaseActivity {
                 if (playFragment != null) playFragment.setData(bundle);
                 enterFullPreview();
             }
+            return true;
         }
+        // v3.1.40 M5：无选集/未成功起播返回 false，调用方不得继续 enterFullPreview()（避免空播全屏）
+        return false;
     }
 
     private void updatePreviewVodInfo() {
@@ -1163,23 +1170,28 @@ public class DetailActivity extends BaseActivity {
                     if((mVideo.pic==null || mVideo.pic.isEmpty()) && !vod_picture.isEmpty()){
                         mVideo.pic=vod_picture;
                     }
-                    // v3.1.40 D：首源详情二次校验 —— 片名/年份/类型与 canon 锚点互相矛盾时拦下
+                    // v3.1.40 D/X1：首源详情二次校验 —— 分级处置（strong 判不可用 / soft 仅单项片名不符）
                     // 仅首源详情判定（originSourceKey 相同且非兜底候选）：换源/兜底换源后不拦
                     detailAbnormal = false;
                     if (!fallbackResult && !TextUtils.isEmpty(originSourceKey)
                             && TextUtils.equals(originSourceKey, sourceKey)) {
-                        String bad = DetailCheck.mismatch(mVideo, canonAnchorTitle, canonAnchorYear,
-                                canonMediaType, canonSeason);
+                        DetailCheck.Mismatch bad = DetailCheck.check(mVideo, canonAnchorTitle,
+                                canonAnchorYear, canonMediaType, canonSeason);
                         if (bad != null) {
                             if (strictOriginalSource) {
-                                resetDetailFallback();
-                                Toast.makeText(DetailActivity.this, "原片源暂不可用，请稍后重试", Toast.LENGTH_SHORT).show();
-                                finish();
-                                return;
+                                // strict：strong 拦截退出；soft 放行（用户已明确续播该源，不因单项软告警退出）
+                                if (bad.strong) {
+                                    resetDetailFallback();
+                                    Toast.makeText(DetailActivity.this, "原片源暂不可用，请稍后重试", Toast.LENGTH_SHORT).show();
+                                    finish();
+                                    return;
+                                }
+                            } else {
+                                // 非 strict：strong/soft 均提示并拦自动起播（保留手动播放）
+                                detailAbnormal = true;
+                                Toast.makeText(DetailActivity.this,
+                                        getString(R.string.detail_source_abnormal, bad.reason), Toast.LENGTH_SHORT).show();
                             }
-                            detailAbnormal = true;
-                            Toast.makeText(DetailActivity.this,
-                                    getString(R.string.detail_source_abnormal, bad), Toast.LENGTH_SHORT).show();
                         }
                     }
                     vodInfo = new VodInfo();
@@ -1280,15 +1292,17 @@ public class DetailActivity extends BaseActivity {
                         mGridViewFlag.scrollToPosition(flagScrollTo);
 
                         refreshList();
-                        // v3.1.40：回归旧版小窗直出播放；D 的数据异常态只拦自动起播
+                        // v3.1.40：回归旧版小窗直出播放；D/X1 的数据异常态只拦自动起播
                         if (detailAbnormal) {
                             focusChangeSourceAfterAbnormal();
                         } else if (autoPlayNow) {
                             // v3.1.0（审查 S6/I4）：先 jumpToPlay() 创建/绑定 PlayFragment，再进全屏；
                             // 不再把 previewPlayerBlock 置 VISIBLE（全屏后它会遮挡播放器并抢焦点）
-                            jumpToPlay();
-                            enterFullPreview();
-                            toggleSubtitleTextSize();
+                            // v3.1.40 M5：jumpToPlay 失败（无选集/未起播）不再继续进全屏，避免空播全屏
+                            if (jumpToPlay()) {
+                                enterFullPreview();
+                                toggleSubtitleTextSize();
+                            }
                         } else if (showPreview) {
                             jumpToPlay();
                             llPlayerFragmentContainer.setVisibility(View.VISIBLE);

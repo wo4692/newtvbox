@@ -54,7 +54,7 @@ public final class SourceHealthTester {
     static final String TOKEN_FIELD = SourceViewModel.HEALTH_TOKEN_FIELD;
 
     /** 探测结果缓存键版本（升级判定口径时换版本即可让旧缓存失效）。 */
-    private static final String KEY_VERSION = "v2";
+    private static final String KEY_VERSION = "v3";
     /** v3.1.40：直链测速并发上限（独立于探测并发，避免测速拖垮主队列）。 */
     private static final int MAX_SPEED_CONCURRENT = 2;
 
@@ -148,12 +148,17 @@ public final class SourceHealthTester {
         cancelled = true;
         queue.clear();
         for (Task t : running.values()) {
-            if (t != null) t.cancelled = true;
+            if (t != null) {
+                t.cancelled = true;
+                // M2：许可由 cancel() 统一归还，标记为已释放避免池线程后续重复释放
+                t.permitReleased = true;
+            }
         }
         running.clear();
         // M3：把尚未使用的 Semaphore 许可归还，避免取消后许可泄漏
         while (permitsHeld > 0) {
-            releasePermit();
+            permitsHeld--;
+            semaphore.release();
         }
         for (Waiter<AbsXml> w : detailWaiters.values()) {
             if (w != null) w.deliver(null);
@@ -288,7 +293,7 @@ public final class SourceHealthTester {
     private void complete(final Task t, final SourceHealth h) {
         // 只移除自己占的那一条，避免旧任务结束时把同 key 的新任务从在测表里抹掉
         running.remove(t.key, t);
-        releasePermit();
+        releaseTaskPermit(t);
         // S2：取消的任务（配置切换 / 重测抢占）绝不回写进程级缓存，
         // 避免旧配置结论污染新配置下相同 sourceKey|vodId 的健康判定
         if (!t.cancelled && !cancelled && h != null) {
@@ -325,7 +330,22 @@ public final class SourceHealthTester {
         });
     }
 
-    private void releasePermit() {
+    /**
+     * v3.1.40 M2：按任务归还主探测许可。
+     *
+     * <p>测速前会先释放主许可（{@link #releasePermitBeforeSpeed(Task)} 已把
+     * {@code t.permitReleased} 置 true），{@code complete()} 再调用本方法时按标记跳过，
+     * 保证不泄漏、不双释；取消后（{@link #cancel()}）由取消路径统一归还。</p>
+     */
+    private void releaseTaskPermit(Task t) {
+        if (cancelled) {
+            if (t != null) t.permitReleased = true;
+            return;
+        }
+        if (t != null) {
+            if (t.permitReleased) return;
+            t.permitReleased = true;
+        }
         if (permitsHeld > 0) {
             permitsHeld--;
             semaphore.release();
@@ -349,7 +369,11 @@ public final class SourceHealthTester {
         t.resolvedKey = r.cacheKey;
         if (!r.needProbe) {
             // v3.1.40 二态：非 OK 一律 FAILED（reason 必填）
-            if (r.state == SourceHealth.OK) return SourceHealth.ok(r.playKind, elapsed(begin));
+            if (r.state == SourceHealth.OK) {
+                SourceHealth ok = SourceHealth.ok(r.playKind, elapsed(begin));
+                ok.detailSoft = r.detailSoft == null ? "" : r.detailSoft;
+                return ok;
+            }
             return SourceHealth.failed(r.reason, r.playKind, elapsed(begin));
         }
 
@@ -365,8 +389,10 @@ public final class SourceHealthTester {
                 break;
             }
             if (pr.verdict == HealthProbe.OK) break;
-            // v3.1.40：建连 IO（含 DNS/SSL/超时）或鉴权类失败，再重试 1 次；结构性失败直接定论
-            boolean worthRetry = pr.ioError || pr.authDenied;
+            // v3.1.40 M1：只有「鉴权类」或「非 DNS / 非 SSL / 非超时的连接级 IO 抖动」才重试 1 次；
+            // 超时（连接/读超时）、DNS 解析失败、SSL 失败在 800ms 内不会自愈，直接定论
+            boolean worthRetry = pr.authDenied
+                    || (pr.ioError && !pr.dnsError && !pr.sslError && !pr.timeout);
             if (!worthRetry) break;
         }
         int latency = elapsed(begin);
@@ -379,13 +405,33 @@ public final class SourceHealthTester {
         int speedKBps = 0;
         int speedTier = SourceHealth.TIER_NONE;
         if ("direct".equals(r.playKind)) {
+            // v3.1.40 M2：等测速信号量之前先归还主探测许可，避免测速等待占着主并发（4 路 → 测速不再拖队列）
+            releasePermitBeforeSpeed(t);
             HealthProbe.SpeedResult sr = measureSpeed(t, r);
             if (sr != null) {
                 speedKBps = sr.speedKBps;
                 speedTier = sr.tier;
             }
         }
-        return SourceHealth.ok(r.playKind, latency, speedKBps, speedTier);
+        SourceHealth ok = SourceHealth.ok(r.playKind, latency, speedKBps, speedTier);
+        ok.detailSoft = r.detailSoft == null ? "" : r.detailSoft;
+        return ok;
+    }
+
+    /**
+     * v3.1.40 M2：在主线程归还本任务占用的主探测许可（{@code t.permitReleased} 置 true），
+     * 之后 {@code complete()} 不再重复归还；同时 pump() 让排队任务立刻补位。
+     */
+    private void releasePermitBeforeSpeed(final Task t) {
+        if (t == null || cancelled || t.permitReleased) return;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (cancelled) return;
+                releaseTaskPermit(t);
+                pump();
+            }
+        });
     }
 
     /** v3.1.40：直链测速（独立信号量限流，取消时直接放弃）。 */
@@ -541,6 +587,8 @@ public final class SourceHealthTester {
         volatile Callback cb;
         volatile boolean cancelled;
         volatile String resolvedKey = "";
+        /** v3.1.40 M2：本任务占用的主探测许可是否已归还（主线程读写，避免重复释放）。 */
+        volatile boolean permitReleased;
 
         Task(String key, ChannelEntry entry, Callback cb) {
             this.key = key;

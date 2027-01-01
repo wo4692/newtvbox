@@ -1291,7 +1291,8 @@ public class WorkDetailActivity extends BaseActivity {
     /**
      * v3.1.32：条目先「原样立即入列」（不改原有排序/去重/置顶语义、不阻塞列表与点击），
      * 再异步做健康检测：只有证据充分（FAILED）才收进折叠区，seed 只标状态。
-     * v3.1.40：入列前带上作品身份锚点（片名/年份/类型/季号），供首源详情二次校验。
+     * v3.1.40：入列前带上作品身份锚点（片名/年份/类型/季号），供首源详情二次校验
+     * （strong 判不可用；仅单项片名不符为 soft，只写 Note 提示、不折叠）。
      */
     private void addChannelEntry(ChannelEntry entry) {
         if (entry == null) return;
@@ -1483,6 +1484,9 @@ public class WorkDetailActivity extends BaseActivity {
         target.speedTier = h.speedTier;
         target.healthState = h.state;
         target.healthReason = displayReason(h);
+        // v3.1.40 X1：详情二次校验 soft（仅单项片名不符）只作右栏提示；
+        // 不判不可用、不折叠、不影响健康状态与速度档
+        applyDetailSoftNote(target, h.detailSoft);
         boolean failed = h.state == SourceHealth.FAILED;
         boolean shouldCollapse = failed && !target.seed && !foldExpanded;
         if (shouldCollapse) {
@@ -1797,6 +1801,23 @@ public class WorkDetailActivity extends BaseActivity {
             return speedLabelOf(h.speedTier);
         }
         return "";
+    }
+
+    /**
+     * v3.1.40 X1：把详情二次校验的 soft 提示写进既有 {@link ChannelEntry#note}
+     * （仅提示、不折叠、不影响健康状态/速度档）；soft 消失时清掉自身写入的提示，不覆盖匹配器文案。
+     */
+    private static void applyDetailSoftNote(ChannelEntry target, String soft) {
+        if (target == null) return;
+        String s = soft == null ? "" : soft.trim();
+        if (!TextUtils.isEmpty(s)) {
+            target.note = s;
+            return;
+        }
+        String note = target.note == null ? "" : target.note;
+        if (note.startsWith("片名不符") || note.startsWith("年份不符") || note.startsWith("类型不符")) {
+            target.note = "";
+        }
     }
 
     /** 测速档文案（快 / 中 / 慢 / 空），使用 strings 资源便于统一改文案。 */

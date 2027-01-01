@@ -39,6 +39,11 @@ public final class SourceHealth {
     public int speedKBps;
     /** v3.1.40：测速档位（{@link #TIER_*}）。 */
     public int speedTier = TIER_NONE;
+    /**
+     * v3.1.40 X1：详情二次校验 soft 级提示（仅单项片名不符）。
+     * 仅作右栏 Note 展示，<b>不影响</b>健康状态与速度档；纯内存字段。
+     */
+    public String detailSoft = "";
 
     public static SourceHealth of(int state, String reason, String playKind, int latencyMs) {
         SourceHealth h = new SourceHealth();
@@ -119,6 +124,7 @@ public final class SourceHealth {
         h.latencyMs = latencyMs;
         h.speedKBps = speedKBps;
         h.speedTier = speedTier;
+        h.detailSoft = detailSoft == null ? "" : detailSoft;
         return h;
     }
 

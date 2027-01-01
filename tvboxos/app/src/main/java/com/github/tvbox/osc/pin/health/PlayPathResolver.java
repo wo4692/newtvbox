@@ -62,6 +62,8 @@ public final class PlayPathResolver {
         public String cacheKey = "";
         /** v3.1.40：详情二次校验命中的原因（空串 = 未判不符）。 */
         public String detailMismatch = "";
+        /** v3.1.40 X1：soft 级（仅单项片名不符）提示文案 —— 不判 FAILED、不折叠，只作右栏提示。 */
+        public String detailSoft = "";
         /** v3.1.40：测速结论回填位（由 SourceHealthTester 填充）。 */
         public int speedKBps;
         public int speedTier = SourceHealth.TIER_NONE;
@@ -122,7 +124,8 @@ public final class PlayPathResolver {
     /**
      * 走一遍「detail → play」解析链路（v3.1.40 二态：只产出 OK / FAILED，或 needProbe 交直链探测）。
      *
-     * <p>首源详情先做 {@link DetailCheck} 身份二次校验（片名/年份/类型矛盾直接判不可用）；
+     * <p>首源详情先做 {@link DetailCheck} 身份二次校验：strong 判不可用；
+     * soft（仅单项片名不符）不判死、只把原因写进 {@link Resolved#detailSoft} 供右栏提示；
      * 云盘永不置 {@code needProbe}；被取消（InterruptedException）返回 null（调用方不得入库）。</p>
      */
     public static Resolved resolve(Channel ch, ChannelEntry entry) {
@@ -168,13 +171,17 @@ public final class PlayPathResolver {
                 String m = data.msg.trim();
                 lastMsg = m.length() > 8 ? m.substring(0, 8) : m;
             }
-            // v3.1.40：首源详情二次校验 —— 与作品身份矛盾直接判不可用（原因透传给右栏）
-            String bad = firstMismatch(data, entry);
-            if (bad != null) {
-                out.state = SourceHealth.FAILED;
-                out.detailMismatch = bad;
-                out.reason = bad;
-                return out;
+            // v3.1.40 X1：首源详情二次校验 —— strong 判不可用；soft（仅单项片名不符）
+            // 不判死、不折叠，只把原因带回右栏提示（Note 展示），继续走正常解析链路
+            DetailCheck.Mismatch mm = firstMismatch(data, entry);
+            if (mm != null) {
+                if (mm.strong) {
+                    out.state = SourceHealth.FAILED;
+                    out.detailMismatch = mm.reason;
+                    out.reason = mm.reason;
+                    return out;
+                }
+                if (TextUtils.isEmpty(out.detailSoft)) out.detailSoft = mm.reason;
             }
             pick = pick(data);
             if (pick != null) break;
@@ -264,14 +271,14 @@ public final class PlayPathResolver {
     }
 
     /** 取 detail 首个条目与作品身份做二次校验；无数据/无身份字段返回 null（不判死）。 */
-    private static String firstMismatch(AbsXml data, ChannelEntry entry) {
+    private static DetailCheck.Mismatch firstMismatch(AbsXml data, ChannelEntry entry) {
         if (entry == null || data == null || data.movie == null
                 || data.movie.videoList == null || data.movie.videoList.isEmpty()) {
             return null;
         }
         Movie.Video first = data.movie.videoList.get(0);
         if (first == null) return null;
-        return DetailCheck.mismatch(first, entry.workTitle, entry.workYear, entry.workType, entry.workSeason);
+        return DetailCheck.check(first, entry.workTitle, entry.workYear, entry.workType, entry.workSeason);
     }
 
     // ---------------- detail 解析 ----------------

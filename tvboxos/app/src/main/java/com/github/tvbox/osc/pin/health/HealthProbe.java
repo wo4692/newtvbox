@@ -29,7 +29,8 @@ import okhttp3.ResponseBody;
  * </ul>
  *
  * <p>client 与播放器同口径：{@code OkGoHelper.getItvClient()} 派生（同 DNS/hosts/SSL/代理/重定向），
- * 连接/读/写各 20s；header 一律「原样」使用 play 结果下发的 header（仅补一个浏览器 UA 兜底）。</p>
+ * 连接 10s / 读 12s / 写 12s（测速 client 连接 5s、读 2s）；header 一律「原样」使用 play
+ * 结果下发的 header（仅补一个浏览器 UA 兜底）。</p>
  */
 public final class HealthProbe {
 
@@ -39,9 +40,12 @@ public final class HealthProbe {
     @Deprecated
     public static final int UNKNOWN = 0;
 
-    private static final long CONNECT_TIMEOUT_S = 20L;
-    private static final long READ_TIMEOUT_S = 20L;
-    private static final long WRITE_TIMEOUT_S = 20L;
+    /** v3.1.40 M1：连接 10s / 读 12s / 写 12s（20s 会让 4 并发队列被拖到 80s+）。 */
+    private static final long CONNECT_TIMEOUT_S = 10L;
+    private static final long READ_TIMEOUT_S = 12L;
+    private static final long WRITE_TIMEOUT_S = 12L;
+    /** v3.1.40 M2：测速 client 连接超时单独收紧到 5s（不复用主探测超时）。 */
+    private static final long SPEED_CONNECT_TIMEOUT_S = 5L;
     private static final int RANGE_BYTES = 1024;
     private static final int M3U8_BYTES = 64 * 1024;
     /** v3.1.40 测速：最多读 512KB、墙钟 2s 截止；阈值 快≥800KB/s、中≥200KB/s、慢&lt;200KB/s。 */
@@ -411,7 +415,7 @@ public final class HealthProbe {
     /**
      * v3.1.40：探测 client 与播放器同口径派生 —— 基座取 {@code OkGoHelper.getItvClient()}
      * （同 DNS/hosts/SSL/代理/重定向），为空回退 catvod {@code OkHttp.client()}；
-     * 覆盖 conn/read/write 20s（测速 client 读超时 2s）。
+     * 探测 client 连接 10s / 读 12s / 写 12s，测速 client 连接 5s / 读 2s。
      */
     private static OkHttpClient buildClient(boolean forSpeed) {
         OkHttpClient base = null;
@@ -431,7 +435,7 @@ public final class HealthProbe {
         } catch (Throwable ignored) {
         }
         if (forSpeed) {
-            b.connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+            b.connectTimeout(SPEED_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
                     .readTimeout(SPEED_READ_TIMEOUT_S, TimeUnit.SECONDS)
                     .writeTimeout(SPEED_READ_TIMEOUT_S, TimeUnit.SECONDS);
         } else {
@@ -448,21 +452,25 @@ public final class HealthProbe {
     // ---------------- v3.1.40 测速 ----------------
 
     /**
-     * 直链测速：最多读 512KB、墙钟 2s 截止即 close；m3u8 先取播放列表再测首个分片。
+     * 直链测速：最多读 512KB、墙钟 2s 截止即 close；m3u8 先取播放列表（主清单 → 子清单，
+     * 最多两层）定位首个分片再测速。
      *
      * <p>阈值：快 ≥ {@link #SPEED_FAST_KBPS} KB/s、中 ≥ {@link #SPEED_MID_KBPS} KB/s、慢 &lt; 200 KB/s；
-     * 异常/未读到数据返回 {@code tier = 0}（不影响可用性判定）。</p>
+     * 异常/未读到任何数据返回 {@code tier = 0}（不影响可用性判定）。</p>
      */
     public static SpeedResult speedProbe(String url, HashMap<String, String> header, boolean m3u8) {
         SpeedResult result = new SpeedResult();
         String target = url == null ? "" : url.trim();
         if (!isHttp(target)) return result;
-        if (m3u8 || isM3u8Url(target)) {
-            String segment = firstPlaylistUri(target, header);
-            if (TextUtils.isEmpty(segment) || !isHttp(segment)) return result;
-            target = segment;
-            if (isM3u8Url(target)) return result;
+        // v3.1.40 S2：m3u8 可能两层（主清单 → 子清单 → 分片），最多递归两层再测速
+        boolean playlist = m3u8 || isM3u8Url(target);
+        for (int depth = 0; playlist && depth < 2; depth++) {
+            String next = firstPlaylistUri(target, header);
+            if (TextUtils.isEmpty(next) || !isHttp(next)) return result;
+            target = next;
+            playlist = isM3u8Url(target);
         }
+        if (playlist) return result; // 两层仍是清单，无法定位分片：不测速（tier = NONE）
         return measure(target, header);
     }
 
@@ -499,7 +507,6 @@ public final class HealthProbe {
         InputStream in = null;
         long begin = android.os.SystemClock.elapsedRealtime();
         int total = 0;
-        boolean wallStop = false;
         try {
             Request.Builder rb = new Request.Builder().url(url).get();
             applyHeaders(rb, header);
@@ -512,7 +519,7 @@ public final class HealthProbe {
             byte[] buf = new byte[16 * 1024];
             while (total < SPEED_BYTES) {
                 if (android.os.SystemClock.elapsedRealtime() - begin >= SPEED_WALL_MS) {
-                    wallStop = true;
+                    // 墙钟截止：直接用已读字节算速度（一个字节都没读到时按未测到处理）
                     break;
                 }
                 int want = Math.min(buf.length, SPEED_BYTES - total);
@@ -532,8 +539,9 @@ public final class HealthProbe {
         long used = android.os.SystemClock.elapsedRealtime() - begin;
         if (used < 1L) used = 1L;
         if (total <= 0) {
+            // v3.1.40 S3：一个字节都没读到 → 无速度档（不再报「慢 + 0KB/s」的矛盾组合）
             r.speedKBps = 0;
-            r.tier = wallStop ? SourceHealth.TIER_SLOW : SourceHealth.TIER_NONE;
+            r.tier = SourceHealth.TIER_NONE;
             return r;
         }
         int kbps = (int) ((long) total * 1000L / 1024L / used);

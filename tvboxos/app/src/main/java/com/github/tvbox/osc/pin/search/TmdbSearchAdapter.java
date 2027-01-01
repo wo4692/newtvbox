@@ -343,16 +343,17 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
         tvSubtitle.setVisibility(View.GONE);
 
         ImageView avatar = card.findViewById(R.id.ivPoster);
-        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        // v3.1.40 M4：头像与影视海报统一 fitCenter（按比例不裁切，配合 vs_240 卡高）
+        avatar.setScaleType(ImageView.ScaleType.FIT_CENTER);
         // 与榜单卡同口径：w=214 / h=280
         int radius = AutoSizeUtils.mm2px(card.getContext(), 10);
         int w = AutoSizeUtils.mm2px(card.getContext(), 214);
         int h = AutoSizeUtils.mm2px(card.getContext(), 280);
         if (!TextUtils.isEmpty(item.profilePath)) {
             ImgUtil.load(PinConfig.IMG_POSTER + item.profilePath, avatar, radius, w, h, name,
-                    ImageView.ScaleType.CENTER_CROP);
+                    ImageView.ScaleType.FIT_CENTER);
         } else {
-            ImgUtil.load("", avatar, radius, w, h, name, ImageView.ScaleType.CENTER_CROP);
+            ImgUtil.load("", avatar, radius, w, h, name, ImageView.ScaleType.FIT_CENTER);
         }
 
         card.setOnClickListener(new View.OnClickListener() {
