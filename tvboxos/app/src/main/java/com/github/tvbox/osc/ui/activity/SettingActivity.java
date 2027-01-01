@@ -191,19 +191,21 @@ public class SettingActivity extends BaseActivity {
 
     @Override
     public void onBackPressed() {
-        // v3.1.31：配置地址变更不再重启首页；ModelSettingFragment 已静默 loadConfig 并 finish() 本页
+        // D4：从简介页进入时保留进程内解锁态，返回后空态入口与配置失败重试仍可用
         if (fromDetail) {
-            HiddenEntryPolicy.reset();
             finish();
             return;
         }
+        HiddenEntryPolicy.reset();
         super.onBackPressed();
     }
 
     @Override
     protected void onDestroy() {
-        // BACK / SettingActivity.onDestroy 均复位进程内解锁态
-        HiddenEntryPolicy.reset();
+        // D4：仅从首页进入的设置页销毁时复位；从简介页进入保留解锁态，回首页由 HomeActivity.onResume 复位
+        if (!fromDetail) {
+            HiddenEntryPolicy.reset();
+        }
         super.onDestroy();
     }
 

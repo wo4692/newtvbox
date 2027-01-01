@@ -10,14 +10,18 @@ import com.github.tvbox.osc.ui.fragment.ModelSettingFragment;
  * 播放 / 配置相关入口隐藏策略（仅进程内态，永不写 Hawk）。
  *
  * <p>重启 APP 后自动恢复隐藏；旧 {@code HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED} 键值一律忽略。
- * 连续单击首页左上角「片单」标题 8 次解锁完整设置页；BACK / SettingActivity.onDestroy /
- * HomeActivity.onResume 均复位到 LOCKED。</p>
+ * 连续单击首页左上角「片单」标题 8 次解锁完整设置页；从首页进入的设置页 BACK / onDestroy、
+ * 以及 HomeActivity.onResume 均复位到 LOCKED；从简介页进入的设置页返回时保留解锁态以便重试配置。</p>
  */
 public final class HiddenEntryPolicy {
 
-    /** 整行容器：锁定态 GONE，GONE 行由 FocusCoordinator.findFirstFocusable() 自动跳过。 */
+    /**
+     * 整行容器：锁定态 GONE，GONE 行由 FocusCoordinator.findFirstFocusable() 自动跳过。
+     * D1：不含 rowApi——其子元素（llNewTvboxEntry / llApi / llApiRightGroup）由
+     * SETTING_LEAVES 与 applyApiRowMode 精细管理，整行 GONE 会导致 8 连击入口不可见。
+     */
     private static final int[] SETTING_ROWS = {
-            R.id.rowApi, R.id.rowHomeApi, R.id.rowSourceManage, R.id.rowFilter,
+            R.id.rowHomeApi, R.id.rowSourceManage, R.id.rowFilter,
             R.id.rowPlay, R.id.rowDanmu, R.id.rowRender,
             R.id.rowWallpaper, R.id.rowCacheLeft
     };
@@ -29,7 +33,7 @@ public final class HiddenEntryPolicy {
             R.id.llHomeRec, R.id.llHomeRecStyle, R.id.llSearchView,
             R.id.llPlay, R.id.llMediaCodec, R.id.m3u8Ad,
             R.id.danmuOpen, R.id.danmuApi, R.id.llRender,
-            R.id.autoSwitchLine, R.id.llDns, R.id.llParseWebVew,
+            R.id.autoSwitchLine, R.id.llDns,
             R.id.showPreview, R.id.llIjkCachePlay, R.id.llDebug,
             R.id.llWp, R.id.llWpRecovery, R.id.llScale, R.id.llBackup
     };

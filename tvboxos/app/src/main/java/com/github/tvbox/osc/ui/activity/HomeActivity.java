@@ -106,6 +106,8 @@ public class HomeActivity extends BaseActivity {
     private long mExitTime = 0;
     private boolean eventBusRegistered = false;
     private HomeUnlockController unlockController;
+    /** D3：顶栏展开/收起动画句柄，重复切换前先取消旧动画并同步 topHide 状态。 */
+    private AnimatorSet topAnimatorSet;
 
     private final Runnable mRunnable = new Runnable() {
         @SuppressLint("SetTextI18n")
@@ -268,11 +270,8 @@ public class HomeActivity extends BaseActivity {
         this.mGridView.setOnInBorderKeyEventListener(new TvRecyclerView.OnInBorderKeyEventListener() {
             @Override
             public boolean onInBorderKeyEvent(int direction, View view) {
-                BaseLazyFragment fragment = focusedFragment();
-                if (direction == View.FOCUS_UP && fragment instanceof OwnHomeFragment) {
-                    ((OwnHomeFragment) fragment).forceReload();
-                    return true;
-                }
+                // D2：FOCUS_UP 不再消费越界事件，让 nav 行经 nextFocusUp 上移到 tvName
+                // 承接隐藏入口 8 连击；forceReload 会重建卡片列表并打乱焦点，故不在此触发
                 return false;
             }
         });
@@ -283,19 +282,15 @@ public class HomeActivity extends BaseActivity {
     public void applyHiddenHomeState() {
         if (tvName == null) return;
         tvName.setText(R.string.own_home_title);
-        tvName.setFocusable(true);
-        tvName.setFocusableInTouchMode(true);
+        // D3：顶栏收起时（非「主页」tab）标题不可聚焦，避免对不可见标题连击；
+        // 切回「主页」后 changeTop(false) 同步 topHide=0 且恢复标题可聚焦
+        boolean titleVisible = topHide == 0;
+        tvName.setFocusable(titleVisible);
+        tvName.setFocusableInTouchMode(titleVisible);
         tvName.clearAnimation();
         if (unlockController == null) {
             unlockController = new HomeUnlockController(this, tvName);
         }
-    }
-
-    /** 审查 N3：安全取当前频道对应的 Fragment。 */
-    private BaseLazyFragment focusedFragment() {
-        if (fragments == null || fragments.isEmpty()) return null;
-        if (sortFocused < 0 || sortFocused >= fragments.size()) return null;
-        return fragments.get(sortFocused);
     }
 
     private void initViewModel() {
@@ -601,8 +596,17 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void changeTop(boolean hide) {
+        // D3：先取消在途动画并同步状态，防止 200ms 内重复调用导致 topHide 与顶栏实际状态错位
+        if (topAnimatorSet != null) {
+            topAnimatorSet.cancel();
+            topAnimatorSet = null;
+        }
+        boolean wasHidden = topHide != 0;
+        topHide = (byte) (hide ? 1 : 0);
+        if (hide == wasHidden) return;
         ViewObj viewObj = new ViewObj(topLayout, (ViewGroup.MarginLayoutParams) topLayout.getLayoutParams());
-        AnimatorSet animatorSet = new AnimatorSet();
+        final AnimatorSet animatorSet = new AnimatorSet();
+        topAnimatorSet = animatorSet;
         animatorSet.addListener(new android.animation.Animator.AnimatorListener() {
             @Override
             public void onAnimationStart(android.animation.Animator animation) {
@@ -610,18 +614,19 @@ public class HomeActivity extends BaseActivity {
 
             @Override
             public void onAnimationEnd(android.animation.Animator animation) {
-                topHide = (byte) (hide ? 1 : 0);
+                if (topAnimatorSet == animatorSet) topAnimatorSet = null;
             }
 
             @Override
             public void onAnimationCancel(android.animation.Animator animation) {
+                if (topAnimatorSet == animatorSet) topAnimatorSet = null;
             }
 
             @Override
             public void onAnimationRepeat(android.animation.Animator animation) {
             }
         });
-        if (hide && topHide == 0) {
+        if (hide) {
             // M4：收起顶栏时标题不可聚焦并复位 8 连击计数，避免误触不可见标题
             if (unlockController != null) unlockController.reset();
             if (tvName != null) {
@@ -638,9 +643,7 @@ public class HomeActivity extends BaseActivity {
                     ObjectAnimator.ofFloat(this.topLayout, "alpha", 1.0f, 0.0f));
             animatorSet.setDuration(200);
             animatorSet.start();
-            return;
-        }
-        if (!hide && topHide == 1) {
+        } else {
             // M4：展开顶栏后恢复标题可聚焦（承接隐藏入口 8 连击）
             if (tvName != null) {
                 tvName.setFocusable(true);
@@ -660,6 +663,10 @@ public class HomeActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        if (topAnimatorSet != null) {
+            topAnimatorSet.cancel();
+            topAnimatorSet = null;
+        }
         if (unlockController != null) {
             unlockController.destroy();
             unlockController = null;

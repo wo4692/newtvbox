@@ -113,7 +113,9 @@ public final class RepeatTapUnlockController
     public boolean onTouch(View v, MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
             int src = event.getSource(), buttons = event.getButtonState();
-            boolean pointer = (src & (InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_TOUCHPAD)) != 0;
+            // D7：纯触屏输入源同样计入，FocusCoordinator 已排除 touchscreen 的两步确认闸门
+            boolean pointer = (src & (InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_TOUCHPAD
+                    | InputDevice.SOURCE_TOUCHSCREEN)) != 0;
             boolean primaryOnly = (buttons & (MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY
                     | MotionEvent.BUTTON_BACK | MotionEvent.BUTTON_FORWARD)) == 0;
             touchDownAccepted = pointer && primaryOnly;

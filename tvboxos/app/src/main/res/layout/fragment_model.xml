@@ -74,7 +74,7 @@
                 android:layout_marginBottom="@dimen/vs_10"
                 android:focusable="false"
                 android:orientation="horizontal"
-                android:visibility="gone">
+                android:visibility="visible">
 
                 <!-- v3.1.24：全新安装锁定态首行入口，与 llApi + llApiRightGroup 互斥显示 -->
                 <LinearLayout

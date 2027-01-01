@@ -904,6 +904,11 @@ public class ModelSettingFragment extends BaseLazyFragment {
     /** 首行互斥切换：锁定态仅 NEW TVBOX 入口，解锁态恢复配置地址 + 配置历史 */
     private void applyApiRowMode(boolean unlocked) {
         apiRowUnlocked = unlocked;
+        // D1：父容器必须常驻 VISIBLE，否则 llNewTvboxEntry 的 8 连击入口随父行 GONE 不可达
+        View rowApi = findViewById(R.id.rowApi);
+        if (rowApi != null && rowApi.getVisibility() != View.VISIBLE) {
+            rowApi.setVisibility(View.VISIBLE);
+        }
         if (llNewTvboxEntry == null || llApi == null || llApiRightGroup == null) return;
         if (unlocked) {
             llApi.setVisibility(View.VISIBLE);
