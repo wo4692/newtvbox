@@ -51,5 +51,5 @@
     <!-- v3.1.31：自有首页与外源榜浏览 -->
     <string name="own_home_title">片单 | NEWTVBOX</string>
     <string name="own_external_search_tip">已按片名搜索，请选择对应条目</string>
-    <string name="own_no_source_tip">未配置播放源，连续单击首页标题 8 次打开设置</string>
+    <string name="own_no_source_tip">未配置播放源，连续单击此处 8 次打开设置</string>
 </resources>

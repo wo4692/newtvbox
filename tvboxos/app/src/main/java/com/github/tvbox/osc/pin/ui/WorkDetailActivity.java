@@ -54,6 +54,7 @@ import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
 import com.github.tvbox.osc.util.ImgUtil;
+import com.github.tvbox.osc.util.RepeatTapUnlockController;
 import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.util.focus.FocusAnchor;
 import com.github.tvbox.osc.util.focus.FocusCoordinator;
@@ -168,6 +169,10 @@ public class WorkDetailActivity extends BaseActivity {
     private LinearLayout llSimilar;
     private TvRecyclerView rvSimilar;
     private SimilarGridAdapter similarAdapter;
+    /** R1：简介页无源空态 8 连击解锁控制器（进程内态，不写 Hawk）。 */
+    private RepeatTapUnlockController emptyUnlockController;
+    /** 当前是否处于「未配置播放源」空态（用于 onResume 重新对齐解锁/连击模式）。 */
+    private boolean emptyNoSource;
     /** v3.1.36：相似影片请求代际 + 身份去重（身份变化 / onDestroy 时 ++similarGeneration）。 */
     private int similarGeneration;
     private boolean similarRequested;
@@ -1673,29 +1678,19 @@ public class WorkDetailActivity extends BaseActivity {
         int count = channelAdapter.getData().size();
         if (count > 0 || channelLoading) {
             tvChannelEmpty.setVisibility(View.GONE);
+            emptyNoSource = false;
+            syncEmptyUnlock(false);
             return;
         }
         tvChannelEmpty.setVisibility(View.VISIBLE);
         String tip;
+        // 无源提示与健康折叠区互斥，折叠区非空时绝不叠加展示「未配置播放源」
+        boolean noPlaybackConfig = channelTotal <= 0 && hiddenEntries.isEmpty()
+                && TextUtils.isEmpty(ApiConfig.get().getSpider());
         if (channelTotal <= 0) {
-            // 合并补强：无源提示与健康折叠区互斥，折叠区非空时绝不叠加展示「未配置播放源」
-            boolean noPlaybackConfig = hiddenEntries.isEmpty()
-                    && TextUtils.isEmpty(ApiConfig.get().getSpider());
             tip = noPlaybackConfig
                     ? getString(R.string.own_no_source_tip)
                     : "尚无已启用的频道\n请先在「设置 - 频道管理」中启用数据源";
-            tvChannelEmpty.setFocusable(noPlaybackConfig);
-            tvChannelEmpty.setClickable(noPlaybackConfig);
-            tvChannelEmpty.setOnClickListener(noPlaybackConfig ? v -> {
-                if (destroyed || isFinishing()) return;
-                if (HiddenEntryPolicy.isUnlocked()) {
-                    Intent intent = new Intent(this, SettingActivity.class);
-                    intent.putExtra(SettingActivity.EXTRA_FROM_DETAIL, true);
-                    startActivity(intent);
-                } else {
-                    Toast.makeText(this, R.string.own_no_source_tip, Toast.LENGTH_SHORT).show();
-                }
-            } : null);
         } else if (TextUtils.isEmpty(matchedTitle)) {
             tip = "缺少影片名称，无法匹配播放源";
         } else if (timedOut) {
@@ -1709,6 +1704,70 @@ public class WorkDetailActivity extends BaseActivity {
             tip = "该影片在已启用频道中暂无播放源";
         }
         tvChannelEmpty.setText(tip);
+        emptyNoSource = noPlaybackConfig;
+        syncEmptyUnlock(noPlaybackConfig);
+    }
+
+    /**
+     * R1 方案 A：简介页无源空态自身承接隐藏入口。
+     * 锁定态挂载 8 次 / 2000ms 连击控制器（复用 FocusCoordinator.registerExempt）；
+     * 已解锁态（从 fromDetail=true 设置页返回，含配置失败重试）单击直达设置页。
+     */
+    private void syncEmptyUnlock(boolean enabled) {
+        if (tvChannelEmpty == null) return;
+        if (!enabled || destroyed || isFinishing()) {
+            if (emptyUnlockController != null) {
+                emptyUnlockController.destroy();
+                emptyUnlockController = null;
+            }
+            tvChannelEmpty.setOnClickListener(null);
+            tvChannelEmpty.setFocusable(false);
+            tvChannelEmpty.setFocusableInTouchMode(false);
+            tvChannelEmpty.setClickable(false);
+            return;
+        }
+        tvChannelEmpty.setFocusable(true);
+        tvChannelEmpty.setFocusableInTouchMode(true);
+        tvChannelEmpty.setClickable(true);
+        if (HiddenEntryPolicy.isUnlocked()) {
+            if (emptyUnlockController != null) {
+                emptyUnlockController.destroy();
+                emptyUnlockController = null;
+            }
+            tvChannelEmpty.setOnClickListener(v -> openSettingFromEmpty());
+        } else {
+            tvChannelEmpty.setOnClickListener(null);
+            if (emptyUnlockController == null) {
+                emptyUnlockController = new RepeatTapUnlockController(
+                        tvChannelEmpty, 8, 2000L, new RepeatTapUnlockController.Listener() {
+                            @Override
+                            public void onStep(int count) {
+                            }
+
+                            @Override
+                            public void onUnlocked() {
+                                if (destroyed || isFinishing()) return;
+                                HiddenEntryPolicy.unlock();
+                                openSettingFromEmpty();
+                            }
+
+                            @Override
+                            public boolean onBackPressed() {
+                                if (emptyUnlockController != null) emptyUnlockController.reset();
+                                return false;
+                            }
+                        });
+            } else {
+                emptyUnlockController.reset();
+            }
+        }
+    }
+
+    private void openSettingFromEmpty() {
+        if (destroyed || isFinishing()) return;
+        Intent intent = new Intent(this, SettingActivity.class);
+        intent.putExtra(SettingActivity.EXTRA_FROM_DETAIL, true);
+        startActivity(intent);
     }
 
     /**
@@ -1891,6 +1950,7 @@ public class WorkDetailActivity extends BaseActivity {
         hiddenEntries.clear();
         configAppliedPending = false;
         pageResumed = false;
+        syncEmptyUnlock(false);
         if (EventBus.getDefault().isRegistered(this)) {
             EventBus.getDefault().unregister(this);
         }
@@ -2003,6 +2063,8 @@ public class WorkDetailActivity extends BaseActivity {
     @Override
     protected void onPause() {
         pageResumed = false;
+        // R1：离开页面清零连击计数，避免跨页面暂停残留半次连击
+        if (emptyUnlockController != null) emptyUnlockController.reset();
         super.onPause();
     }
 
@@ -2010,6 +2072,8 @@ public class WorkDetailActivity extends BaseActivity {
     protected void onResume() {
         super.onResume();
         pageResumed = true;
+        // R1：从 fromDetail=true 设置页返回后重新对齐「已解锁单击直达 / 锁定态 8 连击」模式
+        syncEmptyUnlock(emptyNoSource);
         // S1：不因 API_URL 变化提前锁定 lastApiUrlForMatch，等待配置就绪事件驱动重算
         consumePendingConfigApplied();
         // I4/I10：仅当页面确实没有有效焦点时才补焦，不打断用户当前焦点

@@ -596,14 +596,15 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void changeTop(boolean hide) {
-        // D3：先取消在途动画并同步状态，防止 200ms 内重复调用导致 topHide 与顶栏实际状态错位
+        boolean wasHidden = topHide != 0;
+        // R2：同向重入直接返回，不打断在途动画，保证顶栏最终 height/alpha 与 topHide 一致
+        if (hide == wasHidden) return;
+        // D3：仅在状态确实变化时才取消旧动画并同步状态
         if (topAnimatorSet != null) {
             topAnimatorSet.cancel();
             topAnimatorSet = null;
         }
-        boolean wasHidden = topHide != 0;
         topHide = (byte) (hide ? 1 : 0);
-        if (hide == wasHidden) return;
         ViewObj viewObj = new ViewObj(topLayout, (ViewGroup.MarginLayoutParams) topLayout.getLayoutParams());
         final AnimatorSet animatorSet = new AnimatorSet();
         topAnimatorSet = animatorSet;
