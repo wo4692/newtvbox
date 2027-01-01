@@ -3,7 +3,9 @@ package com.github.tvbox.osc.pin.content;
 import android.text.TextUtils;
 
 import com.github.tvbox.osc.bean.MovieSort;
+import com.github.tvbox.osc.pin.local.FilterMaps;
 import com.github.tvbox.osc.pin.local.LocalCategory;
+import com.github.tvbox.osc.pin.local.LocalFilterBuilder;
 import com.github.tvbox.osc.pin.local.TmdbGenreZh;
 
 import org.json.JSONArray;
@@ -124,24 +126,18 @@ public final class ContentFilterQueryBuilder {
         }
     }
 
+    /**
+     * 年代闭区间：与站源筛选统一走 {@link LocalFilterBuilder#yearOfRow}（支持
+     * {@code filterMultiSelect} 两点区间与旧 {@code filterSelect} 单选兼容），
+     * 明确区分单年档与十年区间档，不再按「含 2020」粗判整个年代。
+     */
     private static int[] yearRangeOf(MovieSort.SortData s) {
-        String val = valueOf(s, LocalCategory.findYear(s));
-        if (val.isEmpty() || val.contains("全部") || val.contains("不限")) return null;
-        if (val.contains("2020")) return new int[]{2020, 2029};
-        if (val.contains("2010")) return new int[]{2010, 2019};
-        if (val.contains("2000")) return new int[]{2000, 2009};
-        if (val.contains("90")) return new int[]{1990, 1999};
-        if (val.contains("80")) return new int[]{1980, 1989};
-        if (val.contains("70")) return new int[]{1970, 1979};
-        if (val.contains("更早")) return new int[]{1900, 1969};
-        String[] parts = val.split("[-~–—]");
-        if (parts.length == 2) {
-            try {
-                return new int[]{Integer.parseInt(parts[0].trim()), Integer.parseInt(parts[1].trim())};
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
+        MovieSort.SortFilter row = LocalCategory.findYear(s);
+        if (row == null) return null;
+        FilterMaps.YearSel ys = LocalFilterBuilder.yearOfRow(s, row);
+        if (ys.impossible) return new int[]{1, 0}; // 反区间→空页，严禁退化成不过滤
+        if (ys.empty) return null;
+        return new int[]{ys.min < 0 ? 1900 : ys.min, ys.max < 0 ? 2100 : ys.max};
     }
 
     private static List<String> regionsOf(MovieSort.SortData s) {

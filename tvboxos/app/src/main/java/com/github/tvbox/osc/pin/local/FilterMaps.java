@@ -193,12 +193,34 @@ public final class FilterMaps {
             sel.empty = true;
             return sel;
         }
-        String lower = s.toLowerCase(Locale.ROOT).replace(" ", "");
-        if (lower.contains("更早") || lower.contains("更早以前") || lower.contains("1970年前")) {
+        String lower = s.toLowerCase(Locale.ROOT).replace(" ", "").replace("\u3000", "");
+        // 1) 明确区间：1990–1999 / 1990-1999 / 1990~1999 / 1990～1999（U+2013/U+2014/ASCII -/波浪号）
+        int sep = indexOfRangeSep(lower);
+        if (sep > 0) {
+            String from = lower.substring(0, sep);
+            String to = lower.substring(sep + 1);
+            if (from.length() == 4 && to.length() == 4 && isDigits(from) && isDigits(to)) {
+                int y1 = parseInt(from, -1);
+                int y2 = parseInt(to, -1);
+                if (y1 >= 1900 && y2 <= 2100 && y1 <= y2) {
+                    sel.min = y1;
+                    sel.max = y2;
+                    return sel;
+                }
+            }
+            sel.impossible = true;
+            return sel;
+        }
+        // 2) 更早：1960–1969 已单列，开放下界上界收到 1959，避免区间重叠
+        if (lower.contains("更早")) {
+            sel.max = 1959;
+            return sel;
+        }
+        if (lower.contains("1970年前") || lower.contains("1969年前")) {
             sel.max = 1969;
             return sel;
         }
-        // 4 位年份（2019..2035 视为具体年份）
+        // 3) 4 位单年（2020 / 2021 / … / 2027 每年一档）
         if (lower.length() == 4 && isDigits(lower)) {
             int y = parseInt(lower, -1);
             if (y >= 1900 && y <= 2100) {
@@ -209,12 +231,12 @@ public final class FilterMaps {
             sel.impossible = true;
             return sel;
         }
-        // 年代：2010年代 / 2000年代 / 90年代 / 1990年代 / 80年代 / 70年代 / 60年代
+        // 4) 旧年代简称向后兼容：2010年代 / 2000年代 / 90年代 / 1990年代 / 60年代 / 2010s / 90s
         if (lower.contains("年代") || lower.endsWith("s")) {
             String digits = onlyDigits(lower);
             if (digits.length() == 4) {
                 int base = parseInt(digits, -1);
-                if (base >= 1900 && base % 10 == 0) {
+                if (base >= 1900 && base <= 2100 && base % 10 == 0) {
                     sel.min = base;
                     sel.max = base + 9;
                     return sel;
@@ -233,6 +255,15 @@ public final class FilterMaps {
         }
         sel.impossible = true;
         return sel;
+    }
+
+    private static int indexOfRangeSep(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u2013' || c == '\u2014' || c == '-' || c == '\uff0d'
+                    || c == '~' || c == '\uff5e') return i;
+        }
+        return -1;
     }
 
     /**
@@ -266,13 +297,7 @@ public final class FilterMaps {
             sels.add(one);
         }
         if (earlier != null) return earlier;
-        // 两个时间期间组合时，单选具体年份代表其所属年代（如 2020 → 2020..2029），
-        // 再取 min(min)/max(max)；单个有效选项仍保持「该年度或该年代」不变
-        if (sels.size() >= 2) {
-            for (YearSel one : sels) {
-                if (one.min == one.max && one.min >= 1900) one.max = Math.min(one.min + 9, 2100);
-            }
-        }
+        // 逐年档与明确区间档一律按各自真实年份合并，不再把单年扩展成所属年代
         for (YearSel one : sels) {
             if (one.min < min) min = one.min;
             if (one.max >= 0 && one.max > max) max = one.max;

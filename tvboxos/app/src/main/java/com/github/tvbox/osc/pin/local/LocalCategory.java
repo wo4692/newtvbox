@@ -136,6 +136,11 @@ public final class LocalCategory {
      * 接管瞬间和打开筛选面板时均可安全重复调用。
      */
     public static void ensureDefaultRows(MovieSort.SortData s, int cat) {
+        ensureDefaultRows(s, cat, FilterYears.currentYear());
+    }
+
+    /** 可注入当前年份的重载，便于按固定日期验证年代档位。 */
+    public static void ensureDefaultRows(MovieSort.SortData s, int cat, int currentYear) {
         if (s == null || (cat != MOVIE && cat != TV)) return;
         if (s.filters == null) s.filters = new ArrayList<MovieSort.SortFilter>();
         if (cat == TV && findType(s) == null) {
@@ -173,16 +178,7 @@ public final class LocalCategory {
             migrateSelection(s, "sort", "排序");
         }
         if (!hasStrict(s, "年代", "year")) {
-            LinkedHashMap<String, String> values = new LinkedHashMap<>();
-            values.put("全部", "");
-            values.put("2020年代", "2020年代");
-            values.put("2010年代", "2010年代");
-            values.put("2000年代", "2000年代");
-            values.put("90年代", "90年代");
-            values.put("80年代", "80年代");
-            values.put("70年代", "70年代");
-            values.put("更早", "更早");
-            s.filters.add(defaultRow("year", "年代", values));
+            s.filters.add(defaultRow("year", "年代", FilterYears.defaultYearValues(currentYear)));
             migrateSelection(s, "year", "年代");
         }
     }

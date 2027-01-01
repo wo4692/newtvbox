@@ -4,21 +4,19 @@ import android.text.TextUtils;
 
 import com.github.tvbox.osc.bean.MovieSort;
 import com.github.tvbox.osc.pin.local.FilterMaps;
+import com.github.tvbox.osc.pin.local.FilterYears;
 import com.github.tvbox.osc.pin.local.LocalCategory;
 import com.github.tvbox.osc.pin.local.LocalFilterBuilder;
 import com.github.tvbox.osc.pin.local.LocalFilterQuery;
 import com.github.tvbox.osc.pin.local.TmdbGenreZh;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.TimeZone;
 
 /**
  * 筛选面板状态 → TMDB discover {@link DiscoverQuery}：复用 {@code LocalCategory} / {@code FilterMaps} /
@@ -209,11 +207,9 @@ public final class DiscoverFilterBuilder {
         return b.build();
     }
 
-    /** 基准日：Asia/Shanghai 的今天（yyyy-MM-dd），避免服务端 UTC 跨天误杀当天上映条目。 */
+    /** 基准日：Asia/Shanghai 的今天（yyyy-MM-dd），与年代档位当前年份同口径。 */
     public static String todayShanghai() {
-        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-        fmt.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
-        return fmt.format(new Date());
+        return FilterYears.todayShanghai();
     }
 
     /**
