@@ -189,26 +189,6 @@ public class SettingActivity extends BaseActivity {
         return super.dispatchKeyEvent(event);
     }
 
-    @Override
-    public void onBackPressed() {
-        // D4：从简介页进入时保留进程内解锁态，返回后空态入口与配置失败重试仍可用
-        if (fromDetail) {
-            finish();
-            return;
-        }
-        HiddenEntryPolicy.reset();
-        super.onBackPressed();
-    }
-
-    @Override
-    protected void onDestroy() {
-        // D4：仅从首页进入的设置页销毁时复位；从简介页进入保留解锁态，回首页由 HomeActivity.onResume 复位
-        if (!fromDetail) {
-            HiddenEntryPolicy.reset();
-        }
-        super.onDestroy();
-    }
-
     private Bundle createBundle(boolean useCache) {
         Bundle bundle = new Bundle();
         bundle.putBoolean("useCache", useCache);

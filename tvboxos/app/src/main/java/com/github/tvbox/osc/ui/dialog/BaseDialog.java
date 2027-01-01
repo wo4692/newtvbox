@@ -68,7 +68,8 @@ public class BaseDialog extends Dialog {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
-        // S2：弹窗按钮恢复原生单击；两步确认仅作用于 Activity 窗口，弹窗仍由
+        // S2：弹窗按钮恢复原生单击；两步确认仅作用于 Activity 窗口，弹窗维持单击，
+        // 但 FocusCoordinator 对跨窗口 DOWN/UP 快照做归属校验；弹窗仍由
         // onModalShown 安装 HoverGate/光标策略并由 dispatchKeyEvent 维护 DPAD_MODE
         return super.dispatchTouchEvent(event);
     }

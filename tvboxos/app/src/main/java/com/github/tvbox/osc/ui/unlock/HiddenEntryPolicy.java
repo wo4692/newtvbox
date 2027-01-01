@@ -5,16 +5,22 @@ import android.view.View;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.ui.activity.HomeActivity;
 import com.github.tvbox.osc.ui.fragment.ModelSettingFragment;
+import com.github.tvbox.osc.util.HawkConfig;
+import com.orhanobut.hawk.Hawk;
 
 /**
- * 播放 / 配置相关入口隐藏策略（仅进程内态，永不写 Hawk）。
+ * 播放 / 配置相关入口隐藏策略（8 连击解锁一次后永久恢复）。
  *
- * <p>重启 APP 后自动恢复隐藏；旧 {@code HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED} 键值一律忽略。
- * 连续单击首页左上角「片单」标题 8 次解锁完整设置页；从首页进入的设置页 BACK / onDestroy、
- * 以及 HomeActivity.onResume 均复位到 LOCKED；从简介页进入的设置页返回时保留解锁态以便重试配置。</p>
+ * <p>全新安装默认隐藏配置菜单；连续单击首页左上角「片单」标题 8 次、设置页「NEW TVBOX」入口 8 次，
+ * 或简介页无源空态提示 8 次后，写入 {@link HawkConfig#CONFIG_MENU_RESTORED} 并永久恢复配置菜单，
+ * 重启 APP 不再隐藏。旧 {@code HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED} 键一律忽略，不做迁移，
+ * 避免老用户被误永久解锁。</p>
  *
- * <p>v3.1.39：用户主动偏好 {@code HawkConfig.HOME_MODE}（自有片单 / 站源主页）持久化保存，
- * 与本类的进程内解锁态完全独立，互不读写。</p>
+ * <p>{@link #sRestored} 惰性缓存持久态；Hawk 读异常保守按未恢复处理，写异常仅进程内生效。
+ * 收藏 / 历史这类用户数据入口不纳入本策略隐藏范围，锁定态也常驻可见可点。</p>
+ *
+ * <p>v3.1.39：用户主动偏好 {@link HawkConfig#HOME_MODE}（自有片单 / 站源主页）持久化保存，
+ * 与本类的解锁 / 恢复态完全独立，互不读写。</p>
  */
 public final class HiddenEntryPolicy {
 
@@ -22,6 +28,7 @@ public final class HiddenEntryPolicy {
      * 整行容器：锁定态 GONE，GONE 行由 FocusCoordinator.findFirstFocusable() 自动跳过。
      * D1：不含 rowApi——其子元素（llNewTvboxEntry / llApi / llApiRightGroup）由
      * SETTING_LEAVES 与 applyApiRowMode 精细管理，整行 GONE 会导致 8 连击入口不可见。
+     * 不含 rowHistory——历史合并 / 历史记录属于用户数据入口，锁定态常驻可见。
      */
     private static final int[] SETTING_ROWS = {
             R.id.rowHomeMode, R.id.rowHomeApi, R.id.rowSourceManage, R.id.rowFilter,
@@ -47,32 +54,58 @@ public final class HiddenEntryPolicy {
     };
 
     private static volatile boolean sUnlocked = false;
+    private static volatile boolean sRestored = false;
+    private static volatile boolean sRestoredLoaded = false;
 
     private HiddenEntryPolicy() {
     }
 
-    public static boolean isUnlocked() {
-        return sUnlocked;
+    /** 惰性读取持久恢复态；读异常保守返回未恢复，绝不让用户被意外解锁。 */
+    private static void ensureRestoredLoaded() {
+        if (sRestored || sRestoredLoaded) return;
+        synchronized (HiddenEntryPolicy.class) {
+            if (sRestored || sRestoredLoaded) return;
+            try {
+                sRestored = Hawk.get(HawkConfig.CONFIG_MENU_RESTORED, false);
+            } catch (Throwable ignored) {
+                sRestored = false;
+            }
+            sRestoredLoaded = true;
+        }
     }
 
+    public static boolean isUnlocked() {
+        ensureRestoredLoaded();
+        return sUnlocked || sRestored;
+    }
+
+    /** 8 连击达成：进程内立即解锁，并尽力持久恢复；写异常仅进程内生效。 */
     public static void unlock() {
         sUnlocked = true;
+        try {
+            if (Hawk.put(HawkConfig.CONFIG_MENU_RESTORED, true)) {
+                sRestored = true;
+                sRestoredLoaded = true;
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
+    /** 仅清进程内临时解锁态，不写 Hawk；已 sRestored 时 isUnlocked() 恒 true。 */
     public static void reset() {
         sUnlocked = false;
     }
 
-    /** 首页隐藏态：禁用配置地址入口与 MENU 切源，标题获得焦点以承接 8 连击。 */
+    /** 首页隐藏态：锁定态标题承接 8 连击；已恢复态恢复正常标题与常规焦点。 */
     public static void applyHome(HomeActivity activity) {
         if (activity == null) return;
         activity.applyHiddenHomeState();
     }
 
-    /** 设置页隐藏态隐藏 / 解锁态恢复；保留关于（检查更新）与历史记录项。 */
+    /** 设置页隐藏态隐藏 / 解锁态恢复；保留关于（检查更新）与历史偏好项。 */
     public static void applySetting(ModelSettingFragment fragment) {
         if (fragment == null) return;
-        boolean unlocked = sUnlocked;
+        boolean unlocked = isUnlocked();
         for (int id : SETTING_ROWS) {
             View v = fragment.findViewById(id);
             if (v != null) v.setVisibility(unlocked ? View.VISIBLE : View.GONE);

@@ -953,7 +953,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 ? R.string.home_mode_source : R.string.home_mode_own);
     }
 
-    /** 仅认进程内解锁态；忽略旧 HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED 键值，重启自动恢复隐藏。 */
+    /** 认 HiddenEntryPolicy.isUnlocked()（含一次解锁后的持久恢复态）；忽略旧 NEW_TVBOX_SETTINGS_UNLOCKED 键值。 */
     private boolean isApiRowUnlocked() {
         return HiddenEntryPolicy.isUnlocked();
     }

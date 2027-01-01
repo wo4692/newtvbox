@@ -12,8 +12,8 @@ import com.github.tvbox.osc.util.RepeatTapUnlockController;
  * 首页「片单」标题 8 连击 / 2s 解锁完整设置页。
  *
  * <p>基于既有 {@link RepeatTapUnlockController} 在 OnKeyListener / OnTouchListener 层消费事件，
- * 不触发 {@code performClick} / {@code FastClickCheckUtil}；解锁态只写进程内
- * {@link HiddenEntryPolicy}，绝不写 Hawk。</p>
+ * 不触发 {@code performClick} / {@code FastClickCheckUtil}；解锁由
+ * {@link HiddenEntryPolicy#unlock()} 一次性持久恢复配置菜单，重启不再隐藏。</p>
  */
 public final class HomeUnlockController {
 
@@ -44,7 +44,7 @@ public final class HomeUnlockController {
 
                     @Override
                     public boolean onBackPressed() {
-                        HiddenEntryPolicy.reset();
+                        // 连击计数由 RepeatTapUnlockController.onKey 自行 reset；不复位已恢复的配置菜单
                         return false;
                     }
                 });

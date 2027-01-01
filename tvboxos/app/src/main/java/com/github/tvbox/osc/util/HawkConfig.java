@@ -20,10 +20,12 @@ public class HawkConfig {
     public static final String EPG_HISTORY = "epg_history";
     public static final String HOME_API = "home_api";
     /** 用户主动选择的「主页模式」偏好（0=自有片单默认 / 1=站源主页），持久化；
-     *  与进程内解锁态 HiddenEntryPolicy / 旧 NEW_TVBOX_SETTINGS_UNLOCKED 完全独立，绝不混用。 */
+     *  与隐藏入口解锁态 HiddenEntryPolicy / 旧 NEW_TVBOX_SETTINGS_UNLOCKED 完全独立，绝不混用。 */
     public static final String HOME_MODE = "home_mode";
     public static final int HOME_MODE_OWN = 0;
     public static final int HOME_MODE_SOURCE = 1;
+    /** 8 连击解锁一次后永久恢复配置菜单（boolean，默认 false），风格与 HOME_MODE 一致；旧 NEW_TVBOX_SETTINGS_UNLOCKED 一律忽略。 */
+    public static final String CONFIG_MENU_RESTORED = "config_menu_restored";
     public static final String DEFAULT_PARSE = "parse_default";
     public static final String DEBUG_OPEN = "debug_open";
     public static final String PARSE_WEBVIEW = "parse_webview"; // true 系统 false xwalk

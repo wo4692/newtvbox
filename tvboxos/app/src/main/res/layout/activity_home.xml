@@ -70,6 +70,12 @@
             android:paddingRight="@dimen/vs_50"
             app:tv_selectedItemIsCentered="true" />
 
+        <com.github.tvbox.osc.ui.home.OwnHomeQuickRow
+            android:id="@+id/sourceQuickRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
+
         <com.github.tvbox.osc.ui.tv.widget.NoScrollViewPager
             android:id="@+id/mViewPager"
             android:layout_width="match_parent"

@@ -12,7 +12,7 @@ import androidx.annotation.Nullable;
 import com.github.tvbox.osc.R;
 
 /**
- * 首页快捷行：仅保留「历史 / 搜索 / 收藏」三项。
+ * 首页快捷行：默认「历史 / 搜索 / 收藏」三项；站源主页模式可只显示「历史 / 收藏」。
  */
 public final class OwnHomeQuickRow extends LinearLayout {
 
@@ -23,6 +23,8 @@ public final class OwnHomeQuickRow extends LinearLayout {
     public interface Listener {
         void onQuick(Quick quick);
     }
+
+    private static final Quick[] DEFAULT_QUICKS = {Quick.HISTORY, Quick.SEARCH, Quick.FAVORITE};
 
     private Listener listener;
 
@@ -45,12 +47,39 @@ public final class OwnHomeQuickRow extends LinearLayout {
         this.listener = listener;
     }
 
+    /** 按需配置快捷按钮（空参数回落默认三项），供站源主页复用历史 / 收藏两项。 */
+    public void setQuicks(Quick... quicks) {
+        removeAllViews();
+        Quick[] items = (quicks == null || quicks.length == 0) ? DEFAULT_QUICKS : quicks;
+        for (Quick quick : items) {
+            if (quick == null) continue;
+            switch (quick) {
+                case HISTORY:
+                    addButton("历史", R.drawable.icon_history, quick);
+                    break;
+                case SEARCH:
+                    addButton("搜索", R.drawable.icon_search, quick);
+                    break;
+                case FAVORITE:
+                    addButton("收藏", R.drawable.icon_collect, quick);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    /** 对齐纵向焦点链：快捷行按上键回到顶部主导航行。 */
+    public void setNextFocusUp(int viewId) {
+        for (int i = 0; i < getChildCount(); i++) {
+            getChildAt(i).setNextFocusUpId(viewId);
+        }
+    }
+
     private void build() {
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
-        addButton("历史", R.drawable.icon_history, Quick.HISTORY);
-        addButton("搜索", R.drawable.icon_search, Quick.SEARCH);
-        addButton("收藏", R.drawable.icon_collect, Quick.FAVORITE);
+        setQuicks(DEFAULT_QUICKS);
     }
 
     private void addButton(String label, int iconRes, final Quick quick) {
