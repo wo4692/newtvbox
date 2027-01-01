@@ -135,6 +135,35 @@
                         android:orientation="vertical"
                         android:visibility="gone" />
                 </LinearLayout>
+
+                <!-- v3.1.36：相似影片 5 列海报区（后端 Top10，404/ready:false/断网时纯隐藏，不占高） -->
+                <LinearLayout
+                    android:id="@+id/llSimilar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/tvSimilarHeader"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/vs_15"
+                        android:focusable="false"
+                        android:text="@string/similar_section_title"
+                        android:textColor="@color/color_FFFFFF"
+                        android:textSize="@dimen/ts_22"
+                        android:textStyle="bold" />
+
+                    <com.owen.tvrecyclerview.widget.TvRecyclerView
+                        android:id="@+id/rvSimilar"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/vs_6"
+                        android:focusable="true" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
     </LinearLayout>

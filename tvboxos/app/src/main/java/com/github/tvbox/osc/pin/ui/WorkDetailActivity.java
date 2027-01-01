@@ -38,6 +38,10 @@ import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.person.PersonEntry;
 import com.github.tvbox.osc.pin.person.TmdbPerson;
 import com.github.tvbox.osc.pin.person.TmdbPersonClient;
+import com.github.tvbox.osc.pin.similar.SimilarCard;
+import com.github.tvbox.osc.pin.similar.SimilarEndpoints;
+import com.github.tvbox.osc.pin.similar.SimilarGridAdapter;
+import com.github.tvbox.osc.pin.similar.SimilarRepository;
 import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
 import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
@@ -49,6 +53,7 @@ import com.github.tvbox.osc.util.focus.FocusAnchor;
 import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
+import com.owen.tvrecyclerview.widget.V7GridLayoutManager;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
 import java.util.ArrayList;
@@ -145,6 +150,15 @@ public class WorkDetailActivity extends BaseActivity {
     /** 人名标签文字色（focused → 纯白 / 常态 → BBFFFFFF），与背景 selector 一致。 */
     private ColorStateList personChipTextColors;
 
+    /** v3.1.36：简介页「相似影片」5 列海报区（后端预计算 Top10，失败纯隐藏）。 */
+    private LinearLayout llSimilar;
+    private TvRecyclerView rvSimilar;
+    private SimilarGridAdapter similarAdapter;
+    /** v3.1.36：相似影片请求代际 + 身份去重（身份变化 / onDestroy 时 ++similarGeneration）。 */
+    private int similarGeneration;
+    private boolean similarRequested;
+    private String lastSimilarIdentity = "";
+
     @Override
     protected int getLayoutResID() {
         return R.layout.activity_work_detail;
@@ -160,6 +174,8 @@ public class WorkDetailActivity extends BaseActivity {
         readExtras();
         renderMeta(meta);
         startMetaResolve();
+        // v3.1.36：extras 身份就绪即发一次相似影片请求（失败纯隐藏，不阻塞右栏）
+        requestSimilarIfNeeded();
         resolveBindingsThenMatch();
     }
 
@@ -176,6 +192,22 @@ public class WorkDetailActivity extends BaseActivity {
         tvChannelEmpty = findViewById(R.id.tvChannelEmpty);
         pbChannelLoading = findViewById(R.id.pbChannelLoading);
         rvChannels = findViewById(R.id.rvChannels);
+        llSimilar = findViewById(R.id.llSimilar);
+        rvSimilar = findViewById(R.id.rvSimilar);
+
+        rvSimilar.setHasFixedSize(true);
+        // Top10 两行定高，不嵌套滚动，不挤占右栏片源
+        rvSimilar.setNestedScrollingEnabled(false);
+        rvSimilar.setLayoutManager(new V7GridLayoutManager(mContext, SimilarGridAdapter.COLUMNS));
+        similarAdapter = new SimilarGridAdapter();
+        similarAdapter.setListener(new SimilarGridAdapter.Listener() {
+            @Override
+            public void onSimilarClick(SimilarCard card) {
+                if (destroyed || isFinishing()) return;
+                WorkEntry.openFromSimilar(mContext, card, WorkEntry.FROM_SIMILAR);
+            }
+        });
+        rvSimilar.setAdapter(similarAdapter);
 
         rvChannels.setHasFixedSize(false);
         rvChannels.setLayoutManager(new V7LinearLayoutManager(mContext, 1, false));
@@ -550,9 +582,27 @@ public class WorkDetailActivity extends BaseActivity {
     private void linkFocusChain() {
         if (tvOverview != null) tvOverview.setNextFocusDownId(View.NO_ID);
         if (rvChannels != null) rvChannels.setNextFocusLeftId(View.NO_ID);
-        if (tvOverview == null || rvChannels == null || creditRows.isEmpty()) return;
+        // v3.1.36：相似影片 GONE 时完全保持既有焦点链，不触碰 rvSimilar
+        if (rvSimilar != null) {
+            rvSimilar.setNextFocusUpId(View.NO_ID);
+            rvSimilar.setNextFocusDownId(View.NO_ID);
+            rvSimilar.setNextFocusLeftId(View.NO_ID);
+            rvSimilar.setNextFocusRightId(View.NO_ID);
+        }
+        boolean similarVisible = llSimilar != null && llSimilar.getVisibility() == View.VISIBLE
+                && rvSimilar != null && similarAdapter != null && !similarAdapter.getData().isEmpty();
+        if (tvOverview == null || rvChannels == null) return;
+        if (creditRows.isEmpty()) {
+            if (similarVisible) {
+                rvSimilar.setNextFocusUpId(R.id.tvOverview);
+                rvSimilar.setNextFocusDownId(R.id.rvChannels);
+                rvSimilar.setNextFocusRightId(R.id.rvChannels);
+            }
+            return;
+        }
 
         final int rows = creditRows.size();
+        int lastDownId = similarVisible ? R.id.rvSimilar : R.id.rvChannels;
         for (int r = 0; r < rows; r++) {
             List<View> row = creditRows.get(r);
             if (row == null || row.isEmpty()) continue;
@@ -568,7 +618,8 @@ public class WorkDetailActivity extends BaseActivity {
                     chip.setNextFocusUpId(up.get(Math.min(i, up.size() - 1)).getId());
                 }
                 if (down == null || down.isEmpty()) {
-                    chip.setNextFocusDownId(R.id.rvChannels);
+                    // 末行 ↓：相似影片可见时指向 rvSimilar，否则保持原 rvChannels
+                    chip.setNextFocusDownId(lastDownId);
                 } else {
                     chip.setNextFocusDownId(down.get(Math.min(i, down.size() - 1)).getId());
                 }
@@ -579,6 +630,17 @@ public class WorkDetailActivity extends BaseActivity {
         if (firstChip != null) {
             tvOverview.setNextFocusDownId(firstChip.getId());
             rvChannels.setNextFocusLeftId(firstChip.getId());
+        }
+        if (similarVisible) {
+            // 相似影片 ↑ → 末行人名标签；↓ / → → rvChannels
+            List<View> lastRow = creditRows.get(rows - 1);
+            if (lastRow != null && !lastRow.isEmpty()) {
+                rvSimilar.setNextFocusUpId(lastRow.get(0).getId());
+            } else {
+                rvSimilar.setNextFocusUpId(R.id.tvOverview);
+            }
+            rvSimilar.setNextFocusDownId(R.id.rvChannels);
+            rvSimilar.setNextFocusRightId(R.id.rvChannels);
         }
     }
 
@@ -905,6 +967,8 @@ public class WorkDetailActivity extends BaseActivity {
                 if (reconciled == null) return;
                 meta = reconciled;
                 renderMeta(meta);
+                // v3.1.36：reconcileMeta 通过后，身份若就绪则发一次相似影片请求（去重）
+                requestSimilarIfNeeded();
                 // 审查 I1：元数据给出更准确的片名时（含初始标题为空的情况），
                 // 只要右栏还只有 seed 条目就用新片名再匹配一次
                 // v3.1.19：带季条目比较/匹配都用带季标题（matchTitle）
@@ -932,6 +996,64 @@ public class WorkDetailActivity extends BaseActivity {
                 renderMeta(meta);
             }
         });
+    }
+
+    // ---------------- v3.1.36：相似影片（后端预计算 Top10，端上零计算零筛选） ----------------
+
+    /**
+     * 身份就绪即查询一次后端相似表；{@code signedId = movie ? tmdbId : -tmdbId}。
+     * 用 {@link #similarRequested} / {@link #lastSimilarIdentity} 去重，身份变化或 onDestroy 时
+     * {@code ++similarGeneration} 作废在途回调。
+     */
+    private void requestSimilarIfNeeded() {
+        if (destroyed || isFinishing() || meta == null
+                || meta.tmdbId <= 0 || !meta.hasMediaType()) return;
+        final long signedId = "movie".equals(meta.mediaType) ? meta.tmdbId : -meta.tmdbId;
+        final String identity = signedId + "|" + SimilarEndpoints.LANG;
+        if (similarRequested && identity.equals(lastSimilarIdentity)) return;
+
+        ++similarGeneration;
+        // v3.1.36 审查 L3：作废在途相似请求与主线程投递，避免销毁/换身份后仍持有 Callback
+        SimilarRepository.cancel();
+        hideSimilarSection();
+        similarRequested = true;
+        lastSimilarIdentity = identity;
+        final int gen = similarGeneration;
+        SimilarRepository.load(signedId, SimilarEndpoints.LANG, new SimilarRepository.Callback() {
+            @Override
+            public void onResult(List<SimilarCard> cards, boolean ready) {
+                if (destroyed || isFinishing() || gen != similarGeneration) return;
+                if (!ready || cards == null || cards.isEmpty()) {
+                    // 404 / ready:false / 断网 / 非 JSON / 空列表：纯隐藏，无 Toast/错误框/空态占高
+                    hideSimilarSection();
+                    return;
+                }
+                if (rvSimilar == null || llSimilar == null || similarAdapter == null) return;
+                // 异步回包只 setNewData + rememberAnchor + restoreAnchor，绝不 requestFocus
+                View focused = rvSimilar.findFocus();
+                int pos = focused != null ? FocusAnchor.positionOf(rvSimilar, focused)
+                        : (rvSimilar instanceof TvRecyclerView
+                        ? ((TvRecyclerView) rvSimilar).getSelectedPosition() : -1);
+                String key = pos >= 0 && pos < similarAdapter.getData().size()
+                        ? similarAdapter.getData().get(pos).anchorKey() : null;
+                FocusCoordinator.rememberAnchor(rvSimilar, pos, key, rvSimilar.hasFocus());
+                similarAdapter.setNewData(cards);
+                llSimilar.setVisibility(View.VISIBLE);
+                linkFocusChain();
+                FocusCoordinator.restoreAnchor(rvSimilar);
+            }
+        });
+    }
+
+    /** 降级 / 身份变化：隐藏整块相似区（XML 默认 gone，不占高）并恢复既有焦点链。 */
+    private void hideSimilarSection() {
+        if (llSimilar != null && llSimilar.getVisibility() != View.GONE) {
+            llSimilar.setVisibility(View.GONE);
+        }
+        if (similarAdapter != null && !similarAdapter.getData().isEmpty()) {
+            similarAdapter.setNewData(new ArrayList<SimilarCard>());
+        }
+        linkFocusChain();
     }
 
     // ---------------- 右栏片源列表 ----------------
@@ -1714,6 +1836,9 @@ public class WorkDetailActivity extends BaseActivity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        // v3.1.36：作废在途相似影片回包，并解除主线程 Message 对 Callback→Activity 的强引用
+        similarGeneration++;
+        SimilarRepository.cancel();
         // v3.1.4：屏蔽在途人物反查回调
         personLookupSeq++;
         // 审查 S3：取消正在进行的频道匹配，注销观察者并清理超时
@@ -1733,13 +1858,16 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     /**
-     * v3.1.17：右栏列表按 ← 回左栏（兜底）。RecyclerView 在自身内部做焦点查找时不会沿用到
-     * 父级（rvChannels）的 nextFocusLeftId，故这里补一层：
+     * v3.1.17：右栏列表按 ← 回左栏（兜底）；v3.1.36：相似影片卡片按 → 回右栏 rvChannels（兜底）。
+     * RecyclerView 在自身内部做焦点查找时不会沿用到父级（rvChannels / rvSimilar）的
+     * nextFocus*Id，故这里补一层：
      * <ul>
      *   <li>仅 ACTION_DOWN 且 {@code repeatCount == 0}（避免长按连发反复抢焦点）；</li>
-     *   <li>仅当焦点确实落在右栏列表时生效；</li>
-     *   <li>目标取「就近」人名标签（与当前右栏焦点垂直中心最接近者，见 {@link #nearestCreditChip(View)}）；</li>
-     *   <li>只有真的存在可聚焦标签且 requestFocus 成功才消费事件，否则交回系统默认处理。</li>
+     *   <li>← 仅当焦点确实落在右栏列表时生效；目标取「就近」人名标签
+     *       （与当前右栏焦点垂直中心最接近者，见 {@link #nearestCreditChip(View)}）；</li>
+     *   <li>→ 仅当相似区 VISIBLE 且焦点落在 rvSimilar（自身或子卡片）时生效；
+     *       llSimilar GONE 时完全不介入既有焦点链；</li>
+     *   <li>只有 requestFocus 成功才消费事件，否则交回系统默认处理。</li>
      * </ul>
      */
     @Override
@@ -1750,6 +1878,16 @@ public class WorkDetailActivity extends BaseActivity {
                 && focusInChannelList()) {
             View target = nearestCreditChip(currentFocusView());
             if (target != null && target.requestFocus()) return true;
+        }
+        // v3.1.36：相似卡片按 RIGHT → 右栏 rvChannels（子项不沿用父级 nextFocusRightId）
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0
+                && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT
+                && llSimilar != null && llSimilar.getVisibility() == View.VISIBLE
+                // ViewGroup.hasFocus() 已含子项焦点；再并 findFocus() 做防御，确保子卡片持焦时必命中
+                && rvSimilar != null && (rvSimilar.hasFocus() || rvSimilar.findFocus() != null)
+                && rvChannels != null && rvChannels.requestFocus()) {
+            return true;
         }
         // v3.1.32：长按菜单键（首个重复事件）→ 重测全部不可用/未确认片源
         if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_MENU

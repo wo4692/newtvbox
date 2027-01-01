@@ -18,6 +18,7 @@ import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.model.PinWork;
 import com.github.tvbox.osc.pin.person.TmdbCredit;
 import com.github.tvbox.osc.pin.search.TmdbVideoItem;
+import com.github.tvbox.osc.pin.similar.SimilarCard;
 import com.github.tvbox.osc.pin.ui.WorkDetailActivity;
 import com.github.tvbox.osc.util.SeasonTitle;
 
@@ -75,6 +76,8 @@ public final class WorkEntry {
     public static final String FROM_HISTORY = "history";
     public static final String FROM_PIN = "pin";
     public static final String FROM_PERSON = "person";
+    /** v3.1.36：简介页「相似影片」卡片跳转来源。 */
+    public static final String FROM_SIMILAR = "similar";
 
     private WorkEntry() {
     }
@@ -275,6 +278,45 @@ public final class WorkEntry {
                         }
                         start(c, b);
                         if (onOpened != null) onOpened.run();
+                    }
+                });
+            }
+        });
+    }
+
+    /**
+     * v3.1.36 相似影片卡片跳转：仅按 {@code abs(id) + work_type} 直达对应简介页。
+     *
+     * <p>身份一律以卡片为准（{@link #WD_TMDB_ID} / {@link #WD_MEDIA_TYPE} / {@link #WD_WORK_TYPE}），
+     * 绝不写任何 seed extras，绝不按名称猜身份；沿用 {@link #openFromTmdbResult} 的
+     * {@link LocalLibrary#findByTmdbId(long, String)} + 年份 ±1 才补 {@link #WD_PIN_ID}
+     * （{@link PinConfig#LIB_IO} + {@code activityAlive}），保住收藏/进度/绑定而不替换身份。</p>
+     */
+    public static void openFromSimilar(final Context c, final SimilarCard card, final String from) {
+        if (c == null || card == null || card.tmdbId <= 0) return;
+        final String mediaType = card.mediaType();
+        if (TextUtils.isEmpty(mediaType)) return;
+        PinConfig.LIB_IO.execute(new Runnable() {
+            @Override
+            public void run() {
+                final LocalWork local = LocalLibrary.findByTmdbId(card.tmdbId, mediaType);
+                PinConfig.MAIN.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!activityAlive(c)) return;
+                        Bundle b = new Bundle();
+                        boolean pinYearOk = local != null && local.year > 0 && card.year > 0
+                                && Math.abs((long) local.year - (long) card.year) <= 1;
+                        b.putLong(WD_PIN_ID, pinYearOk ? local.id : 0L);
+                        b.putLong(WD_TMDB_ID, card.tmdbId);
+                        b.putString(WD_MEDIA_TYPE, mediaType);
+                        b.putString(WD_TITLE, safe(card.displayTitle()));
+                        b.putString(WD_TITLE_ORIG, safe(card.titleOrig));
+                        b.putInt(WD_YEAR, card.year);
+                        b.putString(WD_POSTER, PosterResolver.normalizePath(card.poster));
+                        b.putString(WD_WORK_TYPE, safe(card.workType));
+                        b.putString(WD_FROM, from == null ? FROM_SIMILAR : from);
+                        start(c, b);
                     }
                 });
             }
