@@ -1279,10 +1279,8 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     /**
-     * v3.1.42：条目「原样立即入列」（不改原有排序/去重/置顶语义、不阻塞列表与点击），
-     * 再异步做健康检测：<b>永不移除/折叠</b>，结果只用于排序下沉与原因提示。
-     * 入列前带上作品身份锚点（片名/年份/类型/季号），供首源详情二次校验
-     * （strong 仅下沉+提示，soft 只写 Note 提示）。
+     * v3.1.43：条目「原样立即入列」（严格按频道管理显示源顺序、不阻塞列表与点击），
+     * 不再做健康探测/测速；入列前带上作品身份锚点（片名/年份/类型/季号）供详情防错片校验。
      */
     private void addChannelEntry(ChannelEntry entry) {
         if (entry == null) return;
@@ -1344,7 +1342,7 @@ public class WorkDetailActivity extends BaseActivity {
                 return;
             }
         }
-        // 其余按三级初始顺序插入：seed(0) → 云盘(1) → 其余(2)，同级按用户源顺序稳定插入
+        // v3.1.43：其余严格按频道管理显示源顺序稳定插入（seed 置顶，其它同档）
         LinkedHashMap<String, Integer> rank = new LinkedHashMap<>();
         List<SourceBean> visible = SourceManager.getVisibleSources();
         if (visible != null) {
@@ -1379,11 +1377,9 @@ public class WorkDetailActivity extends BaseActivity {
         if (!currentFocusValid()) focusFirstChannel();
     }
 
-    /** v3.1.40：初始插入档位 —— seed 0 / 云盘 1 / 其余 2（同级按配置源序）。 */
+    /** v3.1.43：初始插入档位 —— seed 0 / 其余统一 1（严格按频道管理显示源顺序）。 */
     private static int initialChannelTier(ChannelEntry entry) {
-        if (entry == null) return 2;
-        if (entry.seed) return 0;
-        return PlayPathResolver.isCloud(entry) ? 1 : 2;
+        return (entry != null && entry.seed) ? 0 : 1;
     }
 
     private static int sourceRank(LinkedHashMap<String, Integer> rank, String sourceKey) {
@@ -1401,38 +1397,10 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     /**
-     * 启动/加入一条健康检测。
-     *
-     * <p>命中进程内缓存（TTL 内）直接回注，不重复打真实接口；{@code force=true}（重测）忽略 TTL。</p>
+     * v3.1.43：片源健康探测与测速已停用（保留方法签名兼容调用点，以后有时间再恢复），
+     * 不提交任何探测任务、不发任何网络请求、不产出任何健康状态。
      */
     private void enqueueHealthCheck(final ChannelEntry entry, boolean force) {
-        if (entry == null || destroyed || healthTester == null) return;
-        final String key = channelKey(entry);
-        if (TextUtils.isEmpty(key) || "|".equals(key)) return;
-        if (!force) {
-            SourceHealth cached = SourceHealthTester.cached(key);
-            if (cached != null && cached.isSettled()) {
-                // 与检测完成走同一条回注路径（只标状态与原因，永不移除条目）
-                applyHealth(key, cached);
-                // v3.1.40：缓存全命中路径没有异步任务，延迟 300ms 触发一次空闲排序
-                scheduleResort(300L);
-                return;
-            }
-        }
-        cancelHealth(entry);
-        if (force) resortedForMatch = false; // 重测后允许空闲再排一次
-        entry.demoted = false;
-        entry.healthState = SourceHealth.TESTING;
-        entry.healthReason = "";
-        refreshHealthRow(entry);
-        healthSessions.put(key, healthTester.enqueue(key, entry, force, new SourceHealthTester.Callback() {
-            @Override
-            public void onHealth(String k, SourceHealth h) {
-                if (destroyed || isFinishing()) return;
-                healthSessions.remove(k);
-                applyHealth(k, h);
-            }
-        }));
     }
 
     /**
@@ -1510,11 +1478,11 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     /**
-     * v3.1.42：可见段（seed 之后全部条目）稳定重排一次：
-     * seed0 / 云盘(1) / 直链OK（按 speedTier 降序，再按源序）/ 解析型OK / 待测 / 其余与失败下沉末尾。
+     * v3.1.43：可见段（seed 之后全部条目）稳定重排一次——仅 seed 置顶，其余严格按
+     * 频道管理显示源顺序（同档按 orderIdx 稳定），不打乱用户排序。
      *
-     * <p>仅在「匹配已结束且健康检测队列空闲」时执行一次（{@link #resortedForMatch}），
-     * 不与 {@link #addChannelEntryInternal} 的增量插入互相覆盖；<b>无折叠行、无条目移除</b>，
+     * <p>仅在匹配已结束时执行一次（{@link #resortedForMatch}），不与
+     * {@link #addChannelEntryInternal} 的增量插入互相覆盖；<b>无折叠行、无条目移除</b>，
      * 排序后按 {@link FocusCoordinator} 锚点保焦，不抢焦点。</p>
      */
     private void resortChannelsOnce() {
@@ -1535,12 +1503,6 @@ public class WorkDetailActivity extends BaseActivity {
                 int ra = resortRank(a);
                 int rb = resortRank(b);
                 if (ra != rb) return ra - rb;
-                if (ra == 2) {
-                    // 直链 OK：速度档降序（快 → 中 → 慢 → 未测速）
-                    int sa = a == null ? SourceHealth.TIER_NONE : a.speedTier;
-                    int sb = b == null ? SourceHealth.TIER_NONE : b.speedTier;
-                    if (sa != sb) return sb - sa;
-                }
                 Integer oa = orderIdx.get(a);
                 Integer ob = orderIdx.get(b);
                 return (oa == null ? 0 : oa.intValue()) - (ob == null ? 0 : ob.intValue());
@@ -1560,20 +1522,9 @@ public class WorkDetailActivity extends BaseActivity {
         FocusCoordinator.restoreAnchor(rvChannels);
     }
 
-    /**
-     * v3.1.42 排序档位（同档按配置源序；全部条目始终可见）：
-     * 0 seed / 1 云盘 / 2 非云盘直链 OK / 3 解析型 OK / 4 待测 / 5 未验证 / 6 确凿失败。
-     */
+    /** v3.1.43：仅 seed 置顶(0)，其余统一 1，同档按频道管理顺序稳定排列。 */
     private static int resortRank(ChannelEntry e) {
-        if (e == null) return 6;
-        if (e.seed) return 0;
-        if (PlayPathResolver.isCloud(e)) return 1;
-        if (e.healthState == SourceHealth.FAILED) return 6;
-        if (e.healthState == SourceHealth.UNVERIFIED) return 5;
-        if (e.healthState == SourceHealth.OK) {
-            return "direct".equals(e.playKind) ? 2 : 3;
-        }
-        return 4;
+        return (e != null && e.seed) ? 0 : 1;
     }
 
     private void cancelHealth(ChannelEntry entry) {
@@ -1588,17 +1539,10 @@ public class WorkDetailActivity extends BaseActivity {
         enqueueHealthCheck(entry, true);
     }
 
-    /** 重测所有未通过/未验证片源（均在可见列表），返回本次重测条数；长按 MENU 触发。 */
+    /** v3.1.43：长按 MENU 不再触发健康探测，仅提示用户自行调整频道顺序。 */
     private int retestAllFailed() {
-        List<ChannelEntry> targets = new ArrayList<ChannelEntry>();
-        for (ChannelEntry e : channelAdapter.getData()) {
-            if (e == null) continue;
-            if (e.healthState == SourceHealth.FAILED || e.healthState == SourceHealth.UNVERIFIED) {
-                targets.add(e);
-            }
-        }
-        for (ChannelEntry e : targets) enqueueHealthCheck(e, true);
-        return targets.size();
+        Toast.makeText(mContext, "片源检测已停用，可在频道管理中调整顺序", Toast.LENGTH_SHORT).show();
+        return 0;
     }
 
     /** 注脚展示用原因：FAILED/UNVERIFIED 展示具体原因；OK 且非云盘直链展示测速档词；其余空。 */
@@ -1999,17 +1943,10 @@ public class WorkDetailActivity extends BaseActivity {
                 && rvChannels != null && rvChannels.requestFocus()) {
             return true;
         }
-        // v3.1.32：长按菜单键（首个重复事件）→ 重测全部不可用片源
+        // v3.1.43：长按菜单键（首个重复事件）→ 提示片源检测已停用，不发起探测
         if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_MENU
                 && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 1) {
-            int n = retestAllFailed();
-            if (n > 0) {
-                Toast.makeText(mContext, getString(R.string.pin_health_retest_tip, n),
-                        Toast.LENGTH_SHORT).show();
-            } else {
-                Toast.makeText(mContext, getString(R.string.pin_health_retest_none),
-                        Toast.LENGTH_SHORT).show();
-            }
+            retestAllFailed();
             return true;
         }
         return super.dispatchKeyEvent(event);

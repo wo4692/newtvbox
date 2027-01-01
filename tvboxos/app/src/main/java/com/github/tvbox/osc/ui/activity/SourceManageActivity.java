@@ -28,12 +28,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 频道管理（左栏数据源）：显示/移出到「不常用频道」/恢复/自定义排序/云盘标记。
+ * 频道管理（左栏数据源）：显示/移到不常用频道列表/恢复/自定义排序/云盘标记。
  * 全程遥控器方向键+确定键可操作。
  */
 public class SourceManageActivity extends BaseActivity {
 
-    /** 操作项下标：0 设为首页 / 1 上移 / 2 下移 / 3 移出 / 4 绑定（可选）。 */
+    /** 操作项下标：0 设为首页 / 1 上移 / 2 下移 / 3 移到不常用频道列表 / 4 绑定（可选）。 */
     private static final int OP_MOVE_UP = 1;
     private static final int OP_MOVE_DOWN = 2;
 
@@ -149,7 +149,7 @@ public class SourceManageActivity extends BaseActivity {
                 Toast.makeText(SourceManageActivity.this, moved ? "已下移" : "已到底部", Toast.LENGTH_SHORT).show();
             }
         });
-        ops.add("移出到「不常用频道」");
+        ops.add("移到「不常用频道」列表");
         actions.add(new Runnable() {
             @Override
             public void run() {
@@ -159,7 +159,7 @@ public class SourceManageActivity extends BaseActivity {
                 }
                 boolean isHome = bean.getKey() != null && bean.getKey().equals(ApiConfig.get().getHomeSourceBean().getKey());
                 SourceManager.hide(bean.getKey());
-                Toast.makeText(SourceManageActivity.this, "已移入不常用频道：" + bean.getName(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(SourceManageActivity.this, "已移到不常用频道列表：" + bean.getName(), Toast.LENGTH_SHORT).show();
                 if (isHome) {
                     Toast.makeText(SourceManageActivity.this, "首页已自动切换为：" + ApiConfig.get().getHomeSourceBean().getName(), Toast.LENGTH_SHORT).show();
                 }
