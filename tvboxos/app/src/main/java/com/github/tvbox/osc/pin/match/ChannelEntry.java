@@ -52,6 +52,11 @@ public final class ChannelEntry implements Serializable {
     public transient int workYear;
     public transient String workType = "";
     public transient int workSeason;
+    /**
+     * v3.1.40：详情二次校验 soft 提示写入 {@link #note} 前的原备注备份（null = 尚未借用 note）。
+     * <b>仅内存</b>（transient，不序列化、不落盘、不写绑定表）；soft 消失时用它恢复原备注。
+     */
+    public transient String noteOrigin;
 
     public String displayName() {
         return sourceName == null || sourceName.isEmpty() ? sourceKey : sourceName;

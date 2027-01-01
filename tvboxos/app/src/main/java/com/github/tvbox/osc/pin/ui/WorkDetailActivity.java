@@ -1805,19 +1805,24 @@ public class WorkDetailActivity extends BaseActivity {
 
     /**
      * v3.1.40 X1：把详情二次校验的 soft 提示写进既有 {@link ChannelEntry#note}
-     * （仅提示、不折叠、不影响健康状态/速度档）；soft 消失时清掉自身写入的提示，不覆盖匹配器文案。
+     * （仅提示、不折叠、不影响健康状态/速度档）。
+     *
+     * <p>借用 note 前先用 {@link ChannelEntry#noteOrigin} 备份原备注（如「带入片源」「已绑定」/
+     * 源自带 note），重复写入保持备份不变；soft 消失时用备份恢复并清空备份，不丢失原备注。</p>
      */
     private static void applyDetailSoftNote(ChannelEntry target, String soft) {
         if (target == null) return;
         String s = soft == null ? "" : soft.trim();
         if (!TextUtils.isEmpty(s)) {
+            if (target.noteOrigin == null) {
+                target.noteOrigin = target.note == null ? "" : target.note;
+            }
             target.note = s;
             return;
         }
-        String note = target.note == null ? "" : target.note;
-        if (note.startsWith("片名不符") || note.startsWith("年份不符") || note.startsWith("类型不符")) {
-            target.note = "";
-        }
+        if (target.noteOrigin == null) return;
+        target.note = target.noteOrigin;
+        target.noteOrigin = null;
     }
 
     /** 测速档文案（快 / 中 / 慢 / 空），使用 strings 资源便于统一改文案。 */
