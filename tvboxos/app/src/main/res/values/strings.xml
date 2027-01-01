@@ -47,4 +47,9 @@
     <string name="new_tvbox_info_version">版本：%1$s</string>
     <string name="new_tvbox_info_features">功能说明：提供影视分类筛选、全站搜索、影人关联（演员 / 导演）、收藏与观看历史等本地化浏览能力，交互针对电视遥控器与鼠标优化。</string>
     <string name="new_tvbox_info_statement">声明：本应用仅供非商业学习交流使用，不支持任何盗版链接行为，不提供任何播放源接口、订阅地址或网络端口，与其它 TVBox 客户端及配置仓库无关联。</string>
+
+    <!-- v3.1.31：自有首页与外源榜浏览 -->
+    <string name="own_home_title">片单 | NEWTVBOX</string>
+    <string name="own_external_search_tip">已按片名搜索，请选择对应条目</string>
+    <string name="own_no_source_tip">未配置播放源，连续单击首页标题 8 次打开设置</string>
 </resources>

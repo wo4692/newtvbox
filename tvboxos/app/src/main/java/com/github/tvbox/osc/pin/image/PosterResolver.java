@@ -1,11 +1,13 @@
 package com.github.tvbox.osc.pin.image;
 
+import android.net.Uri;
 import android.text.TextUtils;
 import android.widget.ImageView;
 
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.util.ImgUtil;
 
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -60,6 +62,31 @@ public final class PosterResolver {
         if (m.find()) return PinConfig.IMG_POSTER_HD + m.group(2);
         if (s.startsWith("/") && !s.startsWith("//") && !s.contains("?")) {
             return PinConfig.IMG_POSTER_HD + s;
+        }
+        return s;
+    }
+
+    /**
+     * 审查 #9：外源榜 {@code poster_url} 收敛，仅放行合法 http(s) 绝对地址、
+     * {@code data:image/*}、工程既有 {@code proxy://} / {@code /proxy?} 与 {@code @Headers=} 形式；
+     * 拒绝 javascript:/file:/协议相对 URL、空白/控制字符与非法 host，避免原样喂给 Glide。
+     */
+    public static String normalizeExternalPoster(String raw) {
+        if (TextUtils.isEmpty(raw)) return "";
+        String s = raw.trim();
+        if (s.startsWith("data:image/")) return s;
+        String head = s.split("@", 2)[0].trim();
+        if (hasEmptyProxyImgParam(head)) return "";
+        if (head.startsWith("proxy://") || head.startsWith("/proxy?")) return s;
+        if (head.startsWith("//")) return "";
+        String lower = head.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return "";
+        if (head.contains(" ") || head.contains("\r") || head.contains("\n")) return "";
+        try {
+            Uri uri = Uri.parse(head);
+            if (TextUtils.isEmpty(uri.getHost())) return "";
+        } catch (Throwable ignored) {
+            return "";
         }
         return s;
     }
