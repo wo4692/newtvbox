@@ -29,9 +29,10 @@
     <string name="update_check_failed">无法检查更新</string>
     <string name="update_install_hint">可用电脑在本仓库 Releases 下载 APK 后 U 盘安装；不会自动下载或安装。</string>
 
-    <!-- v3.1.32：右栏片源健康检测（先测后入列：只标状态/折叠不可用，本地库不落任何 URL） -->
+    <!-- v3.1.42：右栏片源健康检测（永不折叠隐藏：只排序下沉 + 原因提示，本地库不落任何 URL） -->
     <string name="pin_health_testing">检测中</string>
-    <string name="pin_health_unavailable">不可用</string>
+    <string name="pin_health_unavailable">探测未通过</string>
+    <string name="pin_health_unverified">未验证</string>
     <string name="pin_health_speed_fast">快</string>
     <string name="pin_health_speed_mid">中</string>
     <string name="pin_health_speed_slow">慢</string>

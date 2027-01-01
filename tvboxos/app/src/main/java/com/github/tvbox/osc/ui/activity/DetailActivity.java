@@ -1170,28 +1170,26 @@ public class DetailActivity extends BaseActivity {
                     if((mVideo.pic==null || mVideo.pic.isEmpty()) && !vod_picture.isEmpty()){
                         mVideo.pic=vod_picture;
                     }
-                    // v3.1.40 D/X1：首源详情二次校验 —— 分级处置（strong 判不可用 / soft 仅单项片名不符）
+                    // v3.1.42：首源详情二次校验 —— 仅 strong（≥2 项矛盾）拦截自动起播/提示；
+                    // soft（单项矛盾）一律放行、不提示，避免误杀新片/译名/动画电影
                     // 仅首源详情判定（originSourceKey 相同且非兜底候选）：换源/兜底换源后不拦
                     detailAbnormal = false;
                     if (!fallbackResult && !TextUtils.isEmpty(originSourceKey)
                             && TextUtils.equals(originSourceKey, sourceKey)) {
                         DetailCheck.Mismatch bad = DetailCheck.check(mVideo, canonAnchorTitle,
                                 canonAnchorYear, canonMediaType, canonSeason);
-                        if (bad != null) {
+                        if (bad != null && bad.strong) {
                             if (strictOriginalSource) {
-                                // strict：strong 拦截退出；soft 放行（用户已明确续播该源，不因单项软告警退出）
-                                if (bad.strong) {
-                                    resetDetailFallback();
-                                    Toast.makeText(DetailActivity.this, "原片源暂不可用，请稍后重试", Toast.LENGTH_SHORT).show();
-                                    finish();
-                                    return;
-                                }
-                            } else {
-                                // 非 strict：strong/soft 均提示并拦自动起播（保留手动播放）
-                                detailAbnormal = true;
-                                Toast.makeText(DetailActivity.this,
-                                        getString(R.string.detail_source_abnormal, bad.reason), Toast.LENGTH_SHORT).show();
+                                // strict：strong 拦截退出（soft 已放行）
+                                resetDetailFallback();
+                                Toast.makeText(DetailActivity.this, "原片源暂不可用，请稍后重试", Toast.LENGTH_SHORT).show();
+                                finish();
+                                return;
                             }
+                            // 非 strict：仅 strong 提示并拦自动起播（保留手动播放）
+                            detailAbnormal = true;
+                            Toast.makeText(DetailActivity.this,
+                                    getString(R.string.detail_source_abnormal, bad.reason), Toast.LENGTH_SHORT).show();
                         }
                     }
                     vodInfo = new VodInfo();

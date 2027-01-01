@@ -29,17 +29,21 @@ public final class ChannelEntry implements Serializable {
     public int score;
 
     /**
-     * v3.1.32：片源健康度状态（{@link com.github.tvbox.osc.pin.health.SourceHealth} 的
-     * PENDING/TESTING/OK/FAILED/UNKNOWN）。<b>仅内存</b>（transient，不序列化、不落盘、不写绑定表）。
+     * v3.1.42：片源健康度状态（{@link com.github.tvbox.osc.pin.health.SourceHealth} 的
+     * PENDING/TESTING/OK/FAILED/UNVERIFIED）。<b>仅内存</b>（transient，不序列化、不落盘、不写绑定表），
+     * 仅用于排序与提示，绝不控制可见性。
      */
     public transient int healthState = com.github.tvbox.osc.pin.health.SourceHealth.PENDING;
-    /** v3.1.32：健康度展示原因（如「地址不存在(404)」）；OK/TESTING 为空串。 */
+    /** v3.1.42：健康度展示原因（如「地址不存在(404)」「未验证（云盘私有协议）」）；OK/TESTING 为空串。 */
     public transient String healthReason = "";
-    /** v3.1.32：右栏「已折叠 N 个不可用片源」折叠行标记（不对应真实片源）。 */
+    /** @deprecated v3.1.42 起不再产出折叠行，保留 transient 字段兼容旧引用。 */
+    @Deprecated
     public transient boolean foldRow;
-    /** v3.1.32：折叠行折叠的不可用片源数量。 */
+    /** @deprecated v3.1.42 起不再产出折叠行，保留 transient 字段兼容旧引用。 */
+    @Deprecated
     public transient int foldCount;
-    /** v3.1.32：不可用但已被展开置灰显示（点击只重测该条，不进入播放/不写绑定）。 */
+    /** @deprecated v3.1.42 起不再置灰拦截，所有条目恒常色可点播；保留 transient 字段兼容。 */
+    @Deprecated
     public transient boolean demoted;
 
     // ---------------- v3.1.40：健康检测/排序用内存字段（transient，不序列化不落盘） ----------------

@@ -20,12 +20,13 @@ import java.util.concurrent.TimeoutException;
  * {@code detailContent → 首个 flag 首集 → playerContent → url/parse/jx/playUrl/header}。
  *
  * <p>与 {@code PlayFragment} 保持同一口径：{@code header}/{@code headers} 两个字段都读、
- * {@code parse} 缺省为 "1"、{@code jx} 缺省为 "0"、{@code url} 为 JSON 数组时取首个 http(s) 项、
- * {@code msg} 非空即视为解析失败。</p>
+ * {@code parse} 缺省为 "1"、{@code jx} 缺省为 "0"、{@code url} 为 JSON 数组时取首个 http(s) 项；
+ * <b>v3.1.42：msg 不再非空即判死</b>——有可用 url/playUrl 或临时态文案时把 msg 作为 note 透传。</p>
  *
- * <p>v3.1.40 二态改造：只产出 {@link SourceHealth#OK} / {@link SourceHealth#FAILED}（或
- * {@code needProbe=true} 交直链探测）；首源详情先做 {@link DetailCheck} 身份二次校验；
- * 云盘永不做直链探测；被取消（InterruptedException）返回 null 不入库。</p>
+ * <p>v3.1.42 三态：{@link SourceHealth#OK} / {@link SourceHealth#FAILED}（仅确凿失败：
+ * 明确失效/容量 msg 或 DetailCheck strong）/ {@link SourceHealth#UNVERIFIED}（未验证，含超时/
+ * IO/空列表/私有协议/临时态，保留可见、排末尾、不缓存）；云盘永不做直链探测；
+ * 被取消（InterruptedException）返回 null 不入库。</p>
  */
 public final class PlayPathResolver {
 
@@ -62,8 +63,10 @@ public final class PlayPathResolver {
         public String cacheKey = "";
         /** v3.1.40：详情二次校验命中的原因（空串 = 未判不符）。 */
         public String detailMismatch = "";
-        /** v3.1.40 X1：soft 级（仅单项片名不符）提示文案 —— 不判 FAILED、不折叠，只作右栏提示。 */
+        /** v3.1.42：soft 提示文案 —— 不判 FAILED、不隐藏，只作右栏提示。 */
         public String detailSoft = "";
+        /** v3.1.42：解析 msg 的临时态透传提示（如「解析中/转存中」），仅作右栏提示。 */
+        public String note = "";
         /** v3.1.40：测速结论回填位（由 SourceHealthTester 填充）。 */
         public int speedKBps;
         public int speedTier = SourceHealth.TIER_NONE;
@@ -79,6 +82,8 @@ public final class PlayPathResolver {
         String url = "";
         String playUrl = "";
         String msg = "";
+        /** 非致命 msg 透传（如「解析中/转存中」），仅作右栏提示。 */
+        String note = "";
         boolean parse = true;
         boolean jx;
         boolean failed;
@@ -86,27 +91,39 @@ public final class PlayPathResolver {
 
         String reason() {
             if (TextUtils.isEmpty(msg)) return "解析失败";
-            // v3.1.40：云盘容量/空间/失效/过期类文案是用户最关心的失败原因，原样保留（截断防溢出）
-            if (isCapacityMsg(msg)) {
-                return msg.length() > 20 ? msg.substring(0, 20) : msg;
-            }
-            String m = msg.length() > 14 ? msg.substring(0, 14) : msg;
-            return "解析失败：" + m;
+            return trunc(msg, 20);
         }
 
-        private static boolean isCapacityMsg(String msg) {
+        /** 临时态文案：解析中/转存中/二次跳转等，一律不判死。 */
+        private static boolean isTemporaryMsg(String msg) {
             if (TextUtils.isEmpty(msg)) return false;
-            return msg.contains("容量") || msg.contains("空间不足") || msg.contains("超限")
-                    || msg.contains("失效") || msg.contains("过期") || msg.contains("配额")
-                    || msg.contains("已取消") || msg.contains("不存在");
+            String m = msg.toLowerCase(java.util.Locale.ROOT);
+            return m.contains("解析中") || m.contains("稍后") || m.contains("转存中")
+                    || m.contains("正在转存") || m.contains("等待") || m.contains("二次跳转")
+                    || m.contains("处理中") || m.contains("请稍候") || m.contains("生成中")
+                    || m.contains("获取中") || m.contains("排队") || m.contains("loading")
+                    || m.contains("pending") || m.contains("wait");
+        }
+
+        /** 确凿失败文案：仅容量不足/空间不足/失效/过期/超限等明确失败时计 FAILED。 */
+        private static boolean isDefiniteFailMsg(String msg) {
+            if (TextUtils.isEmpty(msg)) return false;
+            return msg.contains("容量不足") || msg.contains("容量已满") || msg.contains("空间不足")
+                    || msg.contains("空间不够") || msg.contains("超限") || msg.contains("失效")
+                    || msg.contains("过期") || msg.contains("配额") || msg.contains("已取消")
+                    || msg.contains("不存在") || msg.contains("已删除") || msg.contains("解析失败")
+                    || msg.contains("获取失败") || msg.contains("转存失败") || msg.contains("无权限")
+                    || msg.contains("无法访问");
+        }
+
+        private static String trunc(String s, int max) {
+            if (s == null) return "";
+            return s.length() > max ? s.substring(0, max) : s;
         }
 
         static Parsed of(JSONObject info) {
             Parsed p = new Parsed();
-            if (info == null) {
-                p.failed = true;
-                return p;
-            }
+            if (info == null) return p; // null 无证据 → UNVERIFIED，不判死
             p.msg = safe(info.optString("msg", "")).trim();
             p.playUrl = safe(info.optString("playUrl", "")).trim();
             p.url = extractUrl(info.opt("url"));
@@ -116,30 +133,43 @@ public final class PlayPathResolver {
             p.jx = "1".equals(jxRaw) || "true".equalsIgnoreCase(jxRaw);
             appendHeaders(p.header, info.opt("header"));
             appendHeaders(p.header, info.opt("headers"));
-            p.failed = !p.msg.isEmpty() || (p.url.isEmpty() && p.playUrl.isEmpty());
+            boolean hasUrl = !p.url.isEmpty() || !p.playUrl.isEmpty();
+            boolean definite = isDefiniteFailMsg(p.msg);
+            boolean temp = !definite && isTemporaryMsg(p.msg);
+            // v3.1.42：msg 非空但已拿到 url/playUrl，或属临时态 → 不判死，msg 转 note 提示
+            if (hasUrl || temp) {
+                p.note = trunc(p.msg, 20);
+            } else {
+                // 仅既无可用 url/playUrl 且 msg 明确表示确定失败才判 FAILED
+                p.failed = definite;
+            }
             return p;
         }
     }
 
+    /** 未验证结论：保留原因、下沉末尾、不缓存、不隐藏，交用户点击试播。 */
+    private static void unverified(Resolved out, String reason) {
+        out.state = SourceHealth.UNVERIFIED;
+        out.reason = reason == null || reason.isEmpty() ? "未验证" : reason;
+    }
+
     /**
-     * 走一遍「detail → play」解析链路（v3.1.40 二态：只产出 OK / FAILED，或 needProbe 交直链探测）。
+     * 走一遍「detail → play」解析链路（v3.1.42：OK / 确凿 FAILED / UNVERIFIED，或 needProbe）。
      *
-     * <p>首源详情先做 {@link DetailCheck} 身份二次校验：strong 判不可用；
-     * soft（仅单项片名不符）不判死、只把原因写进 {@link Resolved#detailSoft} 供右栏提示；
-     * 云盘永不置 {@code needProbe}；被取消（InterruptedException）返回 null（调用方不得入库）。</p>
+     * <p>首源详情先做 {@link DetailCheck} 身份二次校验：仅 strong（≥2 项矛盾）记 FAILED；
+     * soft 写进 {@link Resolved#detailSoft} 供右栏提示；云盘永不做直链探测；
+     * 被取消（InterruptedException）返回 null（调用方不得入库）。</p>
      */
     public static Resolved resolve(Channel ch, ChannelEntry entry) {
         Resolved out = new Resolved();
         if (entry == null) {
-            out.state = SourceHealth.FAILED;
-            out.reason = "缺少片源";
+            unverified(out, "缺少片源");
             return out;
         }
         boolean cloud = isCloud(entry);
         out.playKind = cloud ? "cloud" : "direct";
         if (ch == null) {
-            out.state = SourceHealth.FAILED;
-            out.reason = "缺少执行器";
+            unverified(out, "缺少执行器");
             return out;
         }
 
@@ -155,24 +185,20 @@ public final class PlayPathResolver {
                 Thread.currentThread().interrupt();
                 return null;
             } catch (TimeoutException te) {
-                out.state = SourceHealth.FAILED;
-                out.reason = "详情超时";
+                unverified(out, "详情超时");
                 return out;
             } catch (java.io.IOException ioe) {
-                out.state = SourceHealth.FAILED;
-                out.reason = "详情读取失败";
+                unverified(out, "详情读取失败");
                 return out;
             } catch (Throwable th) {
-                out.state = SourceHealth.FAILED;
-                out.reason = "详情解析失败";
+                unverified(out, "详情解析失败");
                 return out;
             }
             if (data != null && !TextUtils.isEmpty(data.msg)) {
                 String m = data.msg.trim();
                 lastMsg = m.length() > 8 ? m.substring(0, 8) : m;
             }
-            // v3.1.40 X1：首源详情二次校验 —— strong 判不可用；soft（仅单项片名不符）
-            // 不判死、不折叠，只把原因带回右栏提示（Note 展示），继续走正常解析链路
+            // v3.1.42：仅 strong（≥2 项矛盾）判确凿失败；soft（单项）只写 Note 提示，继续解析
             DetailCheck.Mismatch mm = firstMismatch(data, entry);
             if (mm != null) {
                 if (mm.strong) {
@@ -187,8 +213,8 @@ public final class PlayPathResolver {
             if (pick != null) break;
         }
         if (pick == null) {
-            out.state = SourceHealth.FAILED;
-            out.reason = TextUtils.isEmpty(lastMsg) ? "未取到播放地址" : ("未取到播放地址：" + lastMsg);
+            // 连续 2 次空 videoList：证据不足，不判死
+            unverified(out, TextUtils.isEmpty(lastMsg) ? "未取到播放地址" : ("未取到播放地址：" + lastMsg));
             return out;
         }
         out.flag = pick.flag;
@@ -206,41 +232,42 @@ public final class PlayPathResolver {
                 Thread.currentThread().interrupt();
                 return null;
             } catch (TimeoutException te) {
-                out.state = SourceHealth.FAILED;
-                out.reason = "解析超时";
+                unverified(out, "解析超时");
                 return out;
             } catch (java.io.IOException ioe) {
-                out.state = SourceHealth.FAILED;
-                out.reason = "解析读取失败";
+                unverified(out, "解析读取失败");
                 return out;
             } catch (Throwable th) {
-                out.state = SourceHealth.FAILED;
-                out.reason = "解析异常";
+                unverified(out, "解析异常");
                 return out;
             }
             parsed = Parsed.of(info);
             if (!parsed.failed) break;
         }
         if (parsed == null || parsed.failed) {
-            out.state = SourceHealth.FAILED;
-            out.reason = parsed == null ? "解析失败" : parsed.reason();
+            if (parsed != null && parsed.failed) {
+                out.state = SourceHealth.FAILED; // 明确容量/失效/过期 msg
+                out.reason = parsed.reason();
+            } else {
+                unverified(out, parsed == null ? "解析失败" : "未取到播放地址");
+            }
             return out;
         }
         out.url = parsed.url;
         out.header = parsed.header;
+        out.note = parsed.note;
         out.m3u8 = HealthProbe.isM3u8Url(parsed.url);
 
         boolean parseLike = parsed.parse || parsed.jx || !TextUtils.isEmpty(parsed.playUrl);
 
         if (cloud) {
-            // v3.1.40：云盘永不置 needProbe —— 解析链路拿到合法 http 地址即判可用，非 http 协议判不可用
+            // v3.1.42：云盘永不探测；非 http（私有协议/二次跳转中间态）不判死，交用户点击试播
             out.playKind = "cloud";
             if (HealthProbe.isHttp(parsed.url) || HealthProbe.isHttp(parsed.playUrl)) {
                 out.state = SourceHealth.OK;
                 out.reason = "";
             } else {
-                out.state = SourceHealth.FAILED;
-                out.reason = "非直链协议";
+                unverified(out, "未验证（云盘私有协议）");
             }
             return out;
         }
@@ -251,16 +278,14 @@ public final class PlayPathResolver {
                 out.state = SourceHealth.OK;
                 out.reason = "";
             } else {
-                out.state = SourceHealth.FAILED;
-                out.reason = "解析结果无效";
+                unverified(out, "解析结果未验证");
             }
             return out;
         }
         if (!HealthProbe.isHttp(parsed.url)) {
-            // 非 http 协议（magnet:/ed2k:/thunder:///proxy:///data:）不走直链探测，直接判不可用
+            // 非 http（magnet:/ed2k:/thunder:///proxy:///data:）不探测、不判死，交播放器
             out.playKind = "direct";
-            out.state = SourceHealth.FAILED;
-            out.reason = "非直链协议";
+            unverified(out, "未验证（非直链协议）");
             return out;
         }
         out.playKind = "direct";

@@ -10,14 +10,14 @@ import java.util.Map;
  * <p><b>纯内存</b>：进程退出即失效，不做任何磁盘/数据库/SharedPreferences 持久化，
  * 满足「health 结果只存内存、不把任何 URL 持久化到本地库」的合规口径。</p>
  *
- * <p>TTL（v3.1.40 两态）：OK 300s / FAILED 30s（失败只做短缓存，避免一次抖动长期挡住片源）；
- * 重测入口会忽略 TTL 强制重算（由调用方决定是否先查 {@link #get(String)}）。</p>
+ * <p>TTL（v3.1.42）：OK 300s / 确凿死链 FAILED 5s；<b>UNVERIFIED（未验证/超时/403/5xx/DNS/
+ * SSL/IO/msg）一律不缓存</b>，避免一次误判持续污染；重测入口忽略 TTL 强制重算。</p>
  */
 public final class SourceHealthStore {
 
     private static final int MAX = 256;
     private static final long TTL_OK_MS = 300_000L;
-    private static final long TTL_FAILED_MS = 30_000L;
+    private static final long TTL_FAILED_MS = 5_000L;
 
     private static final LinkedHashMap<String, SourceHealth> CACHE =
             new LinkedHashMap<String, SourceHealth>(64, 0.75f, true) {
@@ -55,9 +55,9 @@ public final class SourceHealthStore {
         return h.copy();
     }
 
-    /** 只缓存已定结果（OK/FAILED），PENDING/TESTING 绝不入缓存。 */
+    /** 只缓存 OK / 确凿死链 FAILED；PENDING/TESTING/UNVERIFIED 一律不入缓存。 */
     public static synchronized void put(String key, SourceHealth health) {
-        if (key == null || key.isEmpty() || health == null || !health.isSettled()) return;
+        if (key == null || key.isEmpty() || health == null || !health.isCacheable()) return;
         SourceHealth copy = health.copy();
         if (copy.testedAt <= 0L) copy.testedAt = System.currentTimeMillis();
         CACHE.put(key, copy);

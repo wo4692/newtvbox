@@ -19,13 +19,15 @@ import okhttp3.ResponseBody;
 /**
  * v3.1.32 直链探测（只探测，不使用、不缓存、不回传可播放直链给播放器 —— 定案①）。
  *
- * <p>v3.1.40 二态改造（不再有「未确认」中间态，所有非可用结果都带明确原因）：</p>
+ * <p>v3.1.42 三态（<b>均不控制条目隐藏</b>，仅排序与原因提示）：</p>
  * <ul>
  *   <li><b>可用(1)</b>：HEAD 200/206 且 Content-Length&gt;0 且类型非 HTML/JSON；
  *       或 GET(Range 0-1023) 200/206 且首段不是 HTML/JSON/失效文本；m3u8 含 {@code #EXTM3U}
  *       且有 {@code #EXTINF} 或非注释 URI 行；</li>
- *   <li><b>不可用(-1)</b>：其余一切情况（404/410、鉴权失败、5xx、空 body、HTML/JSON 页、
- *       失效文本、超时、DNS/SSL/连接异常），并填明确 {@link ProbeResult#reason}。</li>
+ *   <li><b>确凿失败(-1)</b>：仅 404/410、空 body、非视频 HTML/JSON 页、失效文本、
+ *       非有效 m3u8（HTML 伪装/缺 #EXTM3U/空清单）；</li>
+ *   <li><b>未验证(0，默认)</b>：401/403/416/5xx/其它非 200 响应、超时、读超时、
+ *       DNS/SSL/IO 异常，保留明确 {@link ProbeResult#reason} 交用户点击试播，不缓存。</li>
  * </ul>
  *
  * <p>client 与播放器同口径：{@code OkGoHelper.getItvClient()} 派生（同 DNS/hosts/SSL/代理/重定向），
@@ -35,10 +37,13 @@ import okhttp3.ResponseBody;
 public final class HealthProbe {
 
     public static final int OK = 1;
+    /** 确凿死链（404/410/空 body/非视频 HTML/JSON/失效文本/非有效 m3u8）。 */
     public static final int FAILED = -1;
-    /** @deprecated v3.1.40 起二态判定（OK / FAILED），不再产出未确认态；保留常量仅为兼容旧引用。 */
+    /** v3.1.42：未验证（证据不足，默认结论；排末尾、不缓存、不隐藏）。 */
+    public static final int UNVERIFIED = 0;
+    /** @deprecated v3.1.40 兼容旧引用；v3.1.42 请使用 {@link #UNVERIFIED}。 */
     @Deprecated
-    public static final int UNKNOWN = 0;
+    public static final int UNKNOWN = UNVERIFIED;
 
     /** v3.1.40 M1：连接 10s / 读 12s / 写 12s（20s 会让 4 并发队列被拖到 80s+）。 */
     private static final long CONNECT_TIMEOUT_S = 10L;
@@ -62,11 +67,12 @@ public final class HealthProbe {
     }
 
     /**
-     * 探测结果：{@code verdict} 1=可用 / -1=不可用，附带证据标记与异常细分标记
-     * （{@code dnsError}/{@code sslError}/{@code timeout}/{@code ioError}），供上层判定是否再重试 1 次。
+     * 探测结果：{@code verdict} 1=可用 / -1=确凿失败 / 0=未验证（默认），
+     * 附带证据标记与异常细分标记（{@code dnsError}/{@code sslError}/{@code timeout}/
+     * {@code ioError}），供上层判定是否快速重试 1 次。
      */
     public static final class ProbeResult {
-        public int verdict = FAILED;
+        public int verdict = UNVERIFIED;
         public String reason = "";
         public String resolvedUrl = "";
         public int httpCode;
@@ -163,7 +169,7 @@ public final class HealthProbe {
             r.reason = TextUtils.isEmpty(get.errorReason) ? "连接失败" : get.errorReason;
             return r;
         }
-        // S1：读超时/连接重置 → 二态判定为不可用，但原因明确标「读取超时」，绝不当「body 为空」误判
+        // S1：读超时/连接重置 → 未验证（保留明确原因「读取超时」，绝不当「body 为空」判死）
         if (get.readError) {
             r.readError = true;
             r.timeout = true;
@@ -191,7 +197,7 @@ public final class HealthProbe {
             r.reason = "服务端异常(" + get.code + ")";
             return r;
         }
-        // HP-4：416（Range 不被接受）不再当「内容为空」判死，一律 UNKNOWN
+        // HP-4：416（Range 不被接受）不再当「内容为空」判死，一律 UNVERIFIED
         if (get.code == 416) {
             r.reason = "范围请求被拒(416)";
             return r;
@@ -202,7 +208,7 @@ public final class HealthProbe {
         }
         String text = get.text();
         if (m3u8) {
-            // HP-1：HTML 伪装（即使正文里塞了 #EXTM3U）一律判不可用
+            // HP-1：HTML 伪装（即使正文里塞了 #EXTM3U）判确凿失败
             if (containsHtmlTag(text)) {
                 r.htmlBlocked = true;
                 r.verdict = FAILED;

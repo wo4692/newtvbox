@@ -35,9 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * {@code healthPlayResult}，带 token 投递），与 {@code PlayFragment}/{@code DetailActivity}
  * 的 {@code detailResult}/{@code playResult} 完全隔离。</p>
  *
- * <p>v3.1.40 二态结论：只有 {@link SourceHealth#OK}（可带直链测速档位）与
- * {@link SourceHealth#FAILED}（带明确原因），不再产出/缓存「未确认」；结果只进
- * {@link SourceHealthStore}（进程内），不落盘、不写绑定表、不写任何 URL。</p>
+ * <p>v3.1.42 三态结论：{@link SourceHealth#OK}（可带直链测速档位）、
+ * {@link SourceHealth#FAILED}（确凿死链）、{@link SourceHealth#UNVERIFIED}（未验证，保留原因）。
+ * <b>三态均不隐藏片源</b>，仅用于排序与提示；只有 OK / 确凿 FAILED 写入进程内
+ * {@link SourceHealthStore}，不落盘、不写绑定表、不写任何 URL。</p>
  */
 public final class SourceHealthTester {
 
@@ -54,7 +55,7 @@ public final class SourceHealthTester {
     static final String TOKEN_FIELD = SourceViewModel.HEALTH_TOKEN_FIELD;
 
     /** 探测结果缓存键版本（升级判定口径时换版本即可让旧缓存失效）。 */
-    private static final String KEY_VERSION = "v3";
+    private static final String KEY_VERSION = "v4";
     /** v3.1.40：直链测速并发上限（独立于探测并发，避免测速拖垮主队列）。 */
     private static final int MAX_SPEED_CONCURRENT = 2;
 
@@ -274,7 +275,7 @@ public final class SourceHealthTester {
                     try {
                         if (!t.cancelled) h = execute(t);
                     } catch (Throwable th) {
-                        h = SourceHealth.failed("检测异常", "", 0);
+                        h = SourceHealth.unverified("检测异常", "", 0);
                     }
                     final SourceHealth result = h;
                     main.post(new Runnable() {
@@ -286,7 +287,7 @@ public final class SourceHealthTester {
                 }
             });
         } catch (Throwable th) {
-            complete(t, SourceHealth.failed("检测启动失败", "", 0));
+            complete(t, SourceHealth.unverified("检测启动失败", "", 0));
         }
     }
 
@@ -299,9 +300,12 @@ public final class SourceHealthTester {
         if (!t.cancelled && !cancelled && h != null) {
             h.key = t.key;
             if (h.testedAt <= 0L) h.testedAt = System.currentTimeMillis();
-            if (h.isSettled()) {
+            // v3.1.42：仅缓存 OK / 确凿死链；确凿失败只写单键，避免一次误判双键放大；UNVERIFIED 不缓存
+            if (h.state == SourceHealth.OK) {
                 SourceHealthStore.put(t.key, h);
                 if (!TextUtils.isEmpty(t.resolvedKey)) SourceHealthStore.put(t.resolvedKey, h);
+            } else if (h.state == SourceHealth.FAILED) {
+                SourceHealthStore.put(t.key, h);
             }
             if (t.cb != null) t.cb.onHealth(t.key, h);
         }
@@ -362,19 +366,23 @@ public final class SourceHealthTester {
             bean = ApiConfig.get().getSource(entry.sourceKey);
         } catch (Throwable ignored) {
         }
-        if (bean == null) return SourceHealth.failed("数据源已失效", "", elapsed(begin));
+        if (bean == null) return SourceHealth.unverified("数据源已失效", "", elapsed(begin));
 
         PlayPathResolver.Resolved r = PlayPathResolver.resolve(new PathChannel(t), entry);
         if (r == null) return null; // v3.1.40：被取消 → 不入库、不回调
         t.resolvedKey = r.cacheKey;
         if (!r.needProbe) {
-            // v3.1.40 二态：非 OK 一律 FAILED（reason 必填）
+            SourceHealth h;
             if (r.state == SourceHealth.OK) {
-                SourceHealth ok = SourceHealth.ok(r.playKind, elapsed(begin));
-                ok.detailSoft = r.detailSoft == null ? "" : r.detailSoft;
-                return ok;
+                h = SourceHealth.ok(r.playKind, elapsed(begin));
+            } else if (r.state == SourceHealth.FAILED) {
+                h = SourceHealth.failed(r.reason, r.playKind, elapsed(begin));
+            } else {
+                h = SourceHealth.unverified(r.reason, r.playKind, elapsed(begin));
             }
-            return SourceHealth.failed(r.reason, r.playKind, elapsed(begin));
+            h.detailSoft = r.detailSoft == null ? "" : r.detailSoft;
+            h.noteHint = r.note == null ? "" : r.note;
+            return h;
         }
 
         // 直链：只在拿到 url+header 之后才探测
@@ -389,17 +397,20 @@ public final class SourceHealthTester {
                 break;
             }
             if (pr.verdict == HealthProbe.OK) break;
-            // v3.1.40 M1：只有「鉴权类」或「非 DNS / 非 SSL / 非超时的连接级 IO 抖动」才重试 1 次；
-            // 超时（连接/读超时）、DNS 解析失败、SSL 失败在 800ms 内不会自愈，直接定论
-            boolean worthRetry = pr.authDenied
-                    || (pr.ioError && !pr.dnsError && !pr.sslError && !pr.timeout);
+            // v3.1.42：仅未验证类（鉴权/IO/DNS/SSL/超时/读超时）给 1 次 800ms 快速重试；
+            // 确凿死链（404/410/空 body/HTML/JSON/失效文本/非有效 m3u8）不重试
+            boolean worthRetry = pr.verdict == HealthProbe.UNVERIFIED
+                    && (pr.authDenied || pr.ioError || pr.timeout || pr.readError);
             if (!worthRetry) break;
         }
         int latency = elapsed(begin);
-        if (pr == null) return SourceHealth.failed("探测失败", r.playKind, latency);
+        if (pr == null) return SourceHealth.unverified("探测失败", r.playKind, latency);
         if (pr.verdict != HealthProbe.OK) {
-            String reason = TextUtils.isEmpty(pr.reason) ? "不可用" : pr.reason;
-            return SourceHealth.failed(reason, r.playKind, latency);
+            String reason = TextUtils.isEmpty(pr.reason) ? "未验证" : pr.reason;
+            // 仅 HealthProbe.FAILED（确凿死链）标 FAILED，其余一律 UNVERIFIED 不缓存
+            return pr.verdict == HealthProbe.FAILED
+                    ? SourceHealth.failed(reason, r.playKind, latency)
+                    : SourceHealth.unverified(reason, r.playKind, latency);
         }
         // OK：直链测速（独立 Semaphore(2) 并发，测速失败不影响可用性判定）
         int speedKBps = 0;
@@ -415,6 +426,7 @@ public final class SourceHealthTester {
         }
         SourceHealth ok = SourceHealth.ok(r.playKind, latency, speedKBps, speedTier);
         ok.detailSoft = r.detailSoft == null ? "" : r.detailSoft;
+        ok.noteHint = r.note == null ? "" : r.note;
         return ok;
     }
 
@@ -477,7 +489,7 @@ public final class SourceHealthTester {
                 if (task.cancelled || cancelled) throw new InterruptedException("cancelled");
                 AbsXml data = w.value;
                 // S2：结果类型放在 AbsXml.msg 的保留前缀里（@hk:timeout|io|empty），
-                // 只有 empty 才算「明确空数据」，timeout/io 一律抛给上层判 UNKNOWN。
+                // 只有 empty 才算「明确空数据」，timeout/io 一律抛给上层判 UNVERIFIED。
                 String kind = takeKind(data);
                 if (SourceViewModel.HK_TIMEOUT.equals(kind)) {
                     throw new TimeoutException("detail inner timeout");
