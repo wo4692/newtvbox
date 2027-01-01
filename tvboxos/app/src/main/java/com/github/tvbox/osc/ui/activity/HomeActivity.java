@@ -202,7 +202,8 @@ public class HomeActivity extends BaseActivity {
         this.mViewPager = findViewById(R.id.mViewPager);
         this.navAdapter = new OwnHomeNavAdapter();
         this.mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 0, false));
-        this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 10.0f));
+        // v3.1.41：主导航胶囊横向间距 10dp → 4dp（AutoSize 缩放后 10dp 间隙过大）
+        this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 4.0f));
         this.mGridView.setAdapter(this.navAdapter);
         navAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
             @Override
