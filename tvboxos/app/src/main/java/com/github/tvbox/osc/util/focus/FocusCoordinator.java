@@ -64,8 +64,6 @@ public final class FocusCoordinator {
     // TwoStepGate 快照
     private static boolean sGateActive = false;
     private static boolean sPointerDown = false;
-    /** DOWN 所属窗口 DecorView，用于 UP/CANCEL 跨窗口快照归属校验，避免 Activity/Dialog 事件串扰。 */
-    private static View sDownDecor = null;
     private static View sDownTarget = null;
     private static View sFocusBeforeDown = null;
     private static float sDownX = 0f;
@@ -152,8 +150,6 @@ public final class FocusCoordinator {
             sHoverX = Float.NaN;
             sHoverY = Float.NaN;
             sHoverTime = 0L;
-            // 鼠标 DOWN 后插入 DPAD 键时立即丢弃陈旧快照，避免后续 UP 误按 sFocusBeforeDown 判定
-            if (sGateActive) resetTouchState();
             setMode(InputMode.DPAD_MODE);
         }
         return false;
@@ -232,12 +228,10 @@ public final class FocusCoordinator {
         }
 
         int src = event.getSource();
-        // 飞鼠 / 触控鼠标常上报 MOUSE|TOUCHSCREEN 组合源，只要含 MOUSE/TOUCHPAD 位即进两步确认；
-        // 纯 TOUCHSCREEN 不含这两位，仍维持原生单击
-        boolean pointer = (src & (InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_TOUCHPAD)) != 0;
+        boolean pointer = (src & (InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_TOUCHPAD)) != 0
+                && (src & InputDevice.SOURCE_TOUCHSCREEN) == 0;
 
         if (action == MotionEvent.ACTION_DOWN) {
-            sDownDecor = decor;
             sFocusBeforeDown = decor.findFocus();
             sDownX = event.getRawX();
             sDownY = event.getRawY();
@@ -269,11 +263,6 @@ public final class FocusCoordinator {
         }
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            // 跨窗口快照归属校验：DOWN 与 UP/CANCEL 不在同一 DecorView 时直接丢弃，绝不复用陈旧快照
-            if (sDownDecor != decor) {
-                resetTouchState();
-                return false;
-            }
             if (!sGateActive) {
                 resetTouchState();
                 return false;
@@ -308,7 +297,6 @@ public final class FocusCoordinator {
     private static void resetTouchState() {
         sGateActive = false;
         sPointerDown = false;
-        sDownDecor = null;
         sDownTarget = null;
         sFocusBeforeDown = null;
         sDrag = false;

@@ -3,12 +3,16 @@ package com.github.tvbox.osc.ui.home;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
@@ -24,11 +28,13 @@ import com.github.tvbox.osc.pin.entry.WorkEntry;
 import com.github.tvbox.osc.pin.local.LocalCategory;
 import com.github.tvbox.osc.pin.local.LocalFilterPanel;
 import com.github.tvbox.osc.ui.activity.CollectActivity;
+import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
 import com.github.tvbox.osc.ui.activity.LivePlayActivity;
 import com.github.tvbox.osc.ui.activity.SearchActivity;
 import com.github.tvbox.osc.ui.dialog.GridFilterDialog;
 import com.github.tvbox.osc.ui.tv.widget.LoadMoreView;
+import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.focus.FocusAnchor;
 import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
@@ -75,6 +81,13 @@ public final class OwnHomeFragment extends BaseLazyFragment {
     private boolean filterLoading;
     private String currentFilterKey = "";
 
+    private float pullRefreshStartX;
+    private float pullRefreshStartY;
+    private boolean pullRefreshStartAtTop = false;
+    private boolean pullRefreshReady = false;
+    private int pullRefreshThreshold = 0;
+    private View loadSirView = null;
+
     public static OwnHomeFragment newInstance(OwnHomeMode mode, String key, String title) {
         OwnHomeFragment f = new OwnHomeFragment();
         Bundle b = new Bundle();
@@ -113,6 +126,13 @@ public final class OwnHomeFragment extends BaseLazyFragment {
         tvStatus = findViewById(R.id.tvStatus);
 
         ownGridView.setLayoutManager(new V7GridLayoutManager(mContext, 5));
+        // 对齐 GridFragment：越界键不消费，交给上层焦点链处理
+        ownGridView.setOnInBorderKeyEventListener(new TvRecyclerView.OnInBorderKeyEventListener() {
+            @Override
+            public boolean onInBorderKeyEvent(int direction, View focused) {
+                return false;
+            }
+        });
         adapter = new OwnHomeAdapter();
         // 审查 #3：注册 FocusAnchor 稳定 key，对照 GridFragment 保证异步刷新后 TV 焦点不丢
         FocusAnchor.setKeyExtractor(adapter, new FocusAnchor.KeyExtractor() {
@@ -125,13 +145,34 @@ public final class OwnHomeFragment extends BaseLazyFragment {
         adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter a, View view, int position) {
+                FastClickCheckUtil.check(view);
                 ChartCard card = adapter.getItem(position);
                 onCardClick(card);
+            }
+        });
+        // 对齐 GridFragment 长按速查/搜索逻辑：防抖后按标题直入快速搜索
+        adapter.setOnItemLongClickListener(new BaseQuickAdapter.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(BaseQuickAdapter a, View view, int position) {
+                FastClickCheckUtil.check(view);
+                ChartCard card = adapter.getItem(position);
+                if (card != null) {
+                    String title = !TextUtils.isEmpty(card.searchTitle) ? card.searchTitle : card.displayTitle;
+                    if (!TextUtils.isEmpty(title)) {
+                        Bundle bundle = new Bundle();
+                        bundle.putString("title", title);
+                        jumpActivity(FastSearchActivity.class, bundle);
+                    }
+                }
+                return true;
             }
         });
 
         if (mode == OwnHomeMode.HOME) {
             quickRow.setVisibility(View.VISIBLE);
+            // 对齐 sourceQuickRow 焦点链：上键回主导航行 mGridView，下键进内容网格 ownGridView，不注册任何豁免
+            quickRow.setNextFocusUp(R.id.mGridView);
+            quickRow.setNextFocusDown(R.id.ownGridView);
             quickRow.setListener(quick -> {
                 if (!isAdded() || mActivity == null || mActivity.isFinishing()) return;
                 Class<?> target = null;
@@ -193,7 +234,85 @@ public final class OwnHomeFragment extends BaseLazyFragment {
         }
 
         setLoadSir(ownGridView);
+        initPullRefresh();
         load();
+    }
+
+    /** 对齐 GridFragment.initPullRefresh：顶部 6×touchSlop、纵向位移大于横向才触发刷新。 */
+    private void initPullRefresh() {
+        pullRefreshThreshold = ViewConfiguration.get(mContext).getScaledTouchSlop() * 6;
+        ownGridView.addOnItemTouchListener(new RecyclerView.OnItemTouchListener() {
+            @Override
+            public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent event) {
+                return handlePullRefreshTouch(rv, event);
+            }
+
+            @Override
+            public void onTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent event) {
+            }
+
+            @Override
+            public void onRequestDisallowInterceptTouchEvent(boolean disallowIntercept) {
+            }
+        });
+        loadSirView = (View) ownGridView.getParent();
+        if (loadSirView != null) {
+            loadSirView.setOnTouchListener(new View.OnTouchListener() {
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    return handlePullRefreshTouch(v, event);
+                }
+            });
+        }
+    }
+
+    private void bindPullRefreshTouch(View view) {
+        if (view == null || view == ownGridView) return;
+        view.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                return handlePullRefreshTouch(v, event);
+            }
+        });
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                bindPullRefreshTouch(group.getChildAt(i));
+            }
+        }
+    }
+
+    private boolean handlePullRefreshTouch(View view, MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                pullRefreshStartX = event.getX();
+                pullRefreshStartY = event.getY();
+                pullRefreshStartAtTop = !view.canScrollVertically(-1);
+                pullRefreshReady = false;
+                break;
+            case MotionEvent.ACTION_MOVE:
+                float diffX = Math.abs(event.getX() - pullRefreshStartX);
+                float diffY = event.getY() - pullRefreshStartY;
+                pullRefreshReady = pullRefreshStartAtTop && diffY > pullRefreshThreshold && diffY > diffX;
+                break;
+            case MotionEvent.ACTION_UP:
+                if (pullRefreshReady) {
+                    pullRefreshReady = false;
+                    forceReload();
+                    return true;
+                }
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                pullRefreshReady = false;
+                break;
+        }
+        return false;
+    }
+
+    @Override
+    protected void showEmpty() {
+        super.showEmpty();
+        bindPullRefreshTouch(loadSirView);
     }
 
     @Override
@@ -205,7 +324,19 @@ public final class OwnHomeFragment extends BaseLazyFragment {
     /** 返回本页时刷新数据（例如修改配置后不影响内容库，但可手动重试）。 */
     public void forceReload() {
         pendingReload = true;
+        captureGridAnchor();
         if (loaded) load();
+        restoreGridAnchor();
+    }
+
+    /** 对齐 GridFragment.isLoad()：供 HomeActivity 主导航下键越界判定使用。 */
+    public boolean isLoaded() {
+        return loaded;
+    }
+
+    /** 供主导航选中态同步筛选图标：仅 FILTER 页有有效 sortData。 */
+    public int getFilterSelectCount() {
+        return mode == OwnHomeMode.FILTER && sortData != null ? sortData.filterSelectCount() : 0;
     }
 
     /** 筛选页点击导航标题弹出既有筛选面板。 */

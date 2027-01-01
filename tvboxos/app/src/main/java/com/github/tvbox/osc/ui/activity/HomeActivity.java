@@ -21,6 +21,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.DiffUtil;
@@ -43,6 +44,8 @@ import com.github.tvbox.osc.ui.activity.CollectActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
 import com.github.tvbox.osc.ui.activity.LivePlayActivity;
 import com.github.tvbox.osc.ui.adapter.HomePageAdapter;
+import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
+import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.fragment.GridFragment;
 import com.github.tvbox.osc.ui.home.OwnHomeFragment;
 import com.github.tvbox.osc.ui.home.OwnHomeQuickRow;
@@ -58,18 +61,23 @@ import com.github.tvbox.osc.ui.unlock.HomeUnlockController;
 import com.github.tvbox.osc.util.AppManager;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
+import com.github.tvbox.osc.util.FileUtils;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
+import com.github.tvbox.osc.util.MD5;
+import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.orhanobut.hawk.Hawk;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
+import com.owen.tvrecyclerview.widget.V7GridLayoutManager;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -100,6 +108,11 @@ public class HomeActivity extends BaseActivity {
     private SourceViewModel sourceViewModel;
     private OwnHomeNavAdapter navAdapter;
     private HomePageAdapter pageAdapter;
+    /** 站源模式下的分类数据，用于主导航选中态同步筛选图标（对齐基线 MovieSort.SortData.filterSelectCount）。 */
+    private List<MovieSort.SortData> sourceSortData = new ArrayList<>();
+    private SelectDialog<SourceBean> mSiteSwitchDialog;
+    private long menuKeyDownTime = 0;
+    private static final long LONG_PRESS_THRESHOLD = 2000;
     private View currentView;
     private final List<BaseLazyFragment> fragments = new ArrayList<>();
     private boolean isDownOrUp = false;
@@ -210,6 +223,7 @@ public class HomeActivity extends BaseActivity {
         this.sourceQuickRow.setQuicks(OwnHomeQuickRow.Quick.HISTORY,
                 OwnHomeQuickRow.Quick.FAVORITE, OwnHomeQuickRow.Quick.LIVE);
         this.sourceQuickRow.setNextFocusUp(R.id.mGridView);
+        this.sourceQuickRow.setNextFocusDown(R.id.mGridView);
         this.sourceQuickRow.setListener(quick -> {
             if (isActivityUnavailable()) return;
             Class<?> target = null;
@@ -227,6 +241,18 @@ public class HomeActivity extends BaseActivity {
         // v3.1.41：主导航胶囊横向间距 10dp → 4dp（AutoSize 缩放后 10dp 间隙过大）
         this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 4.0f));
         this.mGridView.setAdapter(this.navAdapter);
+        // 与 applyHiddenHomeState 联动：锁定态静态上键指向 tvName（8 连击入口），
+        // 可见态交给 onInBorderKeyEvent 恢复基线遥控器上下键刷新语义
+        this.mGridView.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
+            @Override
+            public void onChildViewAttachedToWindow(@NonNull View child) {
+                child.setNextFocusUpId(HiddenEntryPolicy.isVisible() ? View.NO_ID : R.id.tvName);
+            }
+
+            @Override
+            public void onChildViewDetachedFromWindow(@NonNull View child) {
+            }
+        });
         navAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
             @Override
             public void onChanged() {
@@ -255,6 +281,10 @@ public class HomeActivity extends BaseActivity {
                             } else {
                                 view.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).start();
                                 textView.setTextColor(HomeActivity.this.getResources().getColor(R.color.color_BBFFFFFF));
+                                View filter = view.findViewById(R.id.tvFilter);
+                                if (filter != null) filter.setVisibility(View.GONE);
+                                View filterColor = view.findViewById(R.id.tvFilterColor);
+                                if (filterColor != null) filterColor.setVisibility(View.GONE);
                             }
                             textView.invalidate();
                         }
@@ -276,6 +306,14 @@ public class HomeActivity extends BaseActivity {
                     textView.getPaint().setFakeBoldText(true);
                     textView.setTextColor(HomeActivity.this.getResources().getColor(R.color.color_FFFFFF));
                     textView.invalidate();
+                    BaseLazyFragment selected = position >= 0 && position < fragments.size()
+                            ? fragments.get(position) : null;
+                    if (selected instanceof OwnHomeFragment) {
+                        showFilterIcon(((OwnHomeFragment) selected).getFilterSelectCount());
+                    } else if (position >= 0 && position < sourceSortData.size()
+                            && sourceSortData.get(position) != null) {
+                        showFilterIcon(sourceSortData.get(position).filterSelectCount());
+                    }
                     HomeActivity.this.sortFocusView = view;
                     HomeActivity.this.sortFocused = position;
                     mHandler.removeCallbacks(mDataRunnable);
@@ -301,17 +339,53 @@ public class HomeActivity extends BaseActivity {
         this.mGridView.setOnInBorderKeyEventListener(new TvRecyclerView.OnInBorderKeyEventListener() {
             @Override
             public boolean onInBorderKeyEvent(int direction, View view) {
-                // D2：FOCUS_UP 不再消费越界事件，让 nav 行经 nextFocusUp 上移到 tvName
-                // 承接隐藏入口 8 连击；forceReload 会重建卡片列表并打乱焦点，故不在此触发
+                if (direction == View.FOCUS_UP) {
+                    BaseLazyFragment f = focusedFragment();
+                    if (f instanceof GridFragment) {
+                        ((GridFragment) f).forceRefresh();
+                        return true;
+                    }
+                    if (f instanceof OwnHomeFragment) {
+                        ((OwnHomeFragment) f).forceReload();
+                        return true;
+                    }
+                }
+                if (direction != View.FOCUS_DOWN) {
+                    return false;
+                }
+                BaseLazyFragment f = focusedFragment();
+                if (f instanceof GridFragment) {
+                    return !((GridFragment) f).isLoad();
+                }
+                if (f instanceof OwnHomeFragment) {
+                    return !((OwnHomeFragment) f).isLoaded();
+                }
                 return false;
             }
         });
         setLoadSir(this.contentLayout);
     }
 
-    /** 由 HiddenEntryPolicy 调用：锁定态标题承接 8 连击；可见态恢复正常标题与常规焦点。 */
+    /** 审查 N3：安全取当前频道对应的 Fragment（fragments 可能尚未填充或越界）。 */
+    private BaseLazyFragment focusedFragment() {
+        if (fragments == null || fragments.isEmpty()) return null;
+        if (sortFocused < 0 || sortFocused >= fragments.size()) return null;
+        return fragments.get(sortFocused);
+    }
+
+    /** 主导航行上键焦点按隐藏态分态设置；锁定态保留 tvName 8 连击入口。 */
+    private void applyNavNextFocusUp() {
+        if (mGridView == null) return;
+        int upId = HiddenEntryPolicy.isVisible() ? View.NO_ID : R.id.tvName;
+        for (int i = 0; i < mGridView.getChildCount(); i++) {
+            mGridView.getChildAt(i).setNextFocusUpId(upId);
+        }
+    }
+
+    /** 由 HiddenEntryPolicy 调用：锁定态标题承接 8 连击；可见态恢复基线标题单击清缓存与长按设置。 */
     public void applyHiddenHomeState() {
         applySourceQuickRow();
+        applyNavNextFocusUp();
         if (tvName == null) return;
         tvName.clearAnimation();
         if (HiddenEntryPolicy.isVisible()) {
@@ -322,9 +396,44 @@ public class HomeActivity extends BaseActivity {
             tvName.setText(R.string.app_name);
             tvName.setFocusable(false);
             tvName.setFocusableInTouchMode(false);
+            // 基线单击清缓存 / 长按进设置：标题不可聚焦，原生单击不受两步确认影响
+            tvName.setOnClickListener(v -> {
+                FastClickCheckUtil.check(v);
+                SourceBean home = ApiConfig.get().getHomeSourceBean();
+                String spider = ApiConfig.get().getSpider();
+                if (home != null && spider != null && !spider.isEmpty()) {
+                    String jar = home.getJar() == null ? "" : home.getJar();
+                    String jarUrl = !jar.isEmpty() ? jar : spider;
+                    String jarSource = jarUrl.split(";md5;")[0];
+                    File cspCacheDir = new File(FileUtils.getFilePath() + "/csp/" + MD5.string2MD5(jarSource) + ".jar");
+                    File jarCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarSource) + ".jar");
+                    File jarFullCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarUrl) + ".jar");
+                    Toast.makeText(mContext, "缓存已清除", Toast.LENGTH_LONG).show();
+                    new Thread(() -> {
+                        try {
+                            FileUtils.deleteFile(cspCacheDir);
+                            FileUtils.deleteFile(jarCacheDir);
+                            FileUtils.deleteFile(jarFullCacheDir);
+                            FileUtils.clearSpiderCacheFiles();
+                            ApiConfig.get().clearSpiderCache();
+                            refreshHome();
+                        } catch (Exception e) {
+                            e.printStackTrace();
+                        }
+                    }).start();
+                } else {
+                    jumpActivity(SettingActivity.class);
+                }
+            });
+            tvName.setOnLongClickListener(v -> {
+                jumpActivity(SettingActivity.class);
+                return true;
+            });
             return;
         }
         tvName.setText(R.string.own_home_title);
+        tvName.setOnClickListener(null);
+        tvName.setOnLongClickListener(null);
         // D3：顶栏收起时（非「主页」tab）标题不可聚焦，避免对不可见标题连击；
         // 切回「主页」后 changeTop(false) 同步 topHide=0 且恢复标题可聚焦
         boolean titleVisible = topHide == 0;
@@ -666,6 +775,7 @@ public class HomeActivity extends BaseActivity {
         sortChange = false;
         sortFocusView = null;
         currentView = null;
+        sourceSortData.clear();
         if (pageAdapter != null) {
             mViewPager.setAdapter(null);
             pageAdapter.removeAll();
@@ -679,6 +789,8 @@ public class HomeActivity extends BaseActivity {
         if (newSortData == null) {
             newSortData = new ArrayList<>();
         }
+        sourceSortData.clear();
+        sourceSortData.addAll(newSortData);
         List<MovieSort.SortData> oldSortData = new ArrayList<>();
         for (OwnHomeNavAdapter.NavItem item : navAdapter.getData()) {
             MovieSort.SortData d = new MovieSort.SortData();
@@ -725,6 +837,10 @@ public class HomeActivity extends BaseActivity {
         }
         if (fragments.isEmpty() || sortFocused < 0 || sortFocused >= fragments.size()) {
             doExit();
+            return;
+        }
+        BaseLazyFragment f = fragments.get(sortFocused);
+        if (f instanceof GridFragment && ((GridFragment) f).restoreView()) {
             return;
         }
         if (sortFocusView != null && !sortFocusView.isFocused()) {
@@ -806,8 +922,123 @@ public class HomeActivity extends BaseActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (topHide < 0) return false;
-        // MENU 短按切源 / 长按进设置已隐藏
+        int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                menuKeyDownTime = System.currentTimeMillis();
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                long pressDuration = System.currentTimeMillis() - menuKeyDownTime;
+                if (pressDuration >= LONG_PRESS_THRESHOLD) {
+                    jumpActivity(SettingActivity.class);
+                } else {
+                    showSiteSwitch();
+                }
+            }
+        }
         return super.dispatchKeyEvent(event);
+    }
+
+    void showSiteSwitch() {
+        if (isActivityUnavailable()) return;
+        List<SourceBean> sites = new ArrayList<>(ApiConfig.get().getSwitchSourceBeanList());
+        SourceBean manage = new SourceBean();
+        manage.setKey("__channel_manage__");
+        manage.setName("⚙ 频道管理 / 不常用频道（" + SourceManager.getHiddenSources().size() + " 个）");
+        sites.add(0, manage);
+        String homeKey = ApiConfig.get().getHomeSourceBean().getKey();
+        int select = 0;
+        for (int i = 1; i < sites.size(); i++) {
+            if (sites.get(i).getKey() != null && sites.get(i).getKey().equals(homeKey)) {
+                select = i;
+                break;
+            }
+        }
+        if (select == 0 && sites.size() > 1) select = 1;
+        if (mSiteSwitchDialog == null) {
+            mSiteSwitchDialog = new SelectDialog<>(HomeActivity.this);
+            TvRecyclerView tvRecyclerView = mSiteSwitchDialog.findViewById(R.id.list);
+            if (tvRecyclerView == null) {
+                mSiteSwitchDialog = null;
+                return;
+            }
+            int spanCount = (int) Math.floor(sites.size() / 20.0);
+            spanCount = Math.min(spanCount, 2);
+            tvRecyclerView.setLayoutManager(new V7GridLayoutManager(mSiteSwitchDialog.getContext(), spanCount + 1));
+            ConstraintLayout cl_root = mSiteSwitchDialog.findViewById(R.id.cl_root);
+            if (cl_root != null) {
+                ViewGroup.LayoutParams clp = cl_root.getLayoutParams();
+                if (clp != null) {
+                    clp.width = AutoSizeUtils.mm2px(mSiteSwitchDialog.getContext(), 380 + 200 * spanCount);
+                }
+            }
+            mSiteSwitchDialog.setTip("选择首页源（首项进入频道管理；长按站点移入不常用）");
+        }
+        mSiteSwitchDialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<SourceBean>() {
+            @Override
+            public void click(SourceBean value, int pos) {
+                dismissSiteSwitchDialog();
+                if (value != null && "__channel_manage__".equals(value.getKey())) {
+                    jumpActivity(SourceManageActivity.class);
+                    return;
+                }
+                if (value == null || !isManualSourceMode()) return;
+                ApiConfig.get().setSourceBean(value);
+                refreshHome(false);
+            }
+
+            @Override
+            public String getDisplay(SourceBean val) {
+                return val == null ? "" : val.getName();
+            }
+        }, new DiffUtil.ItemCallback<SourceBean>() {
+            @Override
+            public boolean areItemsTheSame(@NonNull SourceBean oldItem, @NonNull SourceBean newItem) {
+                return oldItem != null && newItem != null && oldItem.getKey() != null
+                        && oldItem.getKey().equals(newItem.getKey());
+            }
+
+            @Override
+            public boolean areContentsTheSame(@NonNull SourceBean oldItem, @NonNull SourceBean newItem) {
+                return oldItem != null && newItem != null && oldItem.getKey() != null
+                        && oldItem.getKey().equals(newItem.getKey());
+            }
+        }, sites, select, new SelectDialogAdapter.OnItemLongClick<SourceBean>() {
+            @Override
+            public void longClick(SourceBean value, int pos) {
+                if (value == null || "__channel_manage__".equals(value.getKey())) {
+                    dismissSiteSwitchDialog();
+                    jumpActivity(SourceManageActivity.class);
+                    return;
+                }
+                if (SourceManager.getVisibleSources().size() <= 1) {
+                    Toast.makeText(mContext, "至少保留一个显示频道", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                boolean isHome = homeKey != null && homeKey.equals(value.getKey());
+                SourceManager.hide(value.getKey());
+                dismissSiteSwitchDialog();
+                Toast.makeText(mContext, "已移入不常用频道：" + value.getName(), Toast.LENGTH_SHORT).show();
+                if (isHome) {
+                    refreshHome(false);
+                }
+            }
+        });
+        if (!mSiteSwitchDialog.isShowing()) {
+            mSiteSwitchDialog.show();
+        }
+    }
+
+    private void dismissSiteSwitchDialog() {
+        if (mSiteSwitchDialog != null) {
+            if (mSiteSwitchDialog.isShowing()) {
+                mSiteSwitchDialog.dismiss();
+            }
+            mSiteSwitchDialog = null;
+        }
+    }
+
+    private void refreshHome() {
+        refreshHome(true);
     }
 
     private void changeTop(boolean hide) {
@@ -880,6 +1111,7 @@ public class HomeActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        dismissSiteSwitchDialog();
         if (topAnimatorSet != null) {
             topAnimatorSet.cancel();
             topAnimatorSet = null;

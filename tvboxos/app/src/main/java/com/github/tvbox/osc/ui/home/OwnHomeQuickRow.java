@@ -80,6 +80,13 @@ public final class OwnHomeQuickRow extends LinearLayout {
         }
     }
 
+    /** 对齐纵向焦点链：快捷行按下键进入内容网格（自有首页 ownGridView / 站源主页 mGridView）。 */
+    public void setNextFocusDown(int viewId) {
+        for (int i = 0; i < getChildCount(); i++) {
+            getChildAt(i).setNextFocusDownId(viewId);
+        }
+    }
+
     private void build() {
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
