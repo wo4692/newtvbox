@@ -352,7 +352,8 @@ public class HomeActivity extends BaseActivity {
             return;
         }
         dataInitOk = true;
-        loadConfigSilentlyForPlayback();
+        // P11：已在手动 SOURCE 模式时 loadConfigThenRequestSourceSort 会自行加载，避免启动双 loadConfig 链
+        if (!isManualSourceMode()) loadConfigSilentlyForPlayback();
         checkContentLibraryFallback();
     }
 
@@ -486,7 +487,7 @@ public class HomeActivity extends BaseActivity {
 
     private void loadConfigThenRequestSourceSort() {
         if (isActivityUnavailable()) return;
-        String api = Hawk.get(HawkConfig.API_URL, "");
+        String api = HomeModeController.currentApiUrl();
         if (api.isEmpty()) {
             LOG.i("home-mode-config-error:api empty");
             if (homeModeController != null) homeModeController.onUnavailable();
@@ -537,7 +538,8 @@ public class HomeActivity extends BaseActivity {
         if (isActivityUnavailable() || !isManualSourceMode()) return;
         SourceBean home = ApiConfig.get().getHomeSourceBean();
         if (home == null || TextUtils.isEmpty(home.getKey())) {
-            if (homeModeController != null) homeModeController.onSortEmpty();
+            // P2：空 home key 与「站源返回空分类」区分，保留偏好 + pending + 引导 Toast
+            if (homeModeController != null) homeModeController.onUnavailable();
             return;
         }
         loadingSourceKey = home.getKey();
@@ -886,11 +888,13 @@ public class HomeActivity extends BaseActivity {
             return;
         }
         SourceBean home = ApiConfig.get().getHomeSourceBean();
-        if (home != null) {
+        if (home != null && !TextUtils.isEmpty(home.getKey())) {
             loadingSourceKey = home.getKey();
             homeSortLoading = true;
             skipNextUpdate = false;
             sourceViewModel.getSort(loadingSourceKey);
+        } else if (isManualSourceMode() && homeModeController != null) {
+            homeModeController.onUnavailable();
         }
     }
 

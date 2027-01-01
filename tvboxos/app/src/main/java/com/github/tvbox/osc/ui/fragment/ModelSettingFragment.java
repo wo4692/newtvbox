@@ -39,6 +39,7 @@ import com.github.tvbox.osc.ui.dialog.NewTvboxInfoDialog;
 import com.github.tvbox.osc.ui.dialog.SearchRemoteTvDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
+import com.github.tvbox.osc.ui.home.HomeModeController;
 import com.github.tvbox.osc.ui.unlock.HiddenEntryPolicy;
 import com.github.tvbox.osc.util.DanmuHelper;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
@@ -294,7 +295,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                int current = Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_OWN);
+                int current = HomeModeController.readSavedMode();
                 List<Integer> modes = new ArrayList<>();
                 modes.add(HawkConfig.HOME_MODE_OWN);
                 modes.add(HawkConfig.HOME_MODE_SOURCE);
@@ -304,7 +305,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     @Override
                     public void click(Integer value, int pos) {
                         dialog.dismiss();
-                        Hawk.put(HawkConfig.HOME_MODE, value);
+                        HomeModeController.writeSavedMode(value);
                         refreshHomeModeText();
                         EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HOME_MODE_CHANGE, value));
                     }
@@ -345,7 +346,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                             ApiConfig.get().setSourceBean(value);
                             tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
                             EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HOME_SOURCE_CHANGE));
-                            if (Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_OWN)
+                            if (HomeModeController.readSavedMode()
                                     == HawkConfig.HOME_MODE_OWN) {
                                 Toast.makeText(mContext, R.string.home_mode_own_source_tip,
                                         Toast.LENGTH_SHORT).show();
@@ -947,7 +948,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
     private void refreshHomeModeText() {
         if (tvHomeMode == null) return;
-        int mode = Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_OWN);
+        int mode = HomeModeController.readSavedMode();
         tvHomeMode.setText(mode == HawkConfig.HOME_MODE_SOURCE
                 ? R.string.home_mode_source : R.string.home_mode_own);
     }

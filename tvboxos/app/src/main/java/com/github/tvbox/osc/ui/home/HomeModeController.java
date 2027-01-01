@@ -1,5 +1,7 @@
 package com.github.tvbox.osc.ui.home;
 
+import android.text.TextUtils;
+
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.util.HawkConfig;
@@ -46,13 +48,15 @@ public final class HomeModeController {
     private final Host host;
     private int effectiveMode = HawkConfig.HOME_MODE_OWN;
     private boolean sourceHomePending;
+    /** P1：当前站源主页分类所对应的配置地址；用于识别配置变更后自动重拉分类。 */
+    private String lastAppliedApiUrl = "";
 
     public HomeModeController(Host host) {
         this.host = host;
     }
 
     /** 读取用户主动偏好；Hawk 异常一律回落 0（默认自有片单）。 */
-    public int getSavedMode() {
+    public static int readSavedMode() {
         try {
             return Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_OWN);
         } catch (Throwable ignored) {
@@ -60,12 +64,31 @@ public final class HomeModeController {
         }
     }
 
-    public void saveMode(int mode) {
+    /** 写入用户主动偏好；Hawk 异常静默忽略，绝不崩溃。 */
+    public static void writeSavedMode(int mode) {
         try {
             Hawk.put(HawkConfig.HOME_MODE, mode == HawkConfig.HOME_MODE_SOURCE
                     ? HawkConfig.HOME_MODE_SOURCE : HawkConfig.HOME_MODE_OWN);
         } catch (Throwable ignored) {
         }
+    }
+
+    /** 读取当前用户配置地址（Hawk 异常回落空串）。 */
+    public static String currentApiUrl() {
+        try {
+            String api = Hawk.get(HawkConfig.API_URL, "");
+            return api == null ? "" : api;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public int getSavedMode() {
+        return readSavedMode();
+    }
+
+    public void saveMode(int mode) {
+        writeSavedMode(mode);
     }
 
     public boolean isManualSourceMode() {
@@ -79,8 +102,7 @@ public final class HomeModeController {
     /** 前置就绪：API_URL 非空且 ApiConfig 已解析出至少一个站点源。 */
     public static boolean isPrerequisiteReady() {
         try {
-            String api = Hawk.get(HawkConfig.API_URL, "");
-            if (api == null || api.isEmpty()) return false;
+            if (currentApiUrl().isEmpty()) return false;
             return ApiConfig.get().getSourceBeanList() != null
                     && !ApiConfig.get().getSourceBeanList().isEmpty();
         } catch (Throwable ignored) {
@@ -91,6 +113,8 @@ public final class HomeModeController {
     public void onInit() {
         effectiveMode = getSavedMode();
         sourceHomePending = false;
+        // 冷启动时以当前生效配置地址作为基线，避免静默 loadConfig 成功后重复重拉分类
+        lastAppliedApiUrl = currentApiUrl();
         if (effectiveMode == HawkConfig.HOME_MODE_SOURCE && !isPrerequisiteReady()) {
             // Q2：保留偏好=1 + pending，视觉回落自有片单并 Toast 引导
             sourceHomePending = true;
@@ -125,18 +149,39 @@ public final class HomeModeController {
         }
         sourceHomePending = false;
         effectiveMode = HawkConfig.HOME_MODE_SOURCE;
+        lastAppliedApiUrl = currentApiUrl();
         host.showLoading();
         host.loadConfigThenRequestSourceSort();
     }
 
-    /** 播放配置与 jar 就绪后自动续接尚未进入的站源主页。 */
+    /**
+     * 播放配置与 jar 就绪后：
+     * <ul>
+     *   <li>尚未进入 SOURCE（pending）→ 自动续接站源主页；</li>
+     *   <li>P1：已在 SOURCE 但生效 API_URL 变化 → 取消旧请求并按新配置重拉分类；</li>
+     *   <li>已在 SOURCE 且 API_URL 未变 → 早退，避免冷启动静默加载重复请求。</li>
+     * </ul>
+     */
     public void onConfigApplied() {
         if (host.isActivityUnavailable()) return;
         if (getSavedMode() != HawkConfig.HOME_MODE_SOURCE) return;
-        if (effectiveMode == HawkConfig.HOME_MODE_SOURCE) return;
+        String apiUrl = currentApiUrl();
+        if (effectiveMode == HawkConfig.HOME_MODE_SOURCE) {
+            if (TextUtils.equals(lastAppliedApiUrl, apiUrl)) return;
+            lastAppliedApiUrl = apiUrl;
+            if (!isPrerequisiteReady()) {
+                onUnavailable();
+                return;
+            }
+            host.cancelPendingSort();
+            host.showLoading();
+            host.loadConfigThenRequestSourceSort();
+            return;
+        }
         if (!isPrerequisiteReady()) return;
         sourceHomePending = false;
         effectiveMode = HawkConfig.HOME_MODE_SOURCE;
+        lastAppliedApiUrl = apiUrl;
         host.showLoading();
         host.loadConfigThenRequestSourceSort();
     }
@@ -145,25 +190,37 @@ public final class HomeModeController {
     public void onSourceModeEnter() {
         sourceHomePending = false;
         effectiveMode = HawkConfig.HOME_MODE_SOURCE;
+        lastAppliedApiUrl = currentApiUrl();
     }
 
-    /** 配置拉取失败：保留偏好与 pending，视觉回落自有片单，等 TYPE_CONFIG_APPLIED 续接；仅 LOG.i 不弹配置错误框。 */
+    /**
+     * P2/P8：配置拉取失败或空 API / 空 home key → 保留偏好=1 + pending，视觉回落自有片单并
+     * 补轻量引导 Toast，等 TYPE_CONFIG_APPLIED 续接；绝不弹配置错误框。
+     */
     public void onUnavailable() {
         if (host.isActivityUnavailable()) return;
         if (getSavedMode() != HawkConfig.HOME_MODE_SOURCE) return;
         sourceHomePending = true;
         effectiveMode = HawkConfig.HOME_MODE_OWN;
+        host.cancelPendingSort();
+        host.setSkipNextUpdate();
         host.resetHomeFocus();
         host.buildOwnHome();
         host.showSuccess();
+        host.toast(R.string.home_source_needed_tip);
     }
 
-    /** 站源无分类：Toast 说明并写回偏好 0，回到自有片单。 */
+    /** P2：站源返回空分类 → Toast 说明并视觉回落自有片单，但保留偏好=1 + pending，绝不静默清掉用户偏好。 */
     public void onSortEmpty() {
         if (host.isActivityUnavailable()) return;
         host.toast(R.string.home_mode_source_empty_tip);
-        saveMode(HawkConfig.HOME_MODE_OWN);
-        onManualSourceExited();
+        sourceHomePending = true;
+        effectiveMode = HawkConfig.HOME_MODE_OWN;
+        host.cancelPendingSort();
+        host.setSkipNextUpdate();
+        host.resetHomeFocus();
+        host.buildOwnHome();
+        host.showSuccess();
     }
 
     /** 退出手动 SOURCE：取消在途请求、防在途 sortResult 回灌、恢复自有片单与焦点链。 */
@@ -172,6 +229,7 @@ public final class HomeModeController {
         host.setSkipNextUpdate();
         effectiveMode = HawkConfig.HOME_MODE_OWN;
         sourceHomePending = false;
+        lastAppliedApiUrl = "";
         host.resetHomeFocus();
         host.buildOwnHome();
         host.showSuccess();

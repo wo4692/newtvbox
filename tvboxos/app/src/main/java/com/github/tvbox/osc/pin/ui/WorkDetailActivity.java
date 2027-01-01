@@ -1738,6 +1738,8 @@ public class WorkDetailActivity extends BaseActivity {
                 emptyUnlockController.destroy();
                 emptyUnlockController = null;
             }
+            // P7：解锁态单击直达设置页，保持两步确认豁免以免鼠标需双击
+            FocusCoordinator.registerExempt(rvChannels);
             rvChannels.setOnClickListener(v -> openSettingFromEmpty());
         } else {
             rvChannels.setOnClickListener(null);
