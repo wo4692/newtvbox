@@ -1730,6 +1730,9 @@ public class WorkDetailActivity extends BaseActivity {
                 emptyUnlockController.destroy();
                 emptyUnlockController = null;
             }
+            // 无条件解除豁免：解锁态曾直接 registerExempt(rvChannels)，控制器为 null 时也必须清 tag，
+            // 否则有片源条目后鼠标首击即绕过 FocusCoordinator 两步确认闸门
+            FocusCoordinator.unregisterExempt(rvChannels);
             rvChannels.setOnClickListener(null);
             return;
         }
@@ -1742,6 +1745,8 @@ public class WorkDetailActivity extends BaseActivity {
             FocusCoordinator.registerExempt(rvChannels);
             rvChannels.setOnClickListener(v -> openSettingFromEmpty());
         } else {
+            // 锁定态 8 连击期间保持两步确认豁免
+            FocusCoordinator.registerExempt(rvChannels);
             rvChannels.setOnClickListener(null);
             if (emptyUnlockController == null) {
                 emptyUnlockController = new RepeatTapUnlockController(
