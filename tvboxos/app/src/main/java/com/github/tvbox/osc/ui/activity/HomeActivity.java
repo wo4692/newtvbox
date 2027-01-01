@@ -7,6 +7,7 @@ import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.View;
@@ -42,6 +43,7 @@ import com.github.tvbox.osc.ui.adapter.HomePageAdapter;
 import com.github.tvbox.osc.ui.fragment.GridFragment;
 import com.github.tvbox.osc.ui.home.OwnHomeFragment;
 import com.github.tvbox.osc.ui.home.OwnHomeMode;
+import com.github.tvbox.osc.ui.home.HomeModeController;
 import com.github.tvbox.osc.ui.home.OwnHomeNavAdapter;
 import com.github.tvbox.osc.ui.tv.widget.DefaultTransformer;
 import com.github.tvbox.osc.ui.tv.widget.FixedSpeedScroller;
@@ -108,6 +110,8 @@ public class HomeActivity extends BaseActivity {
     private HomeUnlockController unlockController;
     /** D3：顶栏展开/收起动画句柄，重复切换前先取消旧动画并同步 topHide 状态。 */
     private AnimatorSet topAnimatorSet;
+    /** v3.1.39：主页模式状态机（偏好持久化，与进程内解锁态独立）。 */
+    private HomeModeController homeModeController;
 
     private final Runnable mRunnable = new Runnable() {
         @SuppressLint("SetTextI18n")
@@ -185,6 +189,7 @@ public class HomeActivity extends BaseActivity {
             }
         }
         HiddenEntryPolicy.applyHome(this);
+        if (homeModeController == null) homeModeController = createHomeModeController();
         initData();
     }
 
@@ -303,11 +308,10 @@ public class HomeActivity extends BaseActivity {
                     skipNextUpdate = false;
                     return;
                 }
-                if (!ownHomeFallback) return;
+                boolean manualSource = isManualSourceMode();
+                if (!ownHomeFallback && !manualSource) return;
                 if (!homeSortLoading && !"__fallback__".equals(loadingSourceKey)) return;
                 SourceBean home = ApiConfig.get().getHomeSourceBean();
-                showSuccess();
-                clearHomePages();
                 List<MovieSort.SortData> newSortData;
                 if (absXml != null && absXml.classes != null && absXml.classes.sortList != null) {
                     newSortData = DefaultConfig.adjustSort(
@@ -316,11 +320,19 @@ public class HomeActivity extends BaseActivity {
                     newSortData = DefaultConfig.adjustSort(
                             home == null ? "" : home.getKey(), new ArrayList<>(), true);
                 }
-                updateSortData(newSortData);
-                initLegacyViewPager(absXml);
-                // 审查 #5：降级只切内容区，不覆盖「片单 | NEWTVBOX」标题与 8 连击视觉入口
                 homeSortLoading = false;
                 loadingSourceKey = null;
+                if (manualSource && newSortData.isEmpty()) {
+                    // 不先 clearHomePages()：避免空导航断焦点链
+                    if (homeModeController != null) homeModeController.onSortEmpty();
+                    return;
+                }
+                showSuccess();
+                clearHomePages();
+                updateSortData(newSortData);
+                initLegacyViewPager(absXml);
+                // 审查 #5：降级/站源模式只切内容区，不覆盖「片单 | NEWTVBOX」标题与 8 连击视觉入口
+                if (manualSource && homeModeController != null) homeModeController.onSourceModeEnter();
             }
         });
     }
@@ -329,10 +341,11 @@ public class HomeActivity extends BaseActivity {
     private boolean homeSortLoading = false;
     private String loadingSourceKey = null;
 
-    /** 零配置入口：不弹配置错误对话框、不强制拉配置、不加载 jar；首屏直出内容库。 */
+    /** 按 HOME_MODE 分支：默认自有片单零配置直出；手动站源模式按前置就绪状态进入或 pending 回落。 */
     private void initData() {
         showSuccess();
-        buildOwnHome();
+        if (homeModeController == null) homeModeController = createHomeModeController();
+        homeModeController.onInit();
         HiddenEntryPolicy.applyHome(this);
         if (dataInitOk) {
             checkContentLibraryFallback();
@@ -376,6 +389,7 @@ public class HomeActivity extends BaseActivity {
                     ApiConfig.get().loadJar(useCacheConfig, spider, new ApiConfig.LoadConfigCallback() {
                         @Override
                         public void success() {
+                            if (homeModeController != null) homeModeController.onConfigApplied();
                         }
 
                         @Override
@@ -385,8 +399,11 @@ public class HomeActivity extends BaseActivity {
                         @Override
                         public void error(String msg) {
                             LOG.i("own-home-silent-jar-error:" + msg);
+                            if (homeModeController != null) homeModeController.onConfigApplied();
                         }
                     });
+                } else if (homeModeController != null) {
+                    homeModeController.onConfigApplied();
                 }
             }
 
@@ -401,8 +418,153 @@ public class HomeActivity extends BaseActivity {
         }, HomeActivity.this);
     }
 
+    public boolean isManualSourceMode() {
+        return homeModeController != null && homeModeController.isManualSourceMode();
+    }
+
+    private HomeModeController createHomeModeController() {
+        return new HomeModeController(new HomeModeController.Host() {
+            @Override
+            public void showSuccess() {
+                HomeActivity.this.showSuccess();
+            }
+
+            @Override
+            public void showLoading() {
+                HomeActivity.this.showLoading();
+            }
+
+            @Override
+            public void resetHomeFocus() {
+                HomeActivity.this.resetHomeFocus();
+            }
+
+            @Override
+            public void buildOwnHome() {
+                HomeActivity.this.buildOwnHome();
+            }
+
+            @Override
+            public void loadConfigThenRequestSourceSort() {
+                HomeActivity.this.loadConfigThenRequestSourceSort();
+            }
+
+            @Override
+            public void cancelPendingSort() {
+                HomeActivity.this.cancelPendingSort();
+            }
+
+            @Override
+            public void checkContentLibraryFallback() {
+                HomeActivity.this.checkContentLibraryFallback();
+            }
+
+            @Override
+            public void setSkipNextUpdate() {
+                HomeActivity.this.setSkipNextUpdate();
+            }
+
+            @Override
+            public void toast(int resId) {
+                HomeActivity.this.toast(resId);
+            }
+
+            @Override
+            public boolean isActivityUnavailable() {
+                return HomeActivity.this.isActivityUnavailable();
+            }
+        });
+    }
+
+    private void resetHomeFocus() {
+        // 先屏蔽任何在途 sortResult，顺序不可颠倒：清页 → 展开顶栏（同步 topHide）→ 重绑标题 8 连击
+        skipNextUpdate = true;
+        clearHomePages();
+        if (topHide != 0) changeTop(false);
+        HiddenEntryPolicy.applyHome(this);
+    }
+
+    private void loadConfigThenRequestSourceSort() {
+        if (isActivityUnavailable()) return;
+        String api = Hawk.get(HawkConfig.API_URL, "");
+        if (api.isEmpty()) {
+            LOG.i("home-mode-config-error:api empty");
+            if (homeModeController != null) homeModeController.onUnavailable();
+            return;
+        }
+        ApiConfig.get().loadConfig(useCacheConfig, new ApiConfig.LoadConfigCallback() {
+            @Override
+            public void success() {
+                if (isActivityUnavailable()) return;
+                String spider = ApiConfig.get().getSpider();
+                if (!spider.isEmpty()) {
+                    ApiConfig.get().loadJar(useCacheConfig, spider, new ApiConfig.LoadConfigCallback() {
+                        @Override
+                        public void success() {
+                            requestSourceHome();
+                        }
+
+                        @Override
+                        public void notice(String msg) {
+                        }
+
+                        @Override
+                        public void error(String msg) {
+                            LOG.i("home-mode-jar-error:" + msg);
+                            requestSourceHome();
+                        }
+                    });
+                } else {
+                    requestSourceHome();
+                }
+            }
+
+            @Override
+            public void notice(String msg) {
+            }
+
+            @Override
+            public void error(String msg) {
+                LOG.i("home-mode-config-error:" + msg);
+                if (!isActivityUnavailable() && homeModeController != null) {
+                    homeModeController.onUnavailable();
+                }
+            }
+        }, HomeActivity.this);
+    }
+
+    private void requestSourceHome() {
+        if (isActivityUnavailable() || !isManualSourceMode()) return;
+        SourceBean home = ApiConfig.get().getHomeSourceBean();
+        if (home == null || TextUtils.isEmpty(home.getKey())) {
+            if (homeModeController != null) homeModeController.onSortEmpty();
+            return;
+        }
+        loadingSourceKey = home.getKey();
+        homeSortLoading = true;
+        skipNextUpdate = false;
+        sourceViewModel.getSort(loadingSourceKey);
+    }
+
+    private void cancelPendingSort() {
+        homeSortLoading = false;
+        loadingSourceKey = null;
+    }
+
+    private void setSkipNextUpdate() {
+        skipNextUpdate = true;
+    }
+
+    private void toast(int resId) {
+        if (!isActivityUnavailable()) {
+            Toast.makeText(mContext, resId, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     /** 内容库连续失败且存在历史 AbsSortXml 缓存时才启用原 sortResult 降级备胎。 */
     private void checkContentLibraryFallback() {
+        // 优先级铁律：手动站源主页禁用内容库自动降级备胎
+        if (isManualSourceMode()) return;
         PinConfig.IO.execute(new Runnable() {
             @Override
             public void run() {
@@ -576,6 +738,12 @@ public class HomeActivity extends BaseActivity {
             if (currentView != null) showFilterIcon((int) event.obj);
         } else if (event.type == RefreshEvent.TYPE_HOME_SOURCE_CHANGE) {
             refreshHome(false);
+        } else if (event.type == RefreshEvent.TYPE_HOME_MODE_CHANGE) {
+            if (homeModeController != null && event.obj instanceof Integer) {
+                homeModeController.applyMode((Integer) event.obj);
+            }
+        } else if (event.type == RefreshEvent.TYPE_CONFIG_APPLIED) {
+            if (homeModeController != null) homeModeController.onConfigApplied();
         }
     }
 
@@ -709,7 +877,8 @@ public class HomeActivity extends BaseActivity {
             startActivity(intent);
             return;
         }
-        if (!ownHomeFallback && sortFocused >= 0 && sortFocused < fragments.size()) {
+        if (!ownHomeFallback && !isManualSourceMode()
+                && sortFocused >= 0 && sortFocused < fragments.size()) {
             BaseLazyFragment fragment = fragments.get(sortFocused);
             if (fragment instanceof OwnHomeFragment) {
                 ((OwnHomeFragment) fragment).forceReload();
@@ -720,6 +889,7 @@ public class HomeActivity extends BaseActivity {
         if (home != null) {
             loadingSourceKey = home.getKey();
             homeSortLoading = true;
+            skipNextUpdate = false;
             sourceViewModel.getSort(loadingSourceKey);
         }
     }

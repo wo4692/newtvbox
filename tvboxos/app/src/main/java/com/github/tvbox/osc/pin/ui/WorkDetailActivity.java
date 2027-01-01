@@ -615,6 +615,8 @@ public class WorkDetailActivity extends BaseActivity {
         if (tvOverview == null || rvChannels == null) return;
         if (creditRows.isEmpty()) {
             if (similarVisible) {
+                // D-F3：无演职员标签时 tvOverview 下行直达相似影片，形成 tvOverview → rvSimilar → rvChannels 闭环
+                tvOverview.setNextFocusDownId(R.id.rvSimilar);
                 rvSimilar.setNextFocusUpId(R.id.tvOverview);
                 rvSimilar.setNextFocusDownId(R.id.rvChannels);
                 rvSimilar.setNextFocusRightId(R.id.rvChannels);
@@ -1667,6 +1669,9 @@ public class WorkDetailActivity extends BaseActivity {
     private void showChannelLoading(boolean show) {
         pbChannelLoading.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
+            // D-F2：隐藏空态前清焦点并销毁连击控制器，不留 GONE 且 focusable 的残留焦点
+            if (tvChannelEmpty.hasFocus()) tvChannelEmpty.clearFocus();
+            syncEmptyUnlock(false);
             // M2：加载态与空态文案互斥，避免「正在检索」与「未配置播放源」同时可见
             tvChannelEmpty.setVisibility(View.GONE);
             tvChannelHeader.setText("播放源 · 正在检索显示的频道…");
@@ -1709,37 +1714,36 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     /**
-     * R1 方案 A：简介页无源空态自身承接隐藏入口。
-     * 锁定态挂载 8 次 / 2000ms 连击控制器（复用 FocusCoordinator.registerExempt）；
-     * 已解锁态（从 fromDetail=true 设置页返回，含配置失败重试）单击直达设置页。
+     * R1 方案 A + D-F1：空态时连击控制器挂在 {@link #rvChannels} 容器（无子项，焦点自然落在容器），
+     * {@code tvChannelEmpty} 恒不可聚焦，保留 rvChannels 的 nextFocusLeft 回左栏能力，杜绝焦点陷阱。
+     * 锁定态 8 次 / 2000ms 解锁；已解锁态（fromDetail=true 返回，含配置失败重试）单击直达设置页。
+     * 非空态/加载态必须 destroy()，绝不拦截片源点击与 OK 键。
      */
     private void syncEmptyUnlock(boolean enabled) {
-        if (tvChannelEmpty == null) return;
+        if (tvChannelEmpty == null || rvChannels == null) return;
+        tvChannelEmpty.setFocusable(false);
+        tvChannelEmpty.setFocusableInTouchMode(false);
+        tvChannelEmpty.setClickable(false);
+        tvChannelEmpty.setOnClickListener(null);
         if (!enabled || destroyed || isFinishing()) {
             if (emptyUnlockController != null) {
                 emptyUnlockController.destroy();
                 emptyUnlockController = null;
             }
-            tvChannelEmpty.setOnClickListener(null);
-            tvChannelEmpty.setFocusable(false);
-            tvChannelEmpty.setFocusableInTouchMode(false);
-            tvChannelEmpty.setClickable(false);
+            rvChannels.setOnClickListener(null);
             return;
         }
-        tvChannelEmpty.setFocusable(true);
-        tvChannelEmpty.setFocusableInTouchMode(true);
-        tvChannelEmpty.setClickable(true);
         if (HiddenEntryPolicy.isUnlocked()) {
             if (emptyUnlockController != null) {
                 emptyUnlockController.destroy();
                 emptyUnlockController = null;
             }
-            tvChannelEmpty.setOnClickListener(v -> openSettingFromEmpty());
+            rvChannels.setOnClickListener(v -> openSettingFromEmpty());
         } else {
-            tvChannelEmpty.setOnClickListener(null);
+            rvChannels.setOnClickListener(null);
             if (emptyUnlockController == null) {
                 emptyUnlockController = new RepeatTapUnlockController(
-                        tvChannelEmpty, 8, 2000L, new RepeatTapUnlockController.Listener() {
+                        rvChannels, 8, 2000L, new RepeatTapUnlockController.Listener() {
                             @Override
                             public void onStep(int count) {
                             }
@@ -1815,7 +1819,7 @@ public class WorkDetailActivity extends BaseActivity {
     private boolean currentFocusValid() {
         View root = getWindow() == null ? null : getWindow().getDecorView();
         View focus = root == null ? null : root.findFocus();
-        return focus != null && focus.getVisibility() == View.VISIBLE;
+        return focus != null && focus.isFocusable() && focus.getVisibility() == View.VISIBLE;
     }
 
     // ---------------- 点源 → 原版详情页 ----------------
@@ -1985,6 +1989,15 @@ public class WorkDetailActivity extends BaseActivity {
                 && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT
                 && llSimilar != null && llSimilar.getVisibility() == View.VISIBLE
                 // ViewGroup.hasFocus() 已含子项焦点；再并 findFocus() 做防御，确保子卡片持焦时必命中
+                && rvSimilar != null && (rvSimilar.hasFocus() || rvSimilar.findFocus() != null)
+                && rvChannels != null && rvChannels.requestFocus()) {
+            return true;
+        }
+        // D-F3：相似卡片按 DOWN → 右栏 rvChannels（与 RIGHT 兜底对称）
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0
+                && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN
+                && llSimilar != null && llSimilar.getVisibility() == View.VISIBLE
                 && rvSimilar != null && (rvSimilar.hasFocus() || rvSimilar.findFocus() != null)
                 && rvChannels != null && rvChannels.requestFocus()) {
             return true;

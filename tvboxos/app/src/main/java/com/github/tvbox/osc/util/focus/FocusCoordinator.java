@@ -385,6 +385,13 @@ public final class FocusCoordinator {
         }
     }
 
+    /** 解除豁免标记（如临时连击控制器 destroy 时），恢复目标 View 的常规两步确认闸门。 */
+    public static void unregisterExempt(View view) {
+        if (view != null && view.getTag(EXEMPT_TAG_KEY) == Boolean.TRUE) {
+            view.setTag(EXEMPT_TAG_KEY, null);
+        }
+    }
+
     private static boolean isExempt(View view) {
         View cur = view;
         while (cur != null) {

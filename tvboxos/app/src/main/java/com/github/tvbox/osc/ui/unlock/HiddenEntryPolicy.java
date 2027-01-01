@@ -12,6 +12,9 @@ import com.github.tvbox.osc.ui.fragment.ModelSettingFragment;
  * <p>重启 APP 后自动恢复隐藏；旧 {@code HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED} 键值一律忽略。
  * 连续单击首页左上角「片单」标题 8 次解锁完整设置页；从首页进入的设置页 BACK / onDestroy、
  * 以及 HomeActivity.onResume 均复位到 LOCKED；从简介页进入的设置页返回时保留解锁态以便重试配置。</p>
+ *
+ * <p>v3.1.39：用户主动偏好 {@code HawkConfig.HOME_MODE}（自有片单 / 站源主页）持久化保存，
+ * 与本类的进程内解锁态完全独立，互不读写。</p>
  */
 public final class HiddenEntryPolicy {
 
@@ -21,7 +24,7 @@ public final class HiddenEntryPolicy {
      * SETTING_LEAVES 与 applyApiRowMode 精细管理，整行 GONE 会导致 8 连击入口不可见。
      */
     private static final int[] SETTING_ROWS = {
-            R.id.rowHomeApi, R.id.rowSourceManage, R.id.rowFilter,
+            R.id.rowHomeMode, R.id.rowHomeApi, R.id.rowSourceManage, R.id.rowFilter,
             R.id.rowPlay, R.id.rowDanmu, R.id.rowRender,
             R.id.rowWallpaper, R.id.rowCacheLeft
     };
@@ -29,7 +32,7 @@ public final class HiddenEntryPolicy {
     /** 受控叶子入口：锁定态全部 GONE；解锁态由 ModelSettingFragment.applyApiRowMode 等恢复。 */
     private static final int[] SETTING_LEAVES = {
             R.id.llApi, R.id.llApiRightGroup, R.id.llNewTvboxEntry,
-            R.id.llHomeApi, R.id.tvHomeLive, R.id.llSourceManage,
+            R.id.llHomeMode, R.id.llHomeApi, R.id.tvHomeLive, R.id.llSourceManage,
             R.id.llHomeRec, R.id.llHomeRecStyle, R.id.llSearchView,
             R.id.llPlay, R.id.llMediaCodec, R.id.m3u8Ad,
             R.id.danmuOpen, R.id.danmuApi, R.id.llRender,

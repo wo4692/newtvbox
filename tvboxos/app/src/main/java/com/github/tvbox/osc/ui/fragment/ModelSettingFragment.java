@@ -100,6 +100,8 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private RepeatTapUnlockController unlockController;
     private NewTvboxInfoDialog infoDialog;
     private TextView tvHomeApi;
+    private TextView tvHomeMode;
+    private View llHomeMode;
     private TextView tvSourceManage;
     private TextView tvDns;
     private TextView tvHomeRec;
@@ -136,6 +138,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
         super.onResume();
         if (tvSourceManage != null) tvSourceManage.setText(SourceManager.summary());
         if (tvHomeApi != null) tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
+        refreshHomeModeText();
         // 只做状态对齐，避免每次 onResume 抢焦点
         boolean want = isApiRowUnlocked();
         if (want != apiRowUnlocked) {
@@ -284,6 +287,47 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 ((BaseActivity) requireActivity()).changeWallpaper(true);
             }
         });
+        llHomeMode = findViewById(R.id.llHomeMode);
+        tvHomeMode = findViewById(R.id.tvHomeMode);
+        refreshHomeModeText();
+        llHomeMode.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                int current = Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_OWN);
+                List<Integer> modes = new ArrayList<>();
+                modes.add(HawkConfig.HOME_MODE_OWN);
+                modes.add(HawkConfig.HOME_MODE_SOURCE);
+                SelectDialog<Integer> dialog = new SelectDialog<>(mActivity);
+                dialog.setTip(getString(R.string.home_mode_tip));
+                dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<Integer>() {
+                    @Override
+                    public void click(Integer value, int pos) {
+                        dialog.dismiss();
+                        Hawk.put(HawkConfig.HOME_MODE, value);
+                        refreshHomeModeText();
+                        EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HOME_MODE_CHANGE, value));
+                    }
+
+                    @Override
+                    public String getDisplay(Integer val) {
+                        return getString(val != null && val == HawkConfig.HOME_MODE_SOURCE
+                                ? R.string.home_mode_source : R.string.home_mode_own);
+                    }
+                }, new DiffUtil.ItemCallback<Integer>() {
+                    @Override
+                    public boolean areItemsTheSame(@NonNull @NotNull Integer oldItem, @NonNull @NotNull Integer newItem) {
+                        return oldItem.equals(newItem);
+                    }
+
+                    @Override
+                    public boolean areContentsTheSame(@NonNull @NotNull Integer oldItem, @NonNull @NotNull Integer newItem) {
+                        return oldItem.equals(newItem);
+                    }
+                }, modes, current);
+                dialog.show();
+            }
+        });
         findViewById(R.id.llHomeApi).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -301,6 +345,11 @@ public class ModelSettingFragment extends BaseLazyFragment {
                             ApiConfig.get().setSourceBean(value);
                             tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
                             EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HOME_SOURCE_CHANGE));
+                            if (Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_OWN)
+                                    == HawkConfig.HOME_MODE_OWN) {
+                                Toast.makeText(mContext, R.string.home_mode_own_source_tip,
+                                        Toast.LENGTH_SHORT).show();
+                            }
                         }
 
                         @Override
@@ -894,6 +943,13 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 });
         apiRowUnlocked = isApiRowUnlocked();
         applyApiRowMode(apiRowUnlocked);
+    }
+
+    private void refreshHomeModeText() {
+        if (tvHomeMode == null) return;
+        int mode = Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_OWN);
+        tvHomeMode.setText(mode == HawkConfig.HOME_MODE_SOURCE
+                ? R.string.home_mode_source : R.string.home_mode_own);
     }
 
     /** 仅认进程内解锁态；忽略旧 HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED 键值，重启自动恢复隐藏。 */

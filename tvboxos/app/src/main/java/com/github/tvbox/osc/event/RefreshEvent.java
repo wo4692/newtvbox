@@ -27,6 +27,8 @@ public class RefreshEvent {
     public static final int TYPE_PLAY_QUALITY = 20;
     /** S1：播放配置与 jar 均已加载就绪，详情页据此按新配置重算右栏（obj = 已生效的 API_URL）。 */
     public static final int TYPE_CONFIG_APPLIED = 21;
+    /** 用户切换主页模式（obj = HOME_MODE_OWN / HOME_MODE_SOURCE）。 */
+    public static final int TYPE_HOME_MODE_CHANGE = 22;
     public int type;
     public Object obj;
 

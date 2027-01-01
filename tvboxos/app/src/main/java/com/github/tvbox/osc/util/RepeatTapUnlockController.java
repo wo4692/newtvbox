@@ -78,6 +78,7 @@ public final class RepeatTapUnlockController
         reset();
         target.setOnTouchListener(null);
         target.setOnKeyListener(null);
+        FocusCoordinator.unregisterExempt(target);
     }
 
     @Override
