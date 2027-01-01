@@ -494,7 +494,7 @@ public class HomeActivity extends BaseActivity {
     private boolean homeSortLoading = false;
     private String loadingSourceKey = null;
 
-    /** 按 HOME_MODE 分支：默认自有片单零配置直出；手动站源模式按前置就绪状态进入或 pending 回落。 */
+    /** 按 HOME_MODE 分支：默认站源主页，前置未就绪时视觉回落自有片单并 pending，配置就绪后自动续接。 */
     private void initData() {
         showSuccess();
         if (homeModeController == null) homeModeController = createHomeModeController();

@@ -19,7 +19,7 @@ public class HawkConfig {
     public static final String LIVE_API_HISTORY = "live_api_history";
     public static final String EPG_HISTORY = "epg_history";
     public static final String HOME_API = "home_api";
-    /** 用户主动选择的「主页模式」偏好（0=自有片单默认 / 1=站源主页），持久化；
+    /** 用户主动选择的「主页模式」偏好（0=自有片单 / 1=站源主页（默认）），持久化；
      *  与隐藏入口解锁态 HiddenEntryPolicy / 旧 NEW_TVBOX_SETTINGS_UNLOCKED 完全独立，绝不混用。 */
     public static final String HOME_MODE = "home_mode";
     public static final int HOME_MODE_OWN = 0;

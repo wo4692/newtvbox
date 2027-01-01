@@ -12,12 +12,12 @@ import com.orhanobut.hawk.Hawk;
  *
  * <p>三层状态严格分离：
  * <ul>
- *   <li>偏好层：{@link HawkConfig#HOME_MODE} 持久化 0=自有片单（默认）/ 1=站源主页，
+ *   <li>偏好层：{@link HawkConfig#HOME_MODE} 持久化 1=站源主页（默认）/ 0=自有片单，
  *       与隐藏入口策略 {@code HiddenEntryPolicy} 完全独立，绝不读写旧 {@code NEW_TVBOX_SETTINGS_UNLOCKED}；</li>
  *   <li>安全门层：{@code HiddenEntryPolicy.isVisible()} 仅控制设置页前几行播放相关选项可见性；</li>
  *   <li>运行态层：{@link #effectiveMode} + {@code ownHomeFallback} + {@link #sourceHomePending}。</li>
  * </ul>
- * 优先级铁律：手动 SOURCE > 自动降级备胎 ownHomeFallback > 默认 OWN。
+ * 优先级铁律：手动 SOURCE > 自动降级备胎 ownHomeFallback > 默认 SOURCE（前置未就绪时视觉回落 OWN pending）。
  * 手动 SOURCE 时禁用内容库连续失败降级检查。</p>
  */
 public final class HomeModeController {
@@ -46,8 +46,10 @@ public final class HomeModeController {
     }
 
     private final Host host;
-    private int effectiveMode = HawkConfig.HOME_MODE_OWN;
+    private int effectiveMode = HawkConfig.HOME_MODE_SOURCE;
     private boolean sourceHomePending;
+    /** 防重复 Toast：同一轮未就绪引导只提示一次，成功进入站源或手动切回自有片单后复位。 */
+    private boolean tipShown;
     /** P1：当前站源主页分类所对应的配置地址；用于识别配置变更后自动重拉分类。 */
     private String lastAppliedApiUrl = "";
 
@@ -55,12 +57,12 @@ public final class HomeModeController {
         this.host = host;
     }
 
-    /** 读取用户主动偏好；Hawk 异常一律回落 0（默认自有片单）。 */
+    /** 读取用户主动偏好；Hawk 异常一律回落 1（默认站源主页），已持久化偏好不迁移、不覆写。 */
     public static int readSavedMode() {
         try {
-            return Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_OWN);
+            return Hawk.get(HawkConfig.HOME_MODE, HawkConfig.HOME_MODE_SOURCE);
         } catch (Throwable ignored) {
-            return HawkConfig.HOME_MODE_OWN;
+            return HawkConfig.HOME_MODE_SOURCE;
         }
     }
 
@@ -122,7 +124,10 @@ public final class HomeModeController {
             host.showSuccess();
             host.resetHomeFocus();
             host.buildOwnHome();
-            host.toast(R.string.home_source_needed_tip);
+            if (!tipShown) {
+                host.toast(R.string.home_source_needed_tip);
+                tipShown = true;
+            }
             return;
         }
         applyMode(effectiveMode);
@@ -131,6 +136,7 @@ public final class HomeModeController {
     /** 用户切换主页模式（偏好持久化；锁定态设置页不可触达本行）。 */
     public void applyMode(int mode) {
         if (host.isActivityUnavailable()) return;
+        tipShown = false;
         int target = mode == HawkConfig.HOME_MODE_SOURCE
                 ? HawkConfig.HOME_MODE_SOURCE : HawkConfig.HOME_MODE_OWN;
         saveMode(target);
@@ -144,7 +150,10 @@ public final class HomeModeController {
             host.showSuccess();
             host.resetHomeFocus();
             host.buildOwnHome();
-            host.toast(R.string.home_source_needed_tip);
+            if (!tipShown) {
+                host.toast(R.string.home_source_needed_tip);
+                tipShown = true;
+            }
             return;
         }
         sourceHomePending = false;
@@ -174,6 +183,7 @@ public final class HomeModeController {
                 return;
             }
             host.cancelPendingSort();
+            tipShown = false;
             host.showLoading();
             host.loadConfigThenRequestSourceSort();
             return;
@@ -181,6 +191,7 @@ public final class HomeModeController {
         if (!isPrerequisiteReady()) return;
         sourceHomePending = false;
         effectiveMode = HawkConfig.HOME_MODE_SOURCE;
+        tipShown = false;
         lastAppliedApiUrl = apiUrl;
         host.showLoading();
         host.loadConfigThenRequestSourceSort();
@@ -191,6 +202,7 @@ public final class HomeModeController {
         sourceHomePending = false;
         effectiveMode = HawkConfig.HOME_MODE_SOURCE;
         lastAppliedApiUrl = currentApiUrl();
+        tipShown = false;
     }
 
     /**
@@ -207,7 +219,10 @@ public final class HomeModeController {
         host.resetHomeFocus();
         host.buildOwnHome();
         host.showSuccess();
-        host.toast(R.string.home_source_needed_tip);
+        if (!tipShown) {
+            host.toast(R.string.home_source_needed_tip);
+            tipShown = true;
+        }
     }
 
     /** P2：站源返回空分类 → Toast 说明并视觉回落自有片单，但保留偏好=1 + pending，绝不静默清掉用户偏好。 */
@@ -229,6 +244,7 @@ public final class HomeModeController {
         host.setSkipNextUpdate();
         effectiveMode = HawkConfig.HOME_MODE_OWN;
         sourceHomePending = false;
+        tipShown = false;
         lastAppliedApiUrl = "";
         host.resetHomeFocus();
         host.buildOwnHome();
