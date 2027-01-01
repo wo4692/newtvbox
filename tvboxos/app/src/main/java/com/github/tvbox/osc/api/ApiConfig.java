@@ -56,6 +56,7 @@ import java.io.InputStreamReader;
 import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,7 +73,8 @@ import java.util.regex.Pattern;
  */
 public class ApiConfig {
     private static ApiConfig instance;
-    private final LinkedHashMap<String, SourceBean> sourceBeanList;
+    /** S1：包装为同步 Map 并保持 LinkedHashMap 插入序，避免 parseJson 与匹配工作线程并发读写 HashMap。 */
+    private final Map<String, SourceBean> sourceBeanList;
     private SourceBean mHomeSource;
     private ParseBean mDefaultParse;
     private final List<LiveChannelGroup> liveChannelGroupList;
@@ -103,7 +105,7 @@ public class ApiConfig {
 
     private ApiConfig() {
         clearLoader();
-        sourceBeanList = new LinkedHashMap<>();
+        sourceBeanList = Collections.synchronizedMap(new LinkedHashMap<String, SourceBean>());
         liveChannelGroupList = new ArrayList<>();
         parseBeanList = new ArrayList<>();
         searchSourceBeanList = new ArrayList<>();
@@ -716,7 +718,9 @@ public class ApiConfig {
     private void resetConfigData() {
         clearSpiderCache();
         currentPlaySourceKey = "";
-        sourceBeanList.clear();
+        synchronized (sourceBeanList) {
+            sourceBeanList.clear();
+        }
         liveChannelGroupList.clear();
         parseBeanList.clear();
         searchSourceBeanList = new ArrayList<>();
@@ -746,38 +750,40 @@ public class ApiConfig {
         danmaku = DefaultConfig.safeJsonString(infoJson, "danmaku", "");
         // wallpaper
         wallpaper = DefaultConfig.safeJsonString(infoJson, "wallpaper", "");
-        // 远端站点源
+        // 远端站点源：整段写入持锁，匹配工作线程不会读到半重建的站点表
         SourceBean firstSite = null;
-        for (JsonElement opt : infoJson.get("sites").getAsJsonArray()) {
-            JsonObject obj = (JsonObject) opt;
-            if (!obj.has("key") || !obj.has("type") || !obj.has("api")) {
-                LOG.i("echo-skip incomplete site config: " + obj);
-                continue;
+        synchronized (sourceBeanList) {
+            for (JsonElement opt : infoJson.get("sites").getAsJsonArray()) {
+                JsonObject obj = (JsonObject) opt;
+                if (!obj.has("key") || !obj.has("type") || !obj.has("api")) {
+                    LOG.i("echo-skip incomplete site config: " + obj);
+                    continue;
+                }
+                SourceBean sb = new SourceBean();
+                String siteKey = obj.get("key").getAsString().trim();
+                sb.setKey(siteKey);
+                sb.setName(obj.has("name")?obj.get("name").getAsString().trim():siteKey);
+                sb.setType(obj.get("type").getAsInt());
+                sb.setApi(obj.get("api").getAsString().trim());
+                sb.setSearchable(DefaultConfig.safeJsonInt(obj, "searchable", 1));
+                sb.setQuickSearch(DefaultConfig.safeJsonInt(obj, "quickSearch", 1));
+                sb.setChangeable(DefaultConfig.safeJsonInt(obj, "changeable", 1));
+                if(siteKey.startsWith("py_")){
+                    sb.setFilterable(1);
+                }else {
+                    sb.setFilterable(DefaultConfig.safeJsonInt(obj, "filterable", 1));
+                }
+                sb.setPlayerUrl(DefaultConfig.safeJsonString(obj, "playUrl", ""));
+                sb.setExt(DefaultConfig.safeJsonString(obj, "ext", ""));
+                sb.setJar(DefaultConfig.safeJsonString(obj, "jar", ""));
+                sb.setPlayerType(DefaultConfig.safeJsonInt(obj, "playerType", -1));
+                sb.setCategories(DefaultConfig.safeJsonStringList(obj, "categories"));
+                sb.setTimeout(DefaultConfig.safeJsonInt(obj, "timeout", 0));
+                sb.setClickSelector(DefaultConfig.safeJsonString(obj, "click", ""));
+                sb.setStyle(DefaultConfig.safeJsonString(obj, "style", ""));
+                if (firstSite == null) firstSite = sb;
+                sourceBeanList.put(siteKey, sb);
             }
-            SourceBean sb = new SourceBean();
-            String siteKey = obj.get("key").getAsString().trim();
-            sb.setKey(siteKey);
-            sb.setName(obj.has("name")?obj.get("name").getAsString().trim():siteKey);
-            sb.setType(obj.get("type").getAsInt());
-            sb.setApi(obj.get("api").getAsString().trim());
-            sb.setSearchable(DefaultConfig.safeJsonInt(obj, "searchable", 1));
-            sb.setQuickSearch(DefaultConfig.safeJsonInt(obj, "quickSearch", 1));
-            sb.setChangeable(DefaultConfig.safeJsonInt(obj, "changeable", 1));
-            if(siteKey.startsWith("py_")){
-                sb.setFilterable(1);
-            }else {
-                sb.setFilterable(DefaultConfig.safeJsonInt(obj, "filterable", 1));
-            }
-            sb.setPlayerUrl(DefaultConfig.safeJsonString(obj, "playUrl", ""));
-            sb.setExt(DefaultConfig.safeJsonString(obj, "ext", ""));
-            sb.setJar(DefaultConfig.safeJsonString(obj, "jar", ""));
-            sb.setPlayerType(DefaultConfig.safeJsonInt(obj, "playerType", -1));
-            sb.setCategories(DefaultConfig.safeJsonStringList(obj, "categories"));
-            sb.setTimeout(DefaultConfig.safeJsonInt(obj, "timeout", 0));
-            sb.setClickSelector(DefaultConfig.safeJsonString(obj, "click", ""));
-            sb.setStyle(DefaultConfig.safeJsonString(obj, "style", ""));
-            if (firstSite == null) firstSite = sb;
-            sourceBeanList.put(siteKey, sb);
         }
         if (sourceBeanList != null && sourceBeanList.size() > 0) {
             String home = Hawk.get(HawkConfig.HOME_API, "");
@@ -1646,17 +1652,19 @@ public class ApiConfig {
     }
 
     public SourceBean getSource(String key) {
-        if (!sourceBeanList.containsKey(key)) {
-            if ("push_agent".equals(key)) {
-                SourceBean sourceBean = new SourceBean();
-                sourceBean.setKey("push_agent");
-                sourceBean.setName("推送");
-                sourceBean.setType(-1);
-                return sourceBean;
+        synchronized (sourceBeanList) {
+            if (!sourceBeanList.containsKey(key)) {
+                if ("push_agent".equals(key)) {
+                    SourceBean sourceBean = new SourceBean();
+                    sourceBean.setKey("push_agent");
+                    sourceBean.setName("推送");
+                    sourceBean.setType(-1);
+                    return sourceBean;
+                }
+                return null;
             }
-            return null;
+            return sourceBeanList.get(key);
         }
-        return sourceBeanList.get(key);
     }
 
     public void setSourceBean(SourceBean sourceBean) {
@@ -1677,7 +1685,9 @@ public class ApiConfig {
     }
 
     public List<SourceBean> getSourceBeanList() {
-        return new ArrayList<>(sourceBeanList.values());
+        synchronized (sourceBeanList) {
+            return new ArrayList<>(sourceBeanList.values());
+        }
     }
     public List<SourceBean> getSwitchSourceBeanList() {
         // 左栏与设置中的可选数据源：按用户定制排序并排除「不常用频道」
@@ -1687,9 +1697,11 @@ public class ApiConfig {
     private List<SourceBean> searchSourceBeanList;
     public List<SourceBean> getSearchSourceBeanList() {
         List<SourceBean> result = new ArrayList<>();
-        for (SourceBean bean : sourceBeanList.values()) {
-            if (bean.isSearchable() && !com.github.tvbox.osc.util.SourceManager.isHidden(bean.getKey())) {
-                result.add(bean);
+        synchronized (sourceBeanList) {
+            for (SourceBean bean : sourceBeanList.values()) {
+                if (bean.isSearchable() && !com.github.tvbox.osc.util.SourceManager.isHidden(bean.getKey())) {
+                    result.add(bean);
+                }
             }
         }
         searchSourceBeanList = result;

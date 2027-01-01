@@ -22,11 +22,13 @@ import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.BaseActivity;
 import com.github.tvbox.osc.bean.SourceBean;
+import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
 import com.github.tvbox.osc.pin.health.SourceHealth;
+import com.github.tvbox.osc.pin.health.SourceHealthStore;
 import com.github.tvbox.osc.pin.health.SourceHealthTester;
 import com.github.tvbox.osc.pin.image.PosterResolver;
 import com.github.tvbox.osc.pin.local.PinBindingStore;
@@ -59,6 +61,9 @@ import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
 import com.owen.tvrecyclerview.widget.V7GridLayoutManager;
 import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
+import org.greenrobot.eventbus.EventBus;
+import org.greenrobot.eventbus.Subscribe;
+import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -143,8 +148,11 @@ public class WorkDetailActivity extends BaseActivity {
     private long lastMatchedTmdbId = -1L;
     private String lastMatchedMediaType = "";
     private int lastMatchedYear = Integer.MIN_VALUE;
-    /** v3.1.31：配置地址变更后回本页时重算 PinChannelMatcher。 */
+    /** v3.1.31：进入本页时的配置地址快照；S1 起仅在「配置已就绪」后由事件驱动更新并重算。 */
     private String lastApiUrlForMatch = "";
+    /** S1：配置就绪事件在后台到达时暂存，回到前台 onResume 再重算。 */
+    private boolean configAppliedPending;
+    private boolean pageResumed;
     /** v3.1.4：简介页演职员无 TMDB id 时异步反查人物（seq 屏蔽过期回调 + 防重复点击）。 */
     private int personLookupSeq;
     private long lastPersonClickAt;
@@ -179,6 +187,7 @@ public class WorkDetailActivity extends BaseActivity {
         bindViews();
         readExtras();
         lastApiUrlForMatch = Hawk.get(HawkConfig.API_URL, "");
+        EventBus.getDefault().register(this);
         renderMeta(meta);
         startMetaResolve();
         // v3.1.36：extras 身份就绪即发一次相似影片请求（失败纯隐藏，不阻塞右栏）
@@ -1653,6 +1662,8 @@ public class WorkDetailActivity extends BaseActivity {
     private void showChannelLoading(boolean show) {
         pbChannelLoading.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
+            // M2：加载态与空态文案互斥，避免「正在检索」与「未配置播放源」同时可见
+            tvChannelEmpty.setVisibility(View.GONE);
             tvChannelHeader.setText("播放源 · 正在检索显示的频道…");
         }
     }
@@ -1878,6 +1889,11 @@ public class WorkDetailActivity extends BaseActivity {
         }
         healthSessions.clear();
         hiddenEntries.clear();
+        configAppliedPending = false;
+        pageResumed = false;
+        if (EventBus.getDefault().isRegistered(this)) {
+            EventBus.getDefault().unregister(this);
+        }
         super.onDestroy();
     }
 
@@ -1935,40 +1951,67 @@ public class WorkDetailActivity extends BaseActivity {
         return root == null ? null : root.findFocus();
     }
 
+    /**
+     * S1：只认「配置与 jar 已加载完成」后广播的就绪事件；即使在后台或销毁态收到也不崩溃。
+     * event.obj 携带发出事件时的 API_URL，用于丢弃过期事件。
+     */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onConfigApplied(RefreshEvent event) {
+        if (event == null || event.type != RefreshEvent.TYPE_CONFIG_APPLIED) return;
+        if (destroyed || isFinishing()) return;
+        if (event.obj instanceof String
+                && !TextUtils.equals((String) event.obj, Hawk.get(HawkConfig.API_URL, ""))) return;
+        configAppliedPending = true;
+        if (pageResumed) consumePendingConfigApplied();
+    }
+
+    private void consumePendingConfigApplied() {
+        if (!configAppliedPending || destroyed || isFinishing()) return;
+        configAppliedPending = false;
+        recomputeForCurrentApi();
+    }
+
+    /**
+     * S1：按已加载完成的新配置重算右栏。取消旧匹配与在测健康会话、清空进程内健康缓存（S2）
+     * 与折叠态集合，立即刷新空态，再用新 ApiConfig 快照启动 PinChannelMatcher。
+     */
+    private void recomputeForCurrentApi() {
+        if (destroyed || isFinishing()) return;
+        lastApiUrlForMatch = Hawk.get(HawkConfig.API_URL, "");
+        if (currentMatch != null) {
+            currentMatch.cancel();
+            currentMatch = null;
+        }
+        for (SourceHealthTester.Session s : healthSessions.values()) {
+            if (s != null) s.cancel();
+        }
+        healthSessions.clear();
+        hiddenEntries.clear();
+        foldExpanded = false;
+        // S2：配置切换作废上一配置的所有健康结论（纯内存，无合规影响）
+        SourceHealthStore.clear();
+        channelAdapter.setNewData(new ArrayList<ChannelEntry>());
+        channelLoading = false;
+        channelTotal = 0;
+        // 清 adapter 后立即刷新空态；与折叠行/健康空态互斥
+        updateChannelEmpty(false, null);
+        // A3：相似影片按作品身份绑定，不因播放配置切换而作废，由 requestSimilarIfNeeded() 统一管理
+        matchGeneration++;
+        resolveBindingsThenMatch();
+    }
+
+    @Override
+    protected void onPause() {
+        pageResumed = false;
+        super.onPause();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        // v3.1.31：从设置页配置播放源返回后重算 PinChannelMatcher
-        String currentApi = Hawk.get(HawkConfig.API_URL, "");
-        if (!TextUtils.equals(lastApiUrlForMatch, currentApi)) {
-            lastApiUrlForMatch = currentApi;
-            if (currentMatch != null) {
-                currentMatch.cancel();
-                currentMatch = null;
-            }
-            // 合并补强：同步取消在测健康会话并清空折叠态集合，防止旧会话回注污染新配置结果
-            for (SourceHealthTester.Session s : healthSessions.values()) {
-                if (s != null) s.cancel();
-            }
-            healthSessions.clear();
-            hiddenEntries.clear();
-            foldExpanded = false;
-            channelAdapter.setNewData(new ArrayList<ChannelEntry>());
-            channelLoading = false;
-            channelTotal = 0;
-            // 合并补强：清 adapter 后立即刷新空态，确保「未配置播放源」提示及时可见；
-            // 与折叠行/健康空态互斥（健康折叠行存在时 adapter 非空，本方法自动隐藏空态）
-            updateChannelEmpty(false, null);
-            // 合并补强：递增相似影片代际号并取消在途请求，隔离上一身份回包，再按当前身份重查
-            similarGeneration++;
-            SimilarRepository.cancel();
-            similarRequested = false;
-            lastSimilarIdentity = "";
-            requestSimilarIfNeeded();
-            // 审查 #11：递增代际号，丢弃上一轮仍在飞行中的 getVersion / getBinding 回调
-            matchGeneration++;
-            resolveBindingsThenMatch();
-        }
+        pageResumed = true;
+        // S1：不因 API_URL 变化提前锁定 lastApiUrlForMatch，等待配置就绪事件驱动重算
+        consumePendingConfigApplied();
         // I4/I10：仅当页面确实没有有效焦点时才补焦，不打断用户当前焦点
         if (!channelAdapter.getData().isEmpty() && !currentFocusValid()) {
             if (!focusChannelBySourceKey(lastPlayedSourceKey)) {

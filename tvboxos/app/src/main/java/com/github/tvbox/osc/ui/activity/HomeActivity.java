@@ -622,6 +622,13 @@ public class HomeActivity extends BaseActivity {
             }
         });
         if (hide && topHide == 0) {
+            // M4：收起顶栏时标题不可聚焦并复位 8 连击计数，避免误触不可见标题
+            if (unlockController != null) unlockController.reset();
+            if (tvName != null) {
+                tvName.clearFocus();
+                tvName.setFocusable(false);
+                tvName.setFocusableInTouchMode(false);
+            }
             animatorSet.playTogether(ObjectAnimator.ofObject(viewObj, "marginTop", new IntEvaluator(),
                             AutoSizeUtils.mm2px(this.mContext, 10.0f),
                             AutoSizeUtils.mm2px(this.mContext, 0.0f)),
@@ -634,6 +641,11 @@ public class HomeActivity extends BaseActivity {
             return;
         }
         if (!hide && topHide == 1) {
+            // M4：展开顶栏后恢复标题可聚焦（承接隐藏入口 8 连击）
+            if (tvName != null) {
+                tvName.setFocusable(true);
+                tvName.setFocusableInTouchMode(true);
+            }
             animatorSet.playTogether(ObjectAnimator.ofObject(viewObj, "marginTop", new IntEvaluator(),
                             AutoSizeUtils.mm2px(this.mContext, 0.0f),
                             AutoSizeUtils.mm2px(this.mContext, 10.0f)),

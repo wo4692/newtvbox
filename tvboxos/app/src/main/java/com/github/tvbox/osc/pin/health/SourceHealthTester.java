@@ -272,16 +272,16 @@ public final class SourceHealthTester {
         // 只移除自己占的那一条，避免旧任务结束时把同 key 的新任务从在测表里抹掉
         running.remove(t.key, t);
         releasePermit();
-        if (h != null) {
+        // S2：取消的任务（配置切换 / 重测抢占）绝不回写进程级缓存，
+        // 避免旧配置结论污染新配置下相同 sourceKey|vodId 的健康判定
+        if (!t.cancelled && !cancelled && h != null) {
             h.key = t.key;
             if (h.testedAt <= 0L) h.testedAt = System.currentTimeMillis();
             if (h.isSettled()) {
                 SourceHealthStore.put(t.key, h);
                 if (!TextUtils.isEmpty(t.resolvedKey)) SourceHealthStore.put(t.resolvedKey, h);
             }
-        }
-        if (!t.cancelled && !cancelled && h != null && t.cb != null) {
-            t.cb.onHealth(t.key, h);
+            if (t.cb != null) t.cb.onHealth(t.key, h);
         }
         pump();
     }

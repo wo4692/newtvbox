@@ -89,8 +89,8 @@ public final class ContentCardMapper {
         // 以内容库 tmdb_id 为权威，保证 (abs(id), work_type) 与 LocalLibrary.pinId 一致
         w.id = PinConfig.CH_MOVIE.equals(w.workType) ? tmdbId : -tmdbId;
         // 评分角标统一 10 分制 vote_avg，绝不取 score5；ratings[] 仅作来源信息
-        w.voteAvg = o.optDouble("vote_avg", 0d);
-        w.douban = o.optDouble("douban", w.douban);
+        w.voteAvg = optFiniteDouble(o, "vote_avg", 0d);
+        w.douban = optFiniteDouble(o, "douban", w.douban);
         w.hasDouban = !o.isNull("douban") && w.douban > 0d;
         w.score = PinConfig.isMovieChannel(w.workType)
                 ? (w.hasDouban ? w.douban : w.voteAvg) : w.voteAvg;
@@ -141,16 +141,22 @@ public final class ContentCardMapper {
         e.displayPoster = PosterResolver.normalizeExternalPoster(
                 PosterResolver.normalizePath(
                         o.optString("poster_url", o.optString("poster", ""))));
-        e.displayScore = o.optDouble("rating", 0d);
+        e.displayScore = optFiniteDouble(o, "rating", 0d);
         e.ratingSource = o.optString("rating_source", "");
         e.displayYear = o.optInt("year", 0);
         e.type = o.optString("type", "");
-        e.popularity = o.optDouble("popularity", 0d);
+        e.popularity = optFiniteDouble(o, "popularity", 0d);
         e.searchTitle = e.displayTitle;
         return e;
     }
 
     private static String clean(String s) {
         return s == null ? "" : s.trim();
+    }
+
+    /** A1：非有限浮点（NaN / Infinity）一律归零，避免渲染「NaN」评分角标。 */
+    private static double optFiniteDouble(JSONObject o, String key, double fallback) {
+        double v = o.optDouble(key, fallback);
+        return Double.isNaN(v) || Double.isInfinite(v) ? 0d : v;
     }
 }

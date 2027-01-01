@@ -944,11 +944,12 @@ public class ModelSettingFragment extends BaseLazyFragment {
     }
 
     /**
-     * v3.1.31：配置地址变更后不再无条件重启 APP；静默拉取配置供播放匹配，
-     * 然后直接结束设置页——从简介页进入则返回简介页并重算匹配，从首页进入则回首页。
+     * S1：配置地址变更后不重启 APP；等待 {@code loadConfig} 与（若有 spider）{@code loadJar}
+     * 全部完成后再广播 {@link RefreshEvent#TYPE_CONFIG_APPLIED} 并结束设置页，
+     * 保证简介页返回后按「已加载完成」的新配置快照重算右栏。失败则提示「配置未生效」并结束。
      */
     private void applyConfigSilentlyThenReturn() {
-        Toast.makeText(mContext, "配置已保存", Toast.LENGTH_SHORT).show();
+        Toast.makeText(mContext, "配置已保存，正在加载…", Toast.LENGTH_SHORT).show();
         clearConfigSwitchCache();
         ApiConfig.get().loadConfig(false, new ApiConfig.LoadConfigCallback() {
             @Override
@@ -958,6 +959,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     ApiConfig.get().loadJar(false, spider, new ApiConfig.LoadConfigCallback() {
                         @Override
                         public void success() {
+                            notifyConfigAppliedAndFinish();
                         }
 
                         @Override
@@ -967,8 +969,12 @@ public class ModelSettingFragment extends BaseLazyFragment {
                         @Override
                         public void error(String msg) {
                             LOG.i("own-setting-jar-error:" + msg);
+                            Toast.makeText(App.getInstance(), "配置未生效", Toast.LENGTH_SHORT).show();
+                            finishSettingSafely();
                         }
                     });
+                } else {
+                    notifyConfigAppliedAndFinish();
                 }
             }
 
@@ -979,11 +985,22 @@ public class ModelSettingFragment extends BaseLazyFragment {
             @Override
             public void error(String msg) {
                 LOG.i("own-setting-config-error:" + msg);
-                // 合并补强：配置拉取/解析失败时明确提示「配置未生效」，
-                // 避免返回简介页后把「尚无已启用的频道」误认为配置成功
+                // 配置拉取/解析失败时明确提示「配置未生效」，避免把无源空态误认为配置成功
                 Toast.makeText(App.getInstance(), "配置未生效", Toast.LENGTH_SHORT).show();
+                finishSettingSafely();
             }
         }, mActivity);
+    }
+
+    /** 配置与 jar 均已就绪：先广播就绪事件（携带当前 API_URL），再结束设置页。 */
+    private void notifyConfigAppliedAndFinish() {
+        if (mActivity == null || mActivity.isFinishing()) return;
+        EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_CONFIG_APPLIED,
+                Hawk.get(HawkConfig.API_URL, "")));
+        finishSettingSafely();
+    }
+
+    private void finishSettingSafely() {
         if (mActivity != null && !mActivity.isFinishing()) {
             mActivity.finish();
         }
