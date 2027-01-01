@@ -11,37 +11,25 @@ import com.orhanobut.hawk.Hawk;
 import java.util.Collection;
 
 /**
- * 播放 / 配置相关入口隐藏策略（仅隐藏前几行播放相关选项，不是配置隐藏）。
+ * 配置入口可见性策略（v3.1.50 起已撤销隐藏机制）。
  *
- * <p>正确口径：只要当前 {@link HawkConfig#API_URL} 非空、配置历史非空，或曾在配置页手动输入过接口
- *（含直播接口），任一满足即写入持久标记 {@link HawkConfig#API_CONFIGURED_ONCE} 并永久不再隐藏，
- * 重启也不回落；之后即使清空地址也不再隐藏。8 连击仅进程内临时展开，不写持久标记。</p>
+ * <p>隐藏配置机制及 8 连击解锁已无条件撤销：配置页与全部配置相关选项无条件可见，
+ * 无需隐藏入口或连击解锁；收藏 / 历史 / 直播入口常驻。该类及方法签名仅因既有调用方保留，
+ * 所有状态位与持久标记均不再影响可见性。</p>
  *
- * <p>旧 {@code HawkConfig.NEW_TVBOX_SETTINGS_UNLOCKED} 与 v3.1.46 的
- * {@link HawkConfig#CONFIG_MENU_RESTORED} 一律不再读写、不迁移。</p>
- *
- * <p>{@link #sUnlocked} = 8 连击进程内临时态；{@link #sRestored} = 持久已配置态缓存。
- * Hawk 读异常保守按未配置处理，写异常仅进程内生效。
- * 收藏 / 历史与直播入口属于用户数据 / 功能入口，不纳入本策略隐藏范围，锁定态常驻可见可点。</p>
- *
- * <p>v3.1.39：用户主动偏好 {@link HawkConfig#HOME_MODE}（自有片单 / 站源主页）持久化保存，
- * 与本类的解锁 / 持久态完全独立，互不读写。</p>
+ * <p>用户主动偏好 {@link HawkConfig#HOME_MODE}（自有片单 / 站源主页）仍独立持久化保存，
+ * 与本类完全无关。</p>
  */
 public final class HiddenEntryPolicy {
 
-    /**
-     * 整行容器：锁定态 GONE，GONE 行由 FocusCoordinator.findFirstFocusable() 自动跳过。
-     * D1：不含 rowApi——其子元素（llNewTvboxEntry / llApi / llApiRightGroup）由
-     * SETTING_LEAVES 与 applyApiRowMode 精细管理，整行 GONE 会导致 8 连击入口不可见。
-     * 不含 rowHistory——历史合并 / 历史记录属于用户数据入口，锁定态常驻可见。
-     */
+    /** 整行容器：无条件 VISIBLE（隐藏策略已撤销）。 */
     private static final int[] SETTING_ROWS = {
             R.id.rowHomeMode, R.id.rowHomeApi, R.id.rowSourceManage, R.id.rowFilter,
             R.id.rowPlay, R.id.rowDanmu, R.id.rowRender,
             R.id.rowWallpaper, R.id.rowCacheLeft
     };
 
-    /** 受控叶子入口：锁定态全部 GONE；可见态由 ModelSettingFragment.applyApiRowMode 等恢复。 */
+    /** 受控叶子入口：无条件 VISIBLE；由 ModelSettingFragment.applyApiRowMode 等继续管理。 */
     private static final int[] SETTING_LEAVES = {
             R.id.llApi, R.id.llApiRightGroup, R.id.llNewTvboxEntry,
             R.id.llHomeMode, R.id.llHomeApi, R.id.tvHomeLive, R.id.llSourceManage,
@@ -65,12 +53,14 @@ public final class HiddenEntryPolicy {
     private HiddenEntryPolicy() {
     }
 
-    /** 8 连击进程内临时态，绝不读写持久化存储。 */
+    /** @deprecated 隐藏策略已撤销，仅保留方法签名兼容既有调用方。 */
+    @Deprecated
     public static boolean isUnlocked() {
         return sUnlocked;
     }
 
-    /** 惰性读取持久已配置态；读异常保守返回 false，绝不让用户被意外永久展开。 */
+    /** @deprecated 隐藏策略已撤销，仅保留方法签名兼容既有调用方。 */
+    @Deprecated
     public static boolean isRestored() {
         if (sRestored || sRestoredLoaded) return sRestored;
         synchronized (HiddenEntryPolicy.class) {
@@ -85,15 +75,13 @@ public final class HiddenEntryPolicy {
         }
     }
 
-    /** 统一的隐藏 / 展开判定：进程内 8 连击临时态或持久已配置态任一成立即展开。 */
+    /** 隐藏配置机制已撤销：配置页与全部选项无条件可见，无需隐藏入口或连击解锁。 */
     public static boolean isVisible() {
-        return isUnlocked() || isRestored();
+        return true;
     }
 
-    /**
-     * 启动初始化（{@code App.onCreate()} 中 {@code Hawk.init().build()} 之后调用）：
-     * 读持久标记；若为 false 但当前 API / 历史 / 线路列表任一非空，则补写标记并永久不再隐藏。
-     */
+    /** @deprecated 隐藏策略已撤销，保留签名兼容既有调用方，不再影响可见性。 */
+    @Deprecated
     public static void initFromStorage() {
         if (isRestored()) return;
         boolean hasConfig = hasNonEmptyText(HawkConfig.API_URL)
@@ -106,7 +94,8 @@ public final class HiddenEntryPolicy {
         }
     }
 
-    /** 已在配置页输入 / 选择过配置接口：写入持久标记，重启也不再隐藏。 */
+    /** @deprecated 隐藏策略已撤销，保留签名兼容既有调用方，不再影响可见性。 */
+    @Deprecated
     public static void markApiConfigured() {
         try {
             Hawk.put(HawkConfig.API_CONFIGURED_ONCE, true);
@@ -145,35 +134,36 @@ public final class HiddenEntryPolicy {
         }
     }
 
-    /** 8 连击达成：仅进程内临时展开，不写任何 Hawk 键，也不永久化。 */
+    /** @deprecated 隐藏策略已撤销，保留签名兼容既有调用方，不再影响可见性。 */
+    @Deprecated
     public static void unlock() {
         sUnlocked = true;
     }
 
-    /** 仅清进程内临时展开态，不写 Hawk；已持久配置时 isVisible() 仍恒 true。 */
+    /** @deprecated 隐藏策略已撤销，保留签名兼容既有调用方，已无副作用。 */
+    @Deprecated
     public static void reset() {
         sUnlocked = false;
     }
 
-    /** 首页隐藏态：锁定态标题承接 8 连击；可见态恢复正常标题与常规焦点。 */
+    /** 首页状态对齐：无条件走基线可见态。 */
     public static void applyHome(HomeActivity activity) {
         if (activity == null) return;
         activity.applyHiddenHomeState();
     }
 
-    /** 设置页隐藏态隐藏 / 可见态恢复；保留关于（检查更新）与历史偏好项。 */
+    /** 设置页无条件恢复全部行与叶子入口；isManaged 跳过逻辑保留，由所属 Fragment 自行管理。 */
     public static void applySetting(ModelSettingFragment fragment) {
         if (fragment == null) return;
-        boolean visible = isVisible();
         for (int id : SETTING_ROWS) {
             View v = fragment.findViewById(id);
-            if (v != null) v.setVisibility(visible ? View.VISIBLE : View.GONE);
+            if (v != null) v.setVisibility(View.VISIBLE);
         }
         for (int id : SETTING_LEAVES) {
             View v = fragment.findViewById(id);
             if (v == null) continue;
-            if (visible && isManaged(id)) continue;
-            v.setVisibility(visible ? View.VISIBLE : View.GONE);
+            if (isManaged(id)) continue;
+            v.setVisibility(View.VISIBLE);
         }
     }
 

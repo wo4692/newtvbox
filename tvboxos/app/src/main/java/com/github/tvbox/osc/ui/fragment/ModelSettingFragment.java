@@ -35,7 +35,6 @@ import com.github.tvbox.osc.ui.dialog.ApiDialog;
 import com.github.tvbox.osc.ui.dialog.ApiHistoryDialog;
 import com.github.tvbox.osc.ui.dialog.BackupDialog;
 import com.github.tvbox.osc.ui.dialog.DanmuApiDialog;
-import com.github.tvbox.osc.ui.dialog.NewTvboxInfoDialog;
 import com.github.tvbox.osc.ui.dialog.SearchRemoteTvDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
@@ -49,8 +48,6 @@ import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.PlayerHelper;
-import com.github.tvbox.osc.util.RepeatTapUnlockController;
-import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.lzy.okgo.OkGo;
 import com.lzy.okgo.callback.FileCallback;
@@ -81,9 +78,6 @@ import com.github.tvbox.osc.util.SourceManager;
  */
 public class ModelSettingFragment extends BaseLazyFragment {
     private static final int REQUEST_LOCAL_CONFIG = 1001;
-    /** v3.1.24：NEW TVBOX 设置页首行解锁手势参数 */
-    private static final int UNLOCK_TAPS = 8;
-    private static final long UNLOCK_WINDOW_MS = 2000L;
     private TextView tvDebugOpen;
     private TextView tvMediaCodec;
     private TextView tvParseWebView;
@@ -98,8 +92,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private View llApiLine;
     private View llNewTvboxEntry;
     private boolean apiRowUnlocked;
-    private RepeatTapUnlockController unlockController;
-    private NewTvboxInfoDialog infoDialog;
     private TextView tvHomeApi;
     private TextView tvHomeMode;
     private View llHomeMode;
@@ -907,45 +899,8 @@ public class ModelSettingFragment extends BaseLazyFragment {
         findViewById(R.id.llIjkCachePlay).setOnClickListener((view -> onClickIjkCachePlay(view)));
         findViewById(R.id.llClearCache).setOnClickListener((view -> onClickClearCache(view)));
 
-        // v3.1.24：全新安装首行锁定入口与 8 连击解锁（原 llApi / llApiHistory 监听器一行不改）
+        // 隐藏配置机制已撤销：不再挂载 8 连击入口，配置地址 + 配置历史无条件可见
         llNewTvboxEntry = findViewById(R.id.llNewTvboxEntry);
-        // v3.1.27：8 连击解锁入口豁免全局两步确认，保证连续点击每次都进 RepeatTapUnlockController
-        FocusCoordinator.registerExempt(llNewTvboxEntry);
-        llNewTvboxEntry.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                if (!hasFocus) {
-                    if (unlockController != null) unlockController.reset();
-                    dismissNewTvboxInfo();
-                }
-            }
-        });
-        unlockController = new RepeatTapUnlockController(
-                llNewTvboxEntry, UNLOCK_TAPS, UNLOCK_WINDOW_MS,
-                new RepeatTapUnlockController.Listener() {
-                    @Override
-                    public void onStep(int count) {
-                        showNewTvboxInfo();
-                    }
-
-                    @Override
-                    public void onUnlocked() {
-                        HiddenEntryPolicy.unlock();
-                        // 审查 #2：立即展开全部隐藏行，避免设置页内 8 连击后仍留 9 行 GONE
-                        HiddenEntryPolicy.applySetting(ModelSettingFragment.this);
-                        dismissNewTvboxInfo();
-                        applyApiRowMode(true);
-                    }
-
-                    @Override
-                    public boolean onBackPressed() {
-                        if (infoDialog != null && infoDialog.isShowing()) {
-                            dismissNewTvboxInfo();
-                            return true;
-                        }
-                        return false;
-                    }
-                });
         apiRowUnlocked = isApiRowUnlocked();
         applyApiRowMode(apiRowUnlocked);
     }
@@ -957,56 +912,28 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 ? R.string.home_mode_source : R.string.home_mode_own);
     }
 
-    /** 认 HiddenEntryPolicy.isVisible()（8 连击临时态或持久已配置态）；忽略旧 NEW_TVBOX_SETTINGS_UNLOCKED / CONFIG_MENU_RESTORED 键值。 */
+    /** 隐藏配置机制已撤销：配置地址行与全部配置入口无条件可用。 */
     private boolean isApiRowUnlocked() {
-        return HiddenEntryPolicy.isVisible();
+        return true;
     }
 
-    /** 首行互斥切换：锁定态仅 NEW TVBOX 入口，可见态恢复配置地址 + 配置历史 */
+    /** 无条件恢复配置地址 + 配置历史，隐藏 NEW TVBOX 解锁入口。 */
     private void applyApiRowMode(boolean unlocked) {
-        apiRowUnlocked = unlocked;
-        // D1：父容器必须常驻 VISIBLE，否则 llNewTvboxEntry 的 8 连击入口随父行 GONE 不可达
+        apiRowUnlocked = true;
         View rowApi = findViewById(R.id.rowApi);
         if (rowApi != null && rowApi.getVisibility() != View.VISIBLE) {
             rowApi.setVisibility(View.VISIBLE);
         }
         if (llNewTvboxEntry == null || llApi == null || llApiRightGroup == null) return;
-        if (unlocked) {
-            llApi.setVisibility(View.VISIBLE);
-            llApiRightGroup.setVisibility(View.VISIBLE);
-            llNewTvboxEntry.setVisibility(View.GONE);
-            refreshApiLineText();
-            llApi.requestFocus();
-            if (unlockController != null) unlockController.reset();
-        } else {
-            llApi.setVisibility(View.GONE);
-            llApiRightGroup.setVisibility(View.GONE);
-            llNewTvboxEntry.setVisibility(View.VISIBLE);
-            llNewTvboxEntry.requestFocus();
-        }
-    }
-
-    private void showNewTvboxInfo() {
-        if (mActivity == null || mActivity.isFinishing()) return;
-        if (infoDialog == null) {
-            infoDialog = new NewTvboxInfoDialog(mActivity);
-        }
-        if (!infoDialog.isShowing()) {
-            infoDialog.show();
-        }
-    }
-
-    private void dismissNewTvboxInfo() {
-        if (infoDialog != null && infoDialog.isShowing()) {
-            infoDialog.dismiss();
-        }
+        llApi.setVisibility(View.VISIBLE);
+        llApiRightGroup.setVisibility(View.VISIBLE);
+        llNewTvboxEntry.setVisibility(View.GONE);
+        refreshApiLineText();
+        llApi.requestFocus();
     }
 
     @Override
     protected void onFragmentPause() {
-        if (unlockController != null) unlockController.reset();
-        dismissNewTvboxInfo();
-        infoDialog = null;
     }
 
     /**
@@ -1340,12 +1267,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
     @Override
     public void onDestroyView() {
-        if (unlockController != null) {
-            unlockController.destroy();
-            unlockController = null;
-        }
-        dismissNewTvboxInfo();
-        infoDialog = null;
         super.onDestroyView();
         SettingActivity.callback = null;
     }

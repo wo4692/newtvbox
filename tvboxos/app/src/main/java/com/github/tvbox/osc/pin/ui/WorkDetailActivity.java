@@ -50,7 +50,6 @@ import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
 import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.activity.SettingActivity;
-import com.github.tvbox.osc.ui.unlock.HiddenEntryPolicy;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
@@ -1658,8 +1657,9 @@ public class WorkDetailActivity extends BaseActivity {
     /**
      * R1 方案 A + D-F1：空态时连击控制器挂在 {@link #rvChannels} 容器（无子项，焦点自然落在容器），
      * {@code tvChannelEmpty} 恒不可聚焦，保留 rvChannels 的 nextFocusLeft 回左栏能力，杜绝焦点陷阱。
-     * 锁定态 8 次 / 2000ms 临时展开；持久已配置态空态入口同样走鼠标两步确认（首击移焦、再击进入设置页，
-     * 含 fromDetail=true 返回后的配置失败重试）。非空态/加载态必须 destroy()，绝不拦截片源点击与 OK 键。
+     * 隐藏配置机制已撤销：空态入口直接 openSettingFromEmpty()，并走鼠标两步确认
+     *（首击移焦、再击进入设置页，含 fromDetail=true 返回后的配置失败重试）。
+     * 非空态/加载态必须 destroy()，绝不拦截片源点击与 OK 键。
      */
     private void syncEmptyUnlock(boolean enabled) {
         if (tvChannelEmpty == null || rvChannels == null) return;
@@ -1672,48 +1672,19 @@ public class WorkDetailActivity extends BaseActivity {
                 emptyUnlockController.destroy();
                 emptyUnlockController = null;
             }
-            // 无条件解除豁免：无论此前处于锁定态 8 连击还是解锁态，控制器销毁时都必须清 tag，
+            // 无条件解除豁免：控制器销毁时必须清 tag，
             // 否则有片源条目后鼠标首击即绕过 FocusCoordinator 两步确认闸门
             FocusCoordinator.unregisterExempt(rvChannels);
             rvChannels.setOnClickListener(null);
             return;
         }
-        if (HiddenEntryPolicy.isVisible()) {
-            if (emptyUnlockController != null) {
-                emptyUnlockController.destroy();
-                emptyUnlockController = null;
-            }
-            // P7：可见态空态入口同样走 FocusCoordinator 两步确认闸门：rvChannels 自身 focusable，
-            // 鼠标首击移焦并消费 UP，再击才执行 openSettingFromEmpty()，故不再 registerExempt
-            rvChannels.setOnClickListener(v -> openSettingFromEmpty());
-        } else {
-            // 锁定态 8 连击期间保持两步确认豁免
-            FocusCoordinator.registerExempt(rvChannels);
-            rvChannels.setOnClickListener(null);
-            if (emptyUnlockController == null) {
-                emptyUnlockController = new RepeatTapUnlockController(
-                        rvChannels, 8, 2000L, new RepeatTapUnlockController.Listener() {
-                            @Override
-                            public void onStep(int count) {
-                            }
-
-                            @Override
-                            public void onUnlocked() {
-                                if (destroyed || isFinishing()) return;
-                                HiddenEntryPolicy.unlock();
-                                openSettingFromEmpty();
-                            }
-
-                            @Override
-                            public boolean onBackPressed() {
-                                if (emptyUnlockController != null) emptyUnlockController.reset();
-                                return false;
-                            }
-                        });
-            } else {
-                emptyUnlockController.reset();
-            }
+        if (emptyUnlockController != null) {
+            emptyUnlockController.destroy();
+            emptyUnlockController = null;
         }
+        // 空态入口同样走 FocusCoordinator 两步确认闸门：rvChannels 自身 focusable，
+        // 鼠标首击移焦并消费 UP，再击才执行 openSettingFromEmpty()，不豁免
+        rvChannels.setOnClickListener(v -> openSettingFromEmpty());
     }
 
     private void openSettingFromEmpty() {

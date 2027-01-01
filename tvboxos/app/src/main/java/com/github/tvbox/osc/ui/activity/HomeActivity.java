@@ -241,18 +241,6 @@ public class HomeActivity extends BaseActivity {
         // v3.1.41：主导航胶囊横向间距 10dp → 4dp（AutoSize 缩放后 10dp 间隙过大）
         this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 4.0f));
         this.mGridView.setAdapter(this.navAdapter);
-        // 与 applyHiddenHomeState 联动：锁定态静态上键指向 tvName（8 连击入口），
-        // 可见态交给 onInBorderKeyEvent 恢复基线遥控器上下键刷新语义
-        this.mGridView.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
-            @Override
-            public void onChildViewAttachedToWindow(@NonNull View child) {
-                child.setNextFocusUpId(HiddenEntryPolicy.isVisible() ? View.NO_ID : R.id.tvName);
-            }
-
-            @Override
-            public void onChildViewDetachedFromWindow(@NonNull View child) {
-            }
-        });
         navAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
             @Override
             public void onChanged() {
@@ -350,20 +338,12 @@ public class HomeActivity extends BaseActivity {
                         return true;
                     }
                 }
-                if (direction != View.FOCUS_DOWN) {
-                    return false;
-                }
-                BaseLazyFragment f = focusedFragment();
-                if (f instanceof GridFragment) {
-                    return !((GridFragment) f).isLoad();
-                }
-                if (f instanceof OwnHomeFragment) {
-                    return !((OwnHomeFragment) f).isLoaded();
-                }
                 return false;
             }
         });
-        setLoadSir(this.contentLayout);
+        // S1：LoadSir 只包内容区 mViewPager，避免 loading 时把 mGridView / sourceQuickRow 一并置 GONE
+        // 导致遥控器全方向键与 OK 键无可聚焦目标
+        setLoadSir(this.mViewPager);
     }
 
     /** 审查 N3：安全取当前频道对应的 Fragment（fragments 可能尚未填充或越界）。 */
@@ -373,75 +353,51 @@ public class HomeActivity extends BaseActivity {
         return fragments.get(sortFocused);
     }
 
-    /** 主导航行上键焦点按隐藏态分态设置；锁定态保留 tvName 8 连击入口。 */
-    private void applyNavNextFocusUp() {
-        if (mGridView == null) return;
-        int upId = HiddenEntryPolicy.isVisible() ? View.NO_ID : R.id.tvName;
-        for (int i = 0; i < mGridView.getChildCount(); i++) {
-            mGridView.getChildAt(i).setNextFocusUpId(upId);
-        }
-    }
-
-    /** 由 HiddenEntryPolicy 调用：锁定态标题承接 8 连击；可见态恢复基线标题单击清缓存与长按设置。 */
+    /** 由 HiddenEntryPolicy 调用：隐藏配置机制已撤销，无条件恢复基线标题与单击清缓存 / 长按进设置。 */
     public void applyHiddenHomeState() {
         applySourceQuickRow();
-        applyNavNextFocusUp();
         if (tvName == null) return;
         tvName.clearAnimation();
-        if (HiddenEntryPolicy.isVisible()) {
-            if (unlockController != null) {
-                unlockController.destroy();
-                unlockController = null;
-            }
-            tvName.setText(R.string.app_name);
-            tvName.setFocusable(false);
-            tvName.setFocusableInTouchMode(false);
-            // 基线单击清缓存 / 长按进设置：标题不可聚焦，原生单击不受两步确认影响
-            tvName.setOnClickListener(v -> {
-                FastClickCheckUtil.check(v);
-                SourceBean home = ApiConfig.get().getHomeSourceBean();
-                String spider = ApiConfig.get().getSpider();
-                if (home != null && spider != null && !spider.isEmpty()) {
-                    String jar = home.getJar() == null ? "" : home.getJar();
-                    String jarUrl = !jar.isEmpty() ? jar : spider;
-                    String jarSource = jarUrl.split(";md5;")[0];
-                    File cspCacheDir = new File(FileUtils.getFilePath() + "/csp/" + MD5.string2MD5(jarSource) + ".jar");
-                    File jarCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarSource) + ".jar");
-                    File jarFullCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarUrl) + ".jar");
-                    Toast.makeText(mContext, "缓存已清除", Toast.LENGTH_LONG).show();
-                    new Thread(() -> {
-                        try {
-                            FileUtils.deleteFile(cspCacheDir);
-                            FileUtils.deleteFile(jarCacheDir);
-                            FileUtils.deleteFile(jarFullCacheDir);
-                            FileUtils.clearSpiderCacheFiles();
-                            ApiConfig.get().clearSpiderCache();
-                            refreshHome();
-                        } catch (Exception e) {
-                            e.printStackTrace();
-                        }
-                    }).start();
-                } else {
-                    jumpActivity(SettingActivity.class);
-                }
-            });
-            tvName.setOnLongClickListener(v -> {
+        if (unlockController != null) {
+            unlockController.destroy();
+            unlockController = null;
+        }
+        tvName.setText(R.string.app_name);
+        tvName.setFocusable(false);
+        tvName.setFocusableInTouchMode(false);
+        // 基线单击清缓存 / 长按进设置：标题不可聚焦，原生单击不受两步确认影响
+        tvName.setOnClickListener(v -> {
+            FastClickCheckUtil.check(v);
+            SourceBean home = ApiConfig.get().getHomeSourceBean();
+            String spider = ApiConfig.get().getSpider();
+            if (home != null && spider != null && !spider.isEmpty()) {
+                String jar = home.getJar() == null ? "" : home.getJar();
+                String jarUrl = !jar.isEmpty() ? jar : spider;
+                String jarSource = jarUrl.split(";md5;")[0];
+                File cspCacheDir = new File(FileUtils.getFilePath() + "/csp/" + MD5.string2MD5(jarSource) + ".jar");
+                File jarCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarSource) + ".jar");
+                File jarFullCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarUrl) + ".jar");
+                Toast.makeText(mContext, "缓存已清除", Toast.LENGTH_LONG).show();
+                new Thread(() -> {
+                    try {
+                        FileUtils.deleteFile(cspCacheDir);
+                        FileUtils.deleteFile(jarCacheDir);
+                        FileUtils.deleteFile(jarFullCacheDir);
+                        FileUtils.clearSpiderCacheFiles();
+                        ApiConfig.get().clearSpiderCache();
+                        refreshHome();
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                    }
+                }).start();
+            } else {
                 jumpActivity(SettingActivity.class);
-                return true;
-            });
-            return;
-        }
-        tvName.setText(R.string.own_home_title);
-        tvName.setOnClickListener(null);
-        tvName.setOnLongClickListener(null);
-        // D3：顶栏收起时（非「主页」tab）标题不可聚焦，避免对不可见标题连击；
-        // 切回「主页」后 changeTop(false) 同步 topHide=0 且恢复标题可聚焦
-        boolean titleVisible = topHide == 0;
-        tvName.setFocusable(titleVisible);
-        tvName.setFocusableInTouchMode(titleVisible);
-        if (unlockController == null) {
-            unlockController = new HomeUnlockController(this, tvName);
-        }
+            }
+        });
+        tvName.setOnLongClickListener(v -> {
+            jumpActivity(SettingActivity.class);
+            return true;
+        });
     }
 
     /** 站源主页模式显示「历史 / 收藏 / 直播」快捷行；自有首页模式隐藏，避免与 OwnHomeFragment.quickRow 重复。 */
@@ -1091,8 +1047,7 @@ public class HomeActivity extends BaseActivity {
             animatorSet.setDuration(200);
             animatorSet.start();
         } else {
-            // M4：仅锁定态展开顶栏后恢复标题可聚焦（承接隐藏入口 8 连击）；
-            // 持久已配置态标题按常规焦点处理，不再强制挂隐藏态标题
+            // 隐藏配置机制已撤销：HiddenEntryPolicy.isVisible() 恒 true，标题保持不可聚焦
             if (tvName != null && !HiddenEntryPolicy.isVisible()) {
                 tvName.setFocusable(true);
                 tvName.setFocusableInTouchMode(true);
