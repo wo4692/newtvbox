@@ -817,8 +817,7 @@ public final class TmdbSearchController implements TmdbSearchAdapter.Listener {
         if (!TextUtils.isEmpty(mediaType)) {
             intent.putExtra(DetailActivity.EXTRA_CANON_MEDIA_TYPE, mediaType);
         }
-        // v3.1.19：源站搜索结果进原版详情页同样不自动播放任何一集
-        intent.putExtra(DetailActivity.EXTRA_STAY_DETAIL, true);
+        // v3.1.40：回归旧版小窗直出播放，不再传 EXTRA_STAY_DETAIL（该标记已只读忽略）
         activity.startActivity(intent);
     }
 

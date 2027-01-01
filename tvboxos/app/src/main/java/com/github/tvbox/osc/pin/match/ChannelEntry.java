@@ -42,6 +42,17 @@ public final class ChannelEntry implements Serializable {
     /** v3.1.32：不可用但已被展开置灰显示（点击只重测该条，不进入播放/不写绑定）。 */
     public transient boolean demoted;
 
+    // ---------------- v3.1.40：健康检测/排序用内存字段（transient，不序列化不落盘） ----------------
+    /** 解析链路类型：direct / parse / cloud（健康结论回写）。 */
+    public transient String playKind = "";
+    /** 直链测速档位（{@link com.github.tvbox.osc.pin.health.SourceHealth#TIER_*}）。 */
+    public transient int speedTier = com.github.tvbox.osc.pin.health.SourceHealth.TIER_NONE;
+    /** 作品身份锚点（供 {@code DetailCheck} 详情二次校验），来自简介页 meta。 */
+    public transient String workTitle = "";
+    public transient int workYear;
+    public transient String workType = "";
+    public transient int workSeason;
+
     public String displayName() {
         return sourceName == null || sourceName.isEmpty() ? sourceKey : sourceName;
     }

@@ -19,42 +19,50 @@ import okhttp3.ResponseBody;
 /**
  * v3.1.32 直链探测（只探测，不使用、不缓存、不回传可播放直链给播放器 —— 定案①）。
  *
- * <p>判定原则「有充分证据才判不可用」：</p>
+ * <p>v3.1.40 二态改造（不再有「未确认」中间态，所有非可用结果都带明确原因）：</p>
  * <ul>
  *   <li><b>可用(1)</b>：HEAD 200/206 且 Content-Length&gt;0 且类型非 HTML/JSON；
  *       或 GET(Range 0-1023) 200/206 且首段不是 HTML/JSON/失效文本；m3u8 含 {@code #EXTM3U}
  *       且有 {@code #EXTINF} 或非注释 URI 行；</li>
- *   <li><b>不可用(-1)</b>：404/410；空 body 且 length=0；m3u8 200 但无 {@code #EXTM3U}；
- *       body 是 HTML 登录/验证/拦截页；带「已过期/已取消/不存在/失效」类失效文本的 403；</li>
- *   <li><b>未确认(0)</b>：401/403 需鉴权、超时、连接重置、5xx（一律不判死）。</li>
+ *   <li><b>不可用(-1)</b>：其余一切情况（404/410、鉴权失败、5xx、空 body、HTML/JSON 页、
+ *       失效文本、超时、DNS/SSL/连接异常），并填明确 {@link ProbeResult#reason}。</li>
  * </ul>
  *
- * <p>独立 OkHttpClient（连接/读取各 8s、允许自动跟随 301/302/307、跨域不禁用 header），
- * header 一律「原样」使用 play 结果下发的 header（仅补一个浏览器 UA 兜底）。</p>
+ * <p>client 与播放器同口径：{@code OkGoHelper.getItvClient()} 派生（同 DNS/hosts/SSL/代理/重定向），
+ * 连接/读/写各 20s；header 一律「原样」使用 play 结果下发的 header（仅补一个浏览器 UA 兜底）。</p>
  */
 public final class HealthProbe {
 
     public static final int OK = 1;
-    public static final int UNKNOWN = 0;
     public static final int FAILED = -1;
+    /** @deprecated v3.1.40 起二态判定（OK / FAILED），不再产出未确认态；保留常量仅为兼容旧引用。 */
+    @Deprecated
+    public static final int UNKNOWN = 0;
 
-    private static final long CONNECT_TIMEOUT_S = 8L;
-    /** HP-4：读超时放宽到 10s（连接保持 8s），保证 8~10s 的慢速源不被误杀。 */
-    private static final long READ_TIMEOUT_S = 10L;
+    private static final long CONNECT_TIMEOUT_S = 20L;
+    private static final long READ_TIMEOUT_S = 20L;
+    private static final long WRITE_TIMEOUT_S = 20L;
     private static final int RANGE_BYTES = 1024;
     private static final int M3U8_BYTES = 64 * 1024;
+    /** v3.1.40 测速：最多读 512KB、墙钟 2s 截止；阈值 快≥800KB/s、中≥200KB/s、慢&lt;200KB/s。 */
+    private static final int SPEED_BYTES = 512 * 1024;
+    private static final long SPEED_WALL_MS = 2000L;
+    private static final long SPEED_READ_TIMEOUT_S = 2L;
+    public static final int SPEED_FAST_KBPS = 800;
+    public static final int SPEED_MID_KBPS = 200;
 
     private static volatile OkHttpClient client;
+    private static volatile OkHttpClient speedClient;
 
     private HealthProbe() {
     }
 
     /**
-     * 探测结果：{@code verdict} 1=可用 / 0=未确认 / -1=不可用，附带证据标记，
-     * 由 {@link SourceHealthTester} 结合 playKind（云盘 / parse 型）做最终裁决。
+     * 探测结果：{@code verdict} 1=可用 / -1=不可用，附带证据标记与异常细分标记
+     * （{@code dnsError}/{@code sslError}/{@code timeout}/{@code ioError}），供上层判定是否再重试 1 次。
      */
     public static final class ProbeResult {
-        public int verdict = UNKNOWN;
+        public int verdict = FAILED;
         public String reason = "";
         public String resolvedUrl = "";
         public int httpCode;
@@ -69,6 +77,18 @@ public final class HealthProbe {
         public boolean ioError;
         /** 读取响应体阶段超时/连接重置（不可当「空 body」判死）。 */
         public boolean readError;
+        /** v3.1.40：异常细分（供重试判定）。 */
+        public boolean dnsError;
+        public boolean sslError;
+        public boolean timeout;
+    }
+
+    /** v3.1.40：测速结果（只存内存、仅用于展示速度档，不落盘）。 */
+    public static final class SpeedResult {
+        /** 估算速度（KB/s），0 表示未测到数据。 */
+        public int speedKBps;
+        /** 速度档：{@link SourceHealth#TIER_NONE} / {@code TIER_SLOW} / {@code TIER_MID} / {@code TIER_FAST}。 */
+        public int tier = SourceHealth.TIER_NONE;
     }
 
     private static final class Head {
@@ -87,6 +107,11 @@ public final class HealthProbe {
         boolean ioError;
         /** S1：读 body 超时/连接重置。绝不能当「body 为空」判不可用。 */
         boolean readError;
+        /** v3.1.40：异常细分与可展示原因。 */
+        boolean dnsError;
+        boolean sslError;
+        boolean timeout;
+        String errorReason = "";
         String finalUrl = "";
         byte[] body = new byte[0];
 
@@ -128,12 +153,16 @@ public final class HealthProbe {
         if (!TextUtils.isEmpty(get.finalUrl)) r.resolvedUrl = get.finalUrl;
         if (get.ioError) {
             r.ioError = true;
-            r.reason = "连接失败";
+            r.dnsError = get.dnsError;
+            r.sslError = get.sslError;
+            r.timeout = get.timeout;
+            r.reason = TextUtils.isEmpty(get.errorReason) ? "连接失败" : get.errorReason;
             return r;
         }
-        // S1：读超时/连接重置 → 一律 UNKNOWN，绝不当「body 为空」判不可用（慢速源误杀）
+        // S1：读超时/连接重置 → 二态判定为不可用，但原因明确标「读取超时」，绝不当「body 为空」误判
         if (get.readError) {
             r.readError = true;
+            r.timeout = true;
             r.reason = "读取超时";
             return r;
         }
@@ -272,10 +301,30 @@ public final class HealthProbe {
             if (read.error) g.readError = true;
         } catch (Throwable th) {
             g.ioError = true;
+            classifyError(g, th);
         } finally {
             close(resp);
         }
         return g;
+    }
+
+    /** v3.1.40：连接阶段异常细分（DNS / SSL / 超时 / 其它 IO）。 */
+    private static void classifyError(Get g, Throwable th) {
+        Throwable c = th;
+        if (c instanceof java.net.UnknownHostException) {
+            g.dnsError = true;
+            g.errorReason = "DNS 解析失败";
+        } else if (c instanceof javax.net.ssl.SSLException) {
+            g.sslError = true;
+            g.errorReason = "SSL 失败";
+        } else if (c instanceof java.net.SocketTimeoutException) {
+            g.timeout = true;
+            g.errorReason = "连接超时";
+        } else if (c instanceof java.io.IOException) {
+            g.errorReason = "连接失败";
+        } else {
+            g.errorReason = "连接失败";
+        }
     }
 
     /** S1：读异常必须回报给调用方（readError），绝不能静默返回空数组让上层按「空 body」判死。 */
@@ -349,20 +398,150 @@ public final class HealthProbe {
 
     private static synchronized OkHttpClient client() {
         if (client != null) return client;
+        client = buildClient(false);
+        return client;
+    }
+
+    private static synchronized OkHttpClient speedClient() {
+        if (speedClient != null) return speedClient;
+        speedClient = buildClient(true);
+        return speedClient;
+    }
+
+    /**
+     * v3.1.40：探测 client 与播放器同口径派生 —— 基座取 {@code OkGoHelper.getItvClient()}
+     * （同 DNS/hosts/SSL/代理/重定向），为空回退 catvod {@code OkHttp.client()}；
+     * 覆盖 conn/read/write 20s（测速 client 读超时 2s）。
+     */
+    private static OkHttpClient buildClient(boolean forSpeed) {
         OkHttpClient base = null;
         try {
-            base = com.github.catvod.net.OkHttp.client();
+            base = com.github.tvbox.osc.util.OkGoHelper.getItvClient();
         } catch (Throwable ignored) {
         }
+        if (base == null) {
+            try {
+                base = com.github.catvod.net.OkHttp.client();
+            } catch (Throwable ignored) {
+            }
+        }
         OkHttpClient.Builder b = base == null ? new OkHttpClient.Builder() : base.newBuilder();
-        b.connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
-                .readTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
-                .writeTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
+        try {
+            b.dns(com.github.tvbox.osc.util.OkGoHelper.playerDns());
+        } catch (Throwable ignored) {
+        }
+        if (forSpeed) {
+            b.connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+                    .readTimeout(SPEED_READ_TIMEOUT_S, TimeUnit.SECONDS)
+                    .writeTimeout(SPEED_READ_TIMEOUT_S, TimeUnit.SECONDS);
+        } else {
+            b.connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+                    .readTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
+                    .writeTimeout(WRITE_TIMEOUT_S, TimeUnit.SECONDS);
+        }
+        b.retryOnConnectionFailure(true)
                 .followRedirects(true)
                 .followSslRedirects(true);
-        client = b.build();
-        return client;
+        return b.build();
+    }
+
+    // ---------------- v3.1.40 测速 ----------------
+
+    /**
+     * 直链测速：最多读 512KB、墙钟 2s 截止即 close；m3u8 先取播放列表再测首个分片。
+     *
+     * <p>阈值：快 ≥ {@link #SPEED_FAST_KBPS} KB/s、中 ≥ {@link #SPEED_MID_KBPS} KB/s、慢 &lt; 200 KB/s；
+     * 异常/未读到数据返回 {@code tier = 0}（不影响可用性判定）。</p>
+     */
+    public static SpeedResult speedProbe(String url, HashMap<String, String> header, boolean m3u8) {
+        SpeedResult result = new SpeedResult();
+        String target = url == null ? "" : url.trim();
+        if (!isHttp(target)) return result;
+        if (m3u8 || isM3u8Url(target)) {
+            String segment = firstPlaylistUri(target, header);
+            if (TextUtils.isEmpty(segment) || !isHttp(segment)) return result;
+            target = segment;
+            if (isM3u8Url(target)) return result;
+        }
+        return measure(target, header);
+    }
+
+    /** 取 m3u8 首个非注释 URI（主子清单=子清单地址、媒体清单=首个分片），相对路径按清单地址解析。 */
+    private static String firstPlaylistUri(String playlistUrl, HashMap<String, String> header) {
+        Get g = get(playlistUrl, header, M3U8_BYTES);
+        if (g.ioError || g.readError || (g.code != 200 && g.code != 206)) return "";
+        String text = g.text();
+        if (TextUtils.isEmpty(text)) return "";
+        String base = TextUtils.isEmpty(g.finalUrl) ? playlistUrl : g.finalUrl;
+        for (String line : text.split("\r?\n")) {
+            String t = line == null ? "" : line.trim();
+            if (t.isEmpty() || t.charAt(0) == '#') continue;
+            return resolveUrl(base, t);
+        }
+        return "";
+    }
+
+    private static String resolveUrl(String base, String ref) {
+        try {
+            okhttp3.HttpUrl b = okhttp3.HttpUrl.parse(base);
+            if (b != null) {
+                okhttp3.HttpUrl r = b.resolve(ref);
+                if (r != null) return r.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return isHttp(ref) ? ref : "";
+    }
+
+    private static SpeedResult measure(String url, HashMap<String, String> header) {
+        SpeedResult r = new SpeedResult();
+        Response resp = null;
+        InputStream in = null;
+        long begin = android.os.SystemClock.elapsedRealtime();
+        int total = 0;
+        boolean wallStop = false;
+        try {
+            Request.Builder rb = new Request.Builder().url(url).get();
+            applyHeaders(rb, header);
+            rb.header("Range", "bytes=0-" + (SPEED_BYTES - 1));
+            resp = speedClient().newCall(rb.build()).execute();
+            if (resp.code() != 200 && resp.code() != 206) return r;
+            ResponseBody body = resp.body();
+            if (body == null) return r;
+            in = body.byteStream();
+            byte[] buf = new byte[16 * 1024];
+            while (total < SPEED_BYTES) {
+                if (android.os.SystemClock.elapsedRealtime() - begin >= SPEED_WALL_MS) {
+                    wallStop = true;
+                    break;
+                }
+                int want = Math.min(buf.length, SPEED_BYTES - total);
+                int n = in.read(buf, 0, want);
+                if (n <= 0) break;
+                total += n;
+            }
+        } catch (Throwable th) {
+            // 读超时/中断：用已读到的字节算速度；一个字节都没读到则视为测速失败（tier 0）
+        } finally {
+            try {
+                if (in != null) in.close();
+            } catch (Throwable ignored) {
+            }
+            close(resp);
+        }
+        long used = android.os.SystemClock.elapsedRealtime() - begin;
+        if (used < 1L) used = 1L;
+        if (total <= 0) {
+            r.speedKBps = 0;
+            r.tier = wallStop ? SourceHealth.TIER_SLOW : SourceHealth.TIER_NONE;
+            return r;
+        }
+        int kbps = (int) ((long) total * 1000L / 1024L / used);
+        r.speedKBps = Math.max(0, kbps);
+        if (r.speedKBps >= SPEED_FAST_KBPS) r.tier = SourceHealth.TIER_FAST;
+        else if (r.speedKBps >= SPEED_MID_KBPS) r.tier = SourceHealth.TIER_MID;
+        else r.tier = SourceHealth.TIER_SLOW;
+        return r;
     }
 
     // ---------------- 内容判定 ----------------

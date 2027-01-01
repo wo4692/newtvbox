@@ -27,6 +27,7 @@ import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
 import com.github.tvbox.osc.pin.api.PinException;
 import com.github.tvbox.osc.pin.entry.WorkEntry;
+import com.github.tvbox.osc.pin.health.PlayPathResolver;
 import com.github.tvbox.osc.pin.health.SourceHealth;
 import com.github.tvbox.osc.pin.health.SourceHealthStore;
 import com.github.tvbox.osc.pin.health.SourceHealthTester;
@@ -105,8 +106,9 @@ public class WorkDetailActivity extends BaseActivity {
     private PinChannelAdapter channelAdapter;
 
     /**
-     * v3.1.32：片源健康检测编排器（先测后入列）。只标状态、只折叠「证据充分判不可用」的条目，
-     * UNKNOWN 一律保留展示，seed/已绑定源只标状态不隐藏。
+     * v3.1.32：片源健康检测编排器（先测后入列）。只标状态、只折叠「不可用」的条目，
+     * seed/已绑定源只标状态不隐藏。
+     * <p>v3.1.40：两态判定（可用/不可用，带原因），不再产出「未确认」。</p>
      */
     private SourceHealthTester healthTester;
     /** v3.1.32：已折叠（判不可用、默认不展示）的片源条目，展开后置灰显示。 */
@@ -116,6 +118,16 @@ public class WorkDetailActivity extends BaseActivity {
     /** v3.1.32：entryKey → 在测会话（取消/重测用）。 */
     private final HashMap<String, SourceHealthTester.Session> healthSessions =
             new HashMap<String, SourceHealthTester.Session>();
+    /** v3.1.40：本代匹配是否已做过一次「空闲排序」（每代只排一次，重测后重置）。 */
+    private boolean resortedForMatch;
+    /** v3.1.40：延迟排序任务（onDone 400ms / 缓存全命中 300ms）。 */
+    private final Runnable resortRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || isFinishing()) return;
+            resortChannelsOnce();
+        }
+    };
 
     private WorkMeta meta = new WorkMeta();
     /** v3.1.29 A2：搜索卡（WD_OVERVIEW）自带简介，MetaResolver 交付的 seed 简介为空时优先显示。 */
@@ -189,6 +201,14 @@ public class WorkDetailActivity extends BaseActivity {
         // v3.1.32：health 旁路观察者（healthDetailResult/healthPlayResult），与真实详情/播放互不干扰
         healthTester = new SourceHealthTester(sourceViewModel);
         healthTester.start();
+        // v3.1.40：检测队列排空（空闲）后再排一次序，保证「快/中/慢」与三大类归位
+        healthTester.setIdleCallback(new SourceHealthTester.IdleCallback() {
+            @Override
+            public void onIdle() {
+                if (destroyed || isFinishing()) return;
+                if (!resortedForMatch) resortChannelsOnce();
+            }
+        });
         bindViews();
         readExtras();
         lastApiUrlForMatch = Hawk.get(HawkConfig.API_URL, "");
@@ -1188,6 +1208,9 @@ public class WorkDetailActivity extends BaseActivity {
         healthSessions.clear();
         // S4：换片/重新绑定后必须重置折叠态，否则 FAILED 不再折叠、折叠行永久消失
         foldExpanded = false;
+        // v3.1.40：新一轮条目的排序尚未执行
+        resortedForMatch = false;
+        if (rvChannels != null) rvChannels.removeCallbacks(resortRunnable);
         rebuildFoldRow();
         channelAdapter.notifyDataSetChanged();
         FocusCoordinator.restoreAnchor(rvChannels);
@@ -1206,6 +1229,9 @@ public class WorkDetailActivity extends BaseActivity {
             currentMatch = null;
         }
         final int gen = ++matchGeneration;
+        // v3.1.40：新一代匹配重置「本代已排序」标志并取消上一代遗留的延迟排序
+        resortedForMatch = false;
+        if (rvChannels != null) rvChannels.removeCallbacks(resortRunnable);
         lastMatchedTmdbId = meta.tmdbId;
         lastMatchedMediaType = safe(meta.mediaType);
         lastMatchedYear = meta.year;
@@ -1245,6 +1271,8 @@ public class WorkDetailActivity extends BaseActivity {
                         updateChannelEmpty(timedOut, failureReason);
                         // I4：仅当页面确实没有有效焦点时才补焦，绝不抢走左栏简介焦点
                         if (!currentFocusValid()) focusFirstChannel();
+                        // v3.1.40：匹配结束后延迟 400ms 尝试一次空闲排序（健康检测未空闲则等 idle 回调）
+                        scheduleResort(400L);
                     }
                 });
         if (currentMatch == null) {
@@ -1262,10 +1290,17 @@ public class WorkDetailActivity extends BaseActivity {
 
     /**
      * v3.1.32：条目先「原样立即入列」（不改原有排序/去重/置顶语义、不阻塞列表与点击），
-     * 再异步做健康检测：只有证据充分（FAILED）才收进折叠区，UNKNOWN 保留展示，seed 只标状态。
+     * 再异步做健康检测：只有证据充分（FAILED）才收进折叠区，seed 只标状态。
+     * v3.1.40：入列前带上作品身份锚点（片名/年份/类型/季号），供首源详情二次校验。
      */
     private void addChannelEntry(ChannelEntry entry) {
         if (entry == null) return;
+        if (meta != null) {
+            entry.workTitle = safe(meta.title);
+            entry.workYear = meta.year;
+            entry.workType = TextUtils.isEmpty(meta.workType) ? safe(meta.mediaType) : meta.workType;
+            entry.workSeason = Math.max(0, meta.season);
+        }
         addChannelEntryInternal(entry);
         enqueueHealthCheck(entry, false);
     }
@@ -1318,7 +1353,7 @@ public class WorkDetailActivity extends BaseActivity {
                 return;
             }
         }
-        // 其余按 SourceManager.getVisibleSources() 用户顺序稳定插入（未知源视为末尾，保持到达顺序）
+        // 其余按三级初始顺序插入：seed(0) → 云盘(1) → 其余(2)，同级按用户源顺序稳定插入
         LinkedHashMap<String, Integer> rank = new LinkedHashMap<>();
         List<SourceBean> visible = SourceManager.getVisibleSources();
         if (visible != null) {
@@ -1330,6 +1365,7 @@ public class WorkDetailActivity extends BaseActivity {
             }
         }
         int newRank = sourceRank(rank, entry.sourceKey);
+        int newTier = initialChannelTier(entry);
         int insertAt = data.size();
         int start = (!data.isEmpty() && data.get(0) != null && data.get(0).seed) ? 1 : 0;
         for (int i = start; i < data.size(); i++) {
@@ -1339,8 +1375,13 @@ public class WorkDetailActivity extends BaseActivity {
                 insertAt = i;
                 break;
             }
+            int oldTier = initialChannelTier(old);
+            if (oldTier > newTier) {
+                insertAt = i;
+                break;
+            }
             int oldRank = old == null ? Integer.MAX_VALUE : sourceRank(rank, old.sourceKey);
-            if (oldRank > newRank) {
+            if (oldTier == newTier && oldRank > newRank) {
                 insertAt = i;
                 break;
             }
@@ -1350,6 +1391,13 @@ public class WorkDetailActivity extends BaseActivity {
         updateChannelEmpty(false, null);
         // I4/I5：增量刷新不覆盖进度 header、不抢已有焦点
         if (!currentFocusValid()) focusFirstChannel();
+    }
+
+    /** v3.1.40：初始插入档位 —— seed 0 / 云盘 1 / 其余 2（同级按配置源序）。 */
+    private static int initialChannelTier(ChannelEntry entry) {
+        if (entry == null) return 2;
+        if (entry.seed) return 0;
+        return PlayPathResolver.isCloud(entry) ? 1 : 2;
     }
 
     private static int sourceRank(LinkedHashMap<String, Integer> rank, String sourceKey) {
@@ -1380,10 +1428,13 @@ public class WorkDetailActivity extends BaseActivity {
             if (cached != null && cached.isSettled()) {
                 // 与检测完成走同一条回注路径（含 FAILED 折叠），保证「先测后入列」结果一致
                 applyHealth(key, cached);
+                // v3.1.40：缓存全命中路径没有异步任务，延迟 300ms 触发一次空闲排序
+                scheduleResort(300L);
                 return;
             }
         }
         cancelHealth(entry);
+        if (force) resortedForMatch = false; // 重测后允许空闲再排一次
         // M4：开始重测即恢复常色（清 demoted）并显示「检测中」
         entry.demoted = false;
         entry.healthState = SourceHealth.TESTING;
@@ -1402,7 +1453,7 @@ public class WorkDetailActivity extends BaseActivity {
     /**
      * 检测结果回注（主线程）。
      *
-     * <p>默认策略：<b>FAILED 折叠</b>（移出可见区并记入 hiddenEntries），<b>UNKNOWN 不折叠</b>；
+     * <p>默认策略：<b>FAILED 折叠</b>（移出可见区并记入 hiddenEntries）；
      * seed / 已绑定源只标状态、不隐藏、不删除。</p>
      */
     private void applyHealth(String key, SourceHealth h) {
@@ -1428,6 +1479,8 @@ public class WorkDetailActivity extends BaseActivity {
             }
         }
         if (target == null) return;
+        target.playKind = h.playKind == null ? "" : h.playKind;
+        target.speedTier = h.speedTier;
         target.healthState = h.state;
         target.healthReason = displayReason(h);
         boolean failed = h.state == SourceHealth.FAILED;
@@ -1616,6 +1669,98 @@ public class WorkDetailActivity extends BaseActivity {
         }
     }
 
+    // ---------------- v3.1.40：空闲排序（每代匹配只排一次） ----------------
+
+    /** 是否还有健康检测排队/在测（在测会话表非空即视为未空闲）。 */
+    private boolean healthBusy() {
+        for (SourceHealthTester.Session s : healthSessions.values()) {
+            if (s != null) return true;
+        }
+        return false;
+    }
+
+    /** 延迟触发一次空闲排序（多次调用只保留最后一次）。 */
+    private void scheduleResort(long delayMs) {
+        if (destroyed || isFinishing() || rvChannels == null) return;
+        rvChannels.removeCallbacks(resortRunnable);
+        rvChannels.postDelayed(resortRunnable, Math.max(0L, delayMs));
+    }
+
+    /**
+     * v3.1.40：可见段（seed 之后、折叠行之前）稳定重排一次：
+     * seed0 / 云盘(1) / 直链OK（按 speedTier 降序，再按源序）/ 解析型OK / 待测 / FAILED。
+     *
+     * <p>仅在「匹配已结束且健康检测队列空闲」时执行一次（{@link #resortedForMatch}），
+     * 不与 {@link #addChannelEntryInternal} 的增量插入互相覆盖；排序后重建折叠行并按
+     * {@link FocusCoordinator} 锚点保焦，折叠行恒末尾、FAILED 不折叠 seed。</p>
+     */
+    private void resortChannelsOnce() {
+        if (destroyed || isFinishing() || resortedForMatch) return;
+        if (channelLoading || healthBusy()) return; // 等匹配与健康检测都空闲
+        resortedForMatch = true;
+        List<ChannelEntry> data = channelAdapter.getData();
+        if (data == null || data.size() < 2) return;
+        int start = (!data.isEmpty() && data.get(0) != null && data.get(0).seed) ? 1 : 0;
+        int end = data.size();
+        for (int i = start; i < data.size(); i++) {
+            ChannelEntry e = data.get(i);
+            if (e != null && e.foldRow) {
+                end = i;
+                break;
+            }
+        }
+        if (end - start <= 1) return;
+        final List<ChannelEntry> seg = new ArrayList<ChannelEntry>(data.subList(start, end));
+        final HashMap<ChannelEntry, Integer> orderIdx = new HashMap<ChannelEntry, Integer>();
+        for (int i = 0; i < seg.size(); i++) orderIdx.put(seg.get(i), Integer.valueOf(i));
+        java.util.Collections.sort(seg, new java.util.Comparator<ChannelEntry>() {
+            @Override
+            public int compare(ChannelEntry a, ChannelEntry b) {
+                int ra = resortRank(a);
+                int rb = resortRank(b);
+                if (ra != rb) return ra - rb;
+                if (ra == 2) {
+                    // 直链 OK：速度档降序（快 → 中 → 慢 → 未测速）
+                    int sa = a == null ? SourceHealth.TIER_NONE : a.speedTier;
+                    int sb = b == null ? SourceHealth.TIER_NONE : b.speedTier;
+                    if (sa != sb) return sb - sa;
+                }
+                Integer oa = orderIdx.get(a);
+                Integer ob = orderIdx.get(b);
+                return (oa == null ? 0 : oa.intValue()) - (ob == null ? 0 : ob.intValue());
+            }
+        });
+        boolean moved = false;
+        for (int i = 0; i < seg.size(); i++) {
+            if (data.get(start + i) != seg.get(i)) {
+                moved = true;
+                break;
+            }
+        }
+        if (!moved) return;
+        rememberChannelAnchor();
+        for (int i = 0; i < seg.size(); i++) data.set(start + i, seg.get(i));
+        // 折叠行恒末尾（rebuildFoldRow 会按展开态/折叠态重新补回）
+        rebuildFoldRow();
+        channelAdapter.notifyDataSetChanged();
+        FocusCoordinator.restoreAnchor(rvChannels);
+    }
+
+    /**
+     * 排序档位：0 seed / 1 云盘（OK 或未测直链）/ 2 直链 OK / 3 解析型 OK / 4 待测 / 5 FAILED。
+     */
+    private static int resortRank(ChannelEntry e) {
+        if (e == null) return 5;
+        if (e.seed) return 0;
+        boolean cloud = PlayPathResolver.isCloud(e);
+        if (cloud) return 1;
+        if (e.healthState == SourceHealth.FAILED) return 5;
+        if (e.healthState == SourceHealth.OK) {
+            return "direct".equals(e.playKind) ? 2 : 3;
+        }
+        return 4;
+    }
+
     private void cancelHealth(ChannelEntry entry) {
         if (entry == null) return;
         SourceHealthTester.Session session = healthSessions.remove(channelKey(entry));
@@ -1628,12 +1773,12 @@ public class WorkDetailActivity extends BaseActivity {
         enqueueHealthCheck(entry, true);
     }
 
-    /** 重测全部不可用/未确认片源（折叠区 + 展开区），返回本次重测条数。 */
+    /** 重测全部不可用片源（折叠区 + 展开区），返回本次重测条数。 */
     private int retestAllFailed() {
         List<ChannelEntry> targets = new ArrayList<ChannelEntry>();
         for (ChannelEntry e : channelAdapter.getData()) {
             if (e == null || e.foldRow) continue;
-            if (e.healthState == SourceHealth.FAILED || e.healthState == SourceHealth.UNKNOWN) {
+            if (e.healthState == SourceHealth.FAILED) {
                 targets.add(e);
             }
         }
@@ -1644,11 +1789,28 @@ public class WorkDetailActivity extends BaseActivity {
         return targets.size();
     }
 
-    /** 注脚展示用原因：OK/TESTING 不展示原因（状态位已表达），FAILED/UNKNOWN 展示证据。 */
-    private static String displayReason(SourceHealth h) {
+    /** 注脚展示用原因：FAILED 展示失败原因；OK 且非云盘直链展示测速档词；其余空。 */
+    private String displayReason(SourceHealth h) {
         if (h == null) return "";
-        if (h.state != SourceHealth.FAILED && h.state != SourceHealth.UNKNOWN) return "";
-        return h.reason == null ? "" : h.reason;
+        if (h.state == SourceHealth.FAILED) return h.reason == null ? "" : h.reason;
+        if (h.state == SourceHealth.OK && "direct".equals(h.playKind)) {
+            return speedLabelOf(h.speedTier);
+        }
+        return "";
+    }
+
+    /** 测速档文案（快 / 中 / 慢 / 空），使用 strings 资源便于统一改文案。 */
+    private String speedLabelOf(int tier) {
+        switch (tier) {
+            case SourceHealth.TIER_FAST:
+                return getString(R.string.pin_health_speed_fast);
+            case SourceHealth.TIER_MID:
+                return getString(R.string.pin_health_speed_mid);
+            case SourceHealth.TIER_SLOW:
+                return getString(R.string.pin_health_speed_slow);
+            default:
+                return "";
+        }
     }
 
     /** v3.1.32：可见片源条数（不含折叠行）。 */
@@ -1903,6 +2065,7 @@ public class WorkDetailActivity extends BaseActivity {
      *
      * <p>v3.1.19：追加 {@code EXTRA_STAY_DETAIL=true}——原版详细页<b>不得自动播放任何一集</b>
      * （不创建 PlayFragment、不自动起播、不进全屏，小窗保持静态占位，初始焦点落选集网格）。</p>
+     * <p>v3.1.40：回归旧版小窗直出播放，不再传 {@code EXTRA_STAY_DETAIL}（该标记已只读忽略）。</p>
      */
     private void playDirect(ChannelEntry entry) {
         lastPlayedSourceKey = entry.sourceKey == null ? "" : entry.sourceKey;
@@ -1912,7 +2075,6 @@ public class WorkDetailActivity extends BaseActivity {
         intent.putExtra("sourceKey", entry.sourceKey);
         intent.putExtra("title", TextUtils.isEmpty(meta.title) ? entry.vodName : meta.title);
         intent.putExtra("picture", TextUtils.isEmpty(meta.poster) ? entry.pic : meta.poster);
-        intent.putExtra(DetailActivity.EXTRA_STAY_DETAIL, true);
         // v3.1.21：把已匹配到的 TMDB id / 年份 / 季号透传给详细页，作为跨片源续播键锚点
         // v3.1.26：若用户点选的候选年份与简介页身份年份明显冲突，不贴 A 的 canonTmdbId 到 B
         // v3.1.26 S6：仅在身份已锁定权威 id 时才因年份冲突清零 canon，避免源站错标年份中断续播
@@ -1952,8 +2114,11 @@ public class WorkDetailActivity extends BaseActivity {
             currentMatch = null;
         }
         matchGeneration++;
+        // v3.1.40：取消延迟排序任务，避免销毁后回调
+        if (rvChannels != null) rvChannels.removeCallbacks(resortRunnable);
         // v3.1.32：取消在测的片源健康检测并注销 health 旁路观察者
         if (healthTester != null) {
+            healthTester.setIdleCallback(null);
             healthTester.cancel();
             healthTester = null;
         }
@@ -2009,7 +2174,7 @@ public class WorkDetailActivity extends BaseActivity {
                 && rvChannels != null && rvChannels.requestFocus()) {
             return true;
         }
-        // v3.1.32：长按菜单键（首个重复事件）→ 重测全部不可用/未确认片源
+        // v3.1.32：长按菜单键（首个重复事件）→ 重测全部不可用片源
         if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_MENU
                 && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 1) {
             int n = retestAllFailed();
@@ -2068,6 +2233,8 @@ public class WorkDetailActivity extends BaseActivity {
         healthSessions.clear();
         hiddenEntries.clear();
         foldExpanded = false;
+        resortedForMatch = false;
+        if (rvChannels != null) rvChannels.removeCallbacks(resortRunnable);
         // S2：配置切换作废上一配置的所有健康结论（纯内存，无合规影响）
         SourceHealthStore.clear();
         channelAdapter.setNewData(new ArrayList<ChannelEntry>());

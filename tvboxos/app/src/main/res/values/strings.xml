@@ -32,11 +32,14 @@
     <!-- v3.1.32：右栏片源健康检测（先测后入列：只标状态/折叠不可用，本地库不落任何 URL） -->
     <string name="pin_health_testing">检测中</string>
     <string name="pin_health_unavailable">不可用</string>
-    <string name="pin_health_unknown">未确认</string>
+    <string name="pin_health_speed_fast">快</string>
+    <string name="pin_health_speed_mid">中</string>
+    <string name="pin_health_speed_slow">慢</string>
     <string name="pin_health_fold_row">已折叠 %1$d 个不可用片源 · 点击展开并重测</string>
     <string name="pin_health_expand_tip">不可用片源已展开，点击单条可重测</string>
     <string name="pin_health_retest_tip">正在重测 %1$d 个片源…</string>
     <string name="pin_health_retest_none">没有需要重测的片源</string>
+    <string name="detail_source_abnormal">该片源数据异常（%1$s），请更换片源</string>
 
     <!-- v3.1.36：简介页相似影片（后端预计算 Top10，失败纯隐藏） -->
     <string name="similar_section_title">相似影片</string>

@@ -308,6 +308,14 @@ public class OkGoHelper {
         return ItvClient;
     }
 
+    /**
+     * v3.1.40：与播放器同一口径的 DNS（自定义 hosts + DoH 兜底）。
+     * 供健康探测 / 测速复用，不改动任何既有 client 实例。
+     */
+    public static Dns playerDns() {
+        return new CustomDns();
+    }
+
     public static void init() {
         initDnsOverHttps();
 

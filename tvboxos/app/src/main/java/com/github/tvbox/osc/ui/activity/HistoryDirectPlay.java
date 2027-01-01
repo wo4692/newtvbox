@@ -75,8 +75,7 @@ public final class HistoryDirectPlay {
         // playFlag 可为空：DetailActivity.detailResult 会从 RoomDataManger 恢复历史线路，缺失取首线路
         intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY_FLAG, v.playFlag == null ? "" : v.playFlag);
         intent.putExtra(DetailActivity.EXTRA_AUTO_PLAY_INDEX, Math.max(v.playIndex, 0));
-        // 不进简介页停留态，使 DetailActivity 走 autoPlayNow && !stayDetail 的全屏分支
-        intent.putExtra(DetailActivity.EXTRA_STAY_DETAIL, false);
+        // v3.1.40：回归旧版全屏直出（不再传已废弃的 EXTRA_STAY_DETAIL）
         // 严格锁定原片源：禁止任何跨源 fallback / 自动换源
         intent.putExtra(DetailActivity.EXTRA_STRICT_ORIGINAL_SOURCE, true);
         // 透传历史 canon 锚点，保证 ProgressKey.build 与历史写入时的进度键一致

@@ -35,9 +35,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * {@code healthPlayResult}，带 token 投递），与 {@code PlayFragment}/{@code DetailActivity}
  * 的 {@code detailResult}/{@code playResult} 完全隔离。</p>
  *
- * <p>结论口径：只在证据充分时返回 {@link SourceHealth#FAILED}，其余一律
- * {@link SourceHealth#UNKNOWN}（不误杀）。结果只进 {@link SourceHealthStore}（进程内），
- * 不落盘、不写绑定表。</p>
+ * <p>v3.1.40 二态结论：只有 {@link SourceHealth#OK}（可带直链测速档位）与
+ * {@link SourceHealth#FAILED}（带明确原因），不再产出/缓存「未确认」；结果只进
+ * {@link SourceHealthStore}（进程内），不落盘、不写绑定表、不写任何 URL。</p>
  */
 public final class SourceHealthTester {
 
@@ -45,11 +45,18 @@ public final class SourceHealthTester {
         void onHealth(String key, SourceHealth h);
     }
 
+    /** v3.1.40：队列排空（无排队、无在测）时回调一次（主线程派发）。 */
+    public interface IdleCallback {
+        void onIdle();
+    }
+
     /** health 结果里携带请求 token 的字段（只用于旁路分发，不参与播放）。 */
     static final String TOKEN_FIELD = SourceViewModel.HEALTH_TOKEN_FIELD;
 
     /** 探测结果缓存键版本（升级判定口径时换版本即可让旧缓存失效）。 */
-    private static final String KEY_VERSION = "v1";
+    private static final String KEY_VERSION = "v2";
+    /** v3.1.40：直链测速并发上限（独立于探测并发，避免测速拖垮主队列）。 */
+    private static final int MAX_SPEED_CONCURRENT = 2;
 
     private static final int MAX_CONCURRENT = 4;
     private static final long RETRY_GAP_MS = 800L;
@@ -66,6 +73,8 @@ public final class SourceHealthTester {
     private final ConcurrentHashMap<String, Waiter<JSONObject>> playWaiters =
             new ConcurrentHashMap<String, Waiter<JSONObject>>();
     private final Semaphore semaphore = new Semaphore(MAX_CONCURRENT, true);
+    /** v3.1.40：直链测速独立信号量（最多 2 路并发测速）。 */
+    private final Semaphore speedSemaphore = new Semaphore(MAX_SPEED_CONCURRENT, true);
     private final ExecutorService pool = Executors.newCachedThreadPool(new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
@@ -80,9 +89,16 @@ public final class SourceHealthTester {
     private Observer<AbsXml> detailObserver;
     private Observer<JSONObject> playObserver;
     private final AtomicInteger tokenSeq = new AtomicInteger(0);
+    private volatile IdleCallback idleCallback;
+    private boolean idlePosted;
 
     public SourceHealthTester(SourceViewModel vm) {
         this.vm = vm;
+    }
+
+    /** v3.1.40：设置队列空闲回调（主线程调用）；用于「测完一轮后再排一次序」。 */
+    public void setIdleCallback(IdleCallback cb) {
+        this.idleCallback = cb;
     }
 
     // ---------------- 对外键 / 缓存 ----------------
@@ -220,6 +236,7 @@ public final class SourceHealthTester {
             }
         }
         Task task = new Task(key, entry, cb);
+        idlePosted = false;
         queue.addLast(task);
         pump();
         return new Session(task);
@@ -252,7 +269,7 @@ public final class SourceHealthTester {
                     try {
                         if (!t.cancelled) h = execute(t);
                     } catch (Throwable th) {
-                        h = SourceHealth.unknown("检测异常", "", 0);
+                        h = SourceHealth.failed("检测异常", "", 0);
                     }
                     final SourceHealth result = h;
                     main.post(new Runnable() {
@@ -264,7 +281,7 @@ public final class SourceHealthTester {
                 }
             });
         } catch (Throwable th) {
-            complete(t, SourceHealth.unknown("检测启动失败", "", 0));
+            complete(t, SourceHealth.failed("检测启动失败", "", 0));
         }
     }
 
@@ -284,6 +301,28 @@ public final class SourceHealthTester {
             if (t.cb != null) t.cb.onHealth(t.key, h);
         }
         pump();
+        notifyIdleIfNeeded();
+    }
+
+    /** v3.1.40：队列排空且无在测任务时，主线程回调一次空闲通知（同一空闲态只回调一次）。 */
+    private void notifyIdleIfNeeded() {
+        if (cancelled) return;
+        if (!queue.isEmpty() || !running.isEmpty()) return;
+        if (idlePosted) return;
+        final IdleCallback cb = idleCallback;
+        if (cb == null) return;
+        idlePosted = true;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (cancelled) return;
+                if (!queue.isEmpty() || !running.isEmpty()) {
+                    idlePosted = false;
+                    return;
+                }
+                cb.onIdle();
+            }
+        });
     }
 
     private void releasePermit() {
@@ -306,20 +345,19 @@ public final class SourceHealthTester {
         if (bean == null) return SourceHealth.failed("数据源已失效", "", elapsed(begin));
 
         PlayPathResolver.Resolved r = PlayPathResolver.resolve(new PathChannel(t), entry);
+        if (r == null) return null; // v3.1.40：被取消 → 不入库、不回调
         t.resolvedKey = r.cacheKey;
         if (!r.needProbe) {
+            // v3.1.40 二态：非 OK 一律 FAILED（reason 必填）
             if (r.state == SourceHealth.OK) return SourceHealth.ok(r.playKind, elapsed(begin));
-            if (r.state == SourceHealth.FAILED) return SourceHealth.failed(r.reason, r.playKind, elapsed(begin));
-            return SourceHealth.unknown(r.reason, r.playKind, elapsed(begin));
+            return SourceHealth.failed(r.reason, r.playKind, elapsed(begin));
         }
 
-        // 直链 / 云盘：只在拿到 url+header 之后才探测
+        // 直链：只在拿到 url+header 之后才探测
         HealthProbe.ProbeResult pr = null;
-        int attempts = 0;
         for (int i = 0; i < MAX_PROBE_ATTEMPT; i++) {
-            if (t.cancelled) break;
+            if (t.cancelled || cancelled) return null;
             if (i > 0) sleep(RETRY_GAP_MS);
-            attempts++;
             pr = HealthProbe.probe(r.url, r.header, r.m3u8);
             if (pr == null) {
                 pr = new HealthProbe.ProbeResult();
@@ -327,42 +365,46 @@ public final class SourceHealthTester {
                 break;
             }
             if (pr.verdict == HealthProbe.OK) break;
-            // M1：只在「可能因鉴权/建连抖动误判」时重试 1 次（403/401 需连续 2 次才判死、建连 IO 抖动可快速重试）；
-            // 其余（结构性命中、读超时、5xx）直接定论，避免单源 30s+ 延迟拖垮 4 并发队列。
-            boolean worthRetry = pr.authDenied || pr.ioError;
+            // v3.1.40：建连 IO（含 DNS/SSL/超时）或鉴权类失败，再重试 1 次；结构性失败直接定论
+            boolean worthRetry = pr.ioError || pr.authDenied;
             if (!worthRetry) break;
         }
-        int verdict = judge(pr, r.playKind, attempts);
         int latency = elapsed(begin);
-        if (verdict == SourceHealth.OK) return SourceHealth.ok(r.playKind, latency);
-        if (verdict == SourceHealth.FAILED) {
-            return SourceHealth.failed(pr == null ? "不可用" : pr.reason, r.playKind, latency);
+        if (pr == null) return SourceHealth.failed("探测失败", r.playKind, latency);
+        if (pr.verdict != HealthProbe.OK) {
+            String reason = TextUtils.isEmpty(pr.reason) ? "不可用" : pr.reason;
+            return SourceHealth.failed(reason, r.playKind, latency);
         }
-        return SourceHealth.unknown(pr == null || TextUtils.isEmpty(pr.reason) ? "未确认" : pr.reason,
-                r.playKind, latency);
+        // OK：直链测速（独立 Semaphore(2) 并发，测速失败不影响可用性判定）
+        int speedKBps = 0;
+        int speedTier = SourceHealth.TIER_NONE;
+        if ("direct".equals(r.playKind)) {
+            HealthProbe.SpeedResult sr = measureSpeed(t, r);
+            if (sr != null) {
+                speedKBps = sr.speedKBps;
+                speedTier = sr.tier;
+            }
+        }
+        return SourceHealth.ok(r.playKind, latency, speedKBps, speedTier);
     }
 
-    /**
-     * 探测结论裁决（规则表）：
-     * <ul>
-     *   <li>云盘：只有结构性失效（404/410、空 body、非 m3u8）或失效文本才判不可用；
-     *       403/401、验证码页、超时一律 UNKNOWN；</li>
-     *   <li>直链：401/403 连续 2 次且服务端未刷新 Set-Cookie → 不可用；其余 UNKNOWN。</li>
-     * </ul>
-     */
-    private static int judge(HealthProbe.ProbeResult pr, String playKind, int attempts) {
-        if (pr == null) return SourceHealth.UNKNOWN;
-        boolean cloud = "cloud".equals(playKind);
-        if (pr.verdict == HealthProbe.OK) return SourceHealth.OK;
-        if (pr.verdict == HealthProbe.FAILED) {
-            if (!cloud) return SourceHealth.FAILED;
-            boolean structural = pr.notFound || pr.emptyBody || pr.missingM3u8;
-            return (structural || pr.expiredText) ? SourceHealth.FAILED : SourceHealth.UNKNOWN;
+    /** v3.1.40：直链测速（独立信号量限流，取消时直接放弃）。 */
+    private HealthProbe.SpeedResult measureSpeed(Task t, PlayPathResolver.Resolved r) {
+        boolean acquired = false;
+        try {
+            if (t.cancelled || cancelled) return null;
+            if (!speedSemaphore.tryAcquire(3, TimeUnit.SECONDS)) return null;
+            acquired = true;
+            if (t.cancelled || cancelled) return null;
+            return HealthProbe.speedProbe(r.url, r.header, r.m3u8);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Throwable th) {
+            return null;
+        } finally {
+            if (acquired) speedSemaphore.release();
         }
-        if (pr.authDenied && !cloud && attempts >= 2 && !pr.hasSetCookie) {
-            return SourceHealth.FAILED;
-        }
-        return SourceHealth.UNKNOWN;
     }
 
     // ---------------- health 旁路调用（阻塞等待） ----------------

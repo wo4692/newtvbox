@@ -45,6 +45,7 @@ import com.github.tvbox.osc.cache.RoomDataManger;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.PinText;
+import com.github.tvbox.osc.pin.health.DetailCheck;
 import com.github.tvbox.osc.pin.local.PinBindingStore;
 import com.github.tvbox.osc.pin.meta.ProgressKey;
 import com.github.tvbox.osc.ui.adapter.SeriesAdapter;
@@ -101,8 +102,6 @@ import android.graphics.Paint;
 
 public class DetailActivity extends BaseActivity {
     private static final String STATE_FULL_WINDOWS = "detail_full_windows";
-    /** v3.1.19 M4：stayDetail 下「用户是否已主动起播」需要跨配置变更/进程重建保留。 */
-    private static final String STATE_PREVIEW_STARTED = "detail_preview_started";
     /** v3.1.33：旋转重建后保留用户已切换的线路/集数，避免被 intent 初始值覆盖。 */
     private static final String STATE_AUTO_PLAY_FLAG = "detail_auto_play_flag";
     private static final String STATE_AUTO_PLAY_INDEX = "detail_auto_play_index";
@@ -123,10 +122,12 @@ public class DetailActivity extends BaseActivity {
     @Deprecated
     public static final String EXTRA_FROM_WORK_DETAIL = "fromWorkDetail";
     /**
-     * v3.1.19：只做「停留查看」——来自简介页右栏 / 原版源站搜索结果点击时置 true。
-     * 此时<b>不自动播放任何一集</b>：不创建/不启动 PlayFragment、不自动起播、不进全屏，
-     * 小窗预览保持静态占位（海报）；用户自己点线路/选集后才按 showPreview 行为播放。
+     * v3.1.19：只做「停留查看」——原「来自简介页右栏 / 原版源站搜索结果点击时置 true」语义。
+     *
+     * @deprecated v3.1.40 起回归旧版小窗直出播放，本标记已无生产方且<b>只读忽略</b>
+     * （老调用方仍可传，不崩），常量保留仅为兼容。
      */
+    @Deprecated
     public static final String EXTRA_STAY_DETAIL = "stayDetail";
     /** v3.1.21：简介页透传的跨片源续播锚点（TMDB id / 年份 / 季号）。 */
     public static final String EXTRA_CANON_TMDB_ID = "canonTmdbId";
@@ -141,12 +142,10 @@ public class DetailActivity extends BaseActivity {
     /** v3.1.25：初始 intent 的权威片名/年份锚点，用于换源后检测是否串到另一部作品。 */
     private String canonAnchorTitle = "";
     private int canonAnchorYear;
-    private boolean stayDetail = false;
-    /**
-     * v3.1.19：stayDetail 下用户是否已主动起播。起播后恢复原版 showPreview 行为
-     * （开 → 小窗播；关 → 全屏）。
-     */
-    private boolean previewStarted = false;
+    /** v3.1.40：进入本页时的首发 data sourceKey（用于判断「是否首源详情」，换源/兜底换源后不拦）。 */
+    private String originSourceKey = "";
+    /** v3.1.40 D：首源详情二次校验不通过（数据异常），仅拦自动起播，保留手动播放。 */
+    private boolean detailAbnormal = false;
     /** v3.1.33：onCreate 保存的重建状态，供 readIntentFlags 读取旋转后的线路/集数。 */
     private Bundle restoredInstanceState = null;
     private boolean autoPlayPending = false;
@@ -226,8 +225,6 @@ public class DetailActivity extends BaseActivity {
         restoredInstanceState = savedInstanceState;
         if (savedInstanceState != null) {
             fullWindows = savedInstanceState.getBoolean(STATE_FULL_WINDOWS, false);
-            // v3.1.19 M4：previewStarted 一并还原（未保存过旧状态时默认为 false，stayDetail 语义安全）
-            previewStarted = savedInstanceState.getBoolean(STATE_PREVIEW_STARTED, false);
         }
         super.onCreate(savedInstanceState);
     }
@@ -262,8 +259,6 @@ public class DetailActivity extends BaseActivity {
         if (bundle != null) {
             autoPlayPending = bundle.getBoolean(EXTRA_AUTO_PLAY, false);
             strictOriginalSource = bundle.getBoolean(EXTRA_STRICT_ORIGINAL_SOURCE, false);
-            // v3.1.19：来自简介页 / 源站搜索结果的「不自动播放」标记（其它入口无此标记，行为不变）
-            stayDetail = bundle.getBoolean(EXTRA_STAY_DETAIL, false);
             canonTmdbId = bundle.getLong(EXTRA_CANON_TMDB_ID, 0L);
             canonYear = bundle.getInt(EXTRA_CANON_YEAR, 0);
             canonSeason = bundle.getInt(EXTRA_CANON_SEASON, 0);
@@ -272,7 +267,6 @@ public class DetailActivity extends BaseActivity {
         } else {
             autoPlayPending = false;
             strictOriginalSource = false;
-            stayDetail = false;
             canonTmdbId = 0L;
             canonYear = 0;
             canonSeason = 0;
@@ -289,18 +283,6 @@ public class DetailActivity extends BaseActivity {
         // v3.1.33：已消费重建状态，及时释放整个 saved Bundle 引用
         restoredInstanceState = null;
         showPreview = Hawk.get(HawkConfig.SHOW_PREVIEW, true);
-        // v3.1.19 M4：stayDetail 且尚未主动起播时，不存在可全屏的播放器；忽略残留的 fullWindows 恢复值
-        if (stayDetail && fullWindows && !previewStarted) {
-            fullWindows = false;
-        }
-    }
-
-    /**
-     * v3.1.19：小窗区域是否展示。
-     * stayDetail 且用户尚未主动起播 → 不展示播放器容器（改为静态海报占位，避免出现自动起播）。
-     */
-    private boolean previewAreaVisible() {
-        return showPreview && (!stayDetail || previewStarted);
     }
 
     private void initView() {
@@ -380,7 +362,7 @@ public class DetailActivity extends BaseActivity {
             public void onItemClick(TvRecyclerView parent, View itemView, int position) {
                 if (playFragment == null) return;
                 if (position == qualityPosition) {
-                    // v3.1.19 M4：stayDetail 未起播时无播放器实例，getPlayer() 需判空
+                    // 播放器实例可能为空（未开启小窗预览等），getPlayer() 判空
                     if (showPreview && !fullWindows && playFragment.getPlayer() != null
                             && playFragment.getPlayer().isPlaying()) enterFullPreview();
                     return;
@@ -395,8 +377,8 @@ public class DetailActivity extends BaseActivity {
         firstReverse = false;
         preFlag = "";
         if (showPreview) {
-            // v3.1.19：stayDetail 未起播时不预先创建 PlayFragment（否则进入即起播）
-            if (!stayDetail) ensurePlayFragment();
+            // v3.1.40：回归旧版 —— 进入详情页即创建 PlayFragment 并在小窗直出（不再有 stayDetail 占位态）
+            ensurePlayFragment();
             // v3.1.19 M4：进程重建时 FragmentManager 已自动还原 PlayFragment，这里补回字段引用，
             // 避免 playFragment == null 导致后续判空分支误判（原版行为不变）
             if (playFragment == null) {
@@ -404,9 +386,10 @@ public class DetailActivity extends BaseActivity {
                         getSupportFragmentManager().findFragmentById(R.id.previewPlayer);
                 if (restored instanceof PlayFragment) playFragment = (PlayFragment) restored;
             }
-            tvPlay.setText(stayDetail && !previewStarted ? "播放" : "全屏");
         }
-        llPlayerFragmentContainerBlock.setFocusable(previewAreaVisible());
+        // v3.1.40：第一颗胶囊固定「全屏」
+        tvPlay.setText("全屏");
+        llPlayerFragmentContainerBlock.setFocusable(showPreview);
 
         mSeriesGroupView = findViewById(R.id.mSeriesGroupView);
         tvSeriesGroup = findViewById(R.id.mSeriesGroupTv);
@@ -430,9 +413,11 @@ public class DetailActivity extends BaseActivity {
         mSeriesGroupView.setAdapter(seriesGroupAdapter);
 
         llPlayerFragmentContainerBlock.setOnClickListener(v -> {
-            // v3.1.19：stayDetail 未起播时点小窗区域 = 用户主动起播（按 showPreview 决定形态）
-            if (stayDetail && !previewStarted) {
+            // v3.1.40：数据异常态下手动点击小窗区域 = 用户同意起播，先绑定数据再进全屏
+            if (detailAbnormal) {
                 jumpToPlay();
+                enterFullPreview();
+                firstReverse = false;
                 return;
             }
             enterFullPreview();
@@ -446,9 +431,11 @@ public class DetailActivity extends BaseActivity {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                // v3.1.19：stayDetail 尚未起播时，点「播放」= 用户主动起播（不自动进全屏）
-                if (stayDetail && !previewStarted) {
+                // v3.1.40：数据异常态只拦自动起播，手动点「全屏」仍可播
+                if (detailAbnormal) {
                     jumpToPlay();
+                    enterFullPreview();
+                    firstReverse = false;
                     return;
                 }
                 if (showPreview) {
@@ -680,7 +667,7 @@ public class DetailActivity extends BaseActivity {
                     seriesAdapter.getData().get(vodInfo.playIndex).selected = true;
                     seriesAdapter.notifyItemChanged(vodInfo.playIndex);
                     //选集全屏 想选集不全屏的注释下面一行
-                    // v3.1.19 M4：stayDetail 下 playFragment 可能尚未创建（未起播），整段判空
+                    // 播放器实例可能为空（未开启小窗预览等），整段判空
                     boolean previewPlaying = playFragment != null && playFragment.getPlayer() != null
                             && playFragment.getPlayer().isPlaying();
                     if (showPreview && !fullWindows && previewVodInfo != null && TextUtils.equals(vodInfo.playFlag, previewVodInfo.playFlag) && (previewPlaying || isCurrentPlaying)) enterFullPreview();
@@ -747,10 +734,8 @@ public class DetailActivity extends BaseActivity {
             }
         });
 
-        if (stayDetail) {
-            // v3.1.19：stayDetail 初始焦点落选集网格（详情加载完成后再聚焦一次，见 focusStayDetailTarget）
-            focusStayDetailTarget();
-        } else if (showPreview) {
+        // v3.1.40：初始焦点回归旧版 —— 有预览时落播放器容器，否则落「全屏」按钮
+        if (showPreview) {
             llPlayerFragmentContainerBlock.requestFocus();
         } else {
             tvPlay.requestFocus();
@@ -758,10 +743,6 @@ public class DetailActivity extends BaseActivity {
         setLoadSir(llLayout);
         if (fullWindows) {
             setFullPreview(true);
-        }
-        // v3.1.19 N5：stayDetail 进入瞬间就把小窗切成静态海报占位（不等详情回调），避免出现空白/延迟
-        if (stayDetail) {
-            applyStayDetailIdlePreview();
         }
     }
 
@@ -905,13 +886,6 @@ public class DetailActivity extends BaseActivity {
 
     private void jumpToPlay() {
         if (vodInfo != null && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
-            // v3.1.19：用户主动起播（stayDetail 下点选集/线路/播放按钮）→ 恢复原版 showPreview 行为
-            if (stayDetail && !previewStarted) {
-                previewStarted = true;
-                applyThumbPreviewStyle();
-                llPlayerFragmentContainerBlock.setFocusable(showPreview);
-                if (showPreview) tvPlay.setText("全屏");
-            }
             preFlag = vodInfo.playFlag;
             //更新播放地址
             setTextShow(tvPlayUrl, "播放地址：", vodInfo.seriesMap.get(vodInfo.playFlag).get(vodInfo.playIndex).url);
@@ -924,11 +898,6 @@ public class DetailActivity extends BaseActivity {
             App.getInstance().setVodInfo(vodInfo);
             if (showPreview) {
                 ensurePlayFragment();
-                if (stayDetail) {
-                    // v3.1.19：stayDetail 用户主动起播后，把静态占位切回小窗播放器
-                    llPlayerFragmentContainer.setVisibility(View.VISIBLE);
-                    llPlayerFragmentContainerBlock.setVisibility(View.VISIBLE);
-                }
                 updatePreviewVodInfo();
                 App.getInstance().setVodInfo(previewVodInfo);
                 if (playFragment != null) playFragment.setData(bundle);
@@ -1126,44 +1095,15 @@ public class DetailActivity extends BaseActivity {
     }
 
     /**
-     * v3.1.19：stayDetail 且用户尚未主动起播时的静态小窗占位 —— 显示海报缩略图，
-     * 播放器容器与遮罩都隐藏（不创建/不启动 PlayFragment，不出现自动起播）。
+     * v3.1.40 D：首源详情数据异常时只拦自动起播，焦点落「换源」，用户仍可手动点「全屏」播放。
      */
-    private void applyStayDetailIdlePreview() {
-        if (!stayDetail || previewStarted) return;
-        llPlayerFragmentContainer.setVisibility(View.GONE);
-        llPlayerFragmentContainerBlock.setVisibility(View.GONE);
-        llPlayerFragmentContainerBlock.setFocusable(false);
-        // 复用「无小窗」形态：海报缩略图占位，不占位 spacer 隐藏
-        thumbContainer.setVisibility(View.VISIBLE);
-        llPlayerPlace.setVisibility(View.GONE);
-        ivThumb.setVisibility(View.VISIBLE);
-        thumbContainer.setBackgroundResource(R.drawable.shape_detail_thumb_idle_bg);
-        if (showPreview) tvPlay.setText("播放");
-    }
-
-    /**
-     * v3.1.19：stayDetail 初始焦点 —— 优先选集网格（mGridView）首项；
-     * 无选集时落线路 tab（mGridViewFlag）；两者都无则落「播放」按钮。
-     */
-    private void focusStayDetailTarget() {
-        if (!stayDetail || mGridView == null) return;
-        mGridView.post(new Runnable() {
+    private void focusChangeSourceAfterAbnormal() {
+        if (tvChangeSource == null) return;
+        tvChangeSource.post(new Runnable() {
             @Override
             public void run() {
                 if (isFinishing() || isDestroyed()) return;
-                boolean hasSeries = vodInfo != null && vodInfo.seriesMap != null
-                        && !vodInfo.seriesMap.isEmpty()
-                        && mGridView.getVisibility() == View.VISIBLE
-                        && mGridView.getAdapter() != null && mGridView.getAdapter().getItemCount() > 0;
-                if (hasSeries && mGridView.requestFocus()) return;
-                if (mGridViewFlag != null && mGridViewFlag.getVisibility() == View.VISIBLE
-                        && mGridViewFlag.getAdapter() != null
-                        && mGridViewFlag.getAdapter().getItemCount() > 0
-                        && mGridViewFlag.requestFocus()) {
-                    return;
-                }
-                if (tvPlay != null && tvPlay.getVisibility() == View.VISIBLE) tvPlay.requestFocus();
+                tvChangeSource.requestFocus();
             }
         });
     }
@@ -1220,11 +1160,30 @@ public class DetailActivity extends BaseActivity {
                     mVideo.id = vodId;
                     if (TextUtils.isEmpty(mVideo.name))mVideo.name = vod_name;
                     if (TextUtils.isEmpty(mVideo.name))mVideo.name = "TVBox";
-                    vodInfo = new VodInfo();
-                    routeSwitchSeries = null;
                     if((mVideo.pic==null || mVideo.pic.isEmpty()) && !vod_picture.isEmpty()){
                         mVideo.pic=vod_picture;
                     }
+                    // v3.1.40 D：首源详情二次校验 —— 片名/年份/类型与 canon 锚点互相矛盾时拦下
+                    // 仅首源详情判定（originSourceKey 相同且非兜底候选）：换源/兜底换源后不拦
+                    detailAbnormal = false;
+                    if (!fallbackResult && !TextUtils.isEmpty(originSourceKey)
+                            && TextUtils.equals(originSourceKey, sourceKey)) {
+                        String bad = DetailCheck.mismatch(mVideo, canonAnchorTitle, canonAnchorYear,
+                                canonMediaType, canonSeason);
+                        if (bad != null) {
+                            if (strictOriginalSource) {
+                                resetDetailFallback();
+                                Toast.makeText(DetailActivity.this, "原片源暂不可用，请稍后重试", Toast.LENGTH_SHORT).show();
+                                finish();
+                                return;
+                            }
+                            detailAbnormal = true;
+                            Toast.makeText(DetailActivity.this,
+                                    getString(R.string.detail_source_abnormal, bad), Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                    vodInfo = new VodInfo();
+                    routeSwitchSeries = null;
                     vodInfo.setVideo(mVideo);
                     vodInfo.sourceKey = mVideo.sourceKey;
                     // v3.1.25：换源后若新 detail 与 canon 锚点明显冲突，重置 canon，禁止把 A 的 tmdbId 贴到 B
@@ -1321,23 +1280,20 @@ public class DetailActivity extends BaseActivity {
                         mGridViewFlag.scrollToPosition(flagScrollTo);
 
                         refreshList();
-                        // v3.1.19：stayDetail 下不自动全屏、也不自动小窗起播（不创建/不启动 PlayFragment）
-                        if (autoPlayNow && !stayDetail) {
+                        // v3.1.40：回归旧版小窗直出播放；D 的数据异常态只拦自动起播
+                        if (detailAbnormal) {
+                            focusChangeSourceAfterAbnormal();
+                        } else if (autoPlayNow) {
                             // v3.1.0（审查 S6/I4）：先 jumpToPlay() 创建/绑定 PlayFragment，再进全屏；
                             // 不再把 previewPlayerBlock 置 VISIBLE（全屏后它会遮挡播放器并抢焦点）
                             jumpToPlay();
                             enterFullPreview();
                             toggleSubtitleTextSize();
-                        } else if (previewAreaVisible()) {
+                        } else if (showPreview) {
                             jumpToPlay();
                             llPlayerFragmentContainer.setVisibility(View.VISIBLE);
                             llPlayerFragmentContainerBlock.setVisibility(View.VISIBLE);
                             toggleSubtitleTextSize();
-                        }
-                        if (stayDetail) {
-                            // v3.1.19：小窗保持静态占位 + 初始焦点落选集网格
-                            applyStayDetailIdlePreview();
-                            focusStayDetailTarget();
                         }
                         // startQuickSearch();
                     } else {
@@ -1346,8 +1302,6 @@ public class DetailActivity extends BaseActivity {
                         tvSeriesGroup.setVisibility(View.GONE);
                         tvPlay.setVisibility(View.GONE);
                         mEmptyPlayList.setVisibility(View.VISIBLE);
-                        // v3.1.19：无选集时 stayDetail 焦点落线路区/播放按钮
-                        if (stayDetail) focusStayDetailTarget();
                         handleNoPlayableDetail();
                     }
                 } else {
@@ -1394,7 +1348,9 @@ public class DetailActivity extends BaseActivity {
                 cacheDetailFallbackCandidates(vod_name, (ArrayList<Movie.Video>) fallbackCandidates);
             }
             // v3.1.33：autoPlay 三字段（历史直达起播）与 showPreview 已由 readIntentFlags() 统一读取
-            loadDetail(bundle.getString("id", null), bundle.getString("sourceKey", ""));
+            String originKey = bundle.getString("sourceKey", "");
+            originSourceKey = originKey == null ? "" : originKey;
+            loadDetail(bundle.getString("id", null), originKey);
         }
     }
 
@@ -2512,8 +2468,6 @@ public class DetailActivity extends BaseActivity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         outState.putBoolean(STATE_FULL_WINDOWS, fullWindows);
-        // v3.1.19 M4：stayDetail 起播态需持久化，重建后仍按「未起播 = 静态占位」处理
-        outState.putBoolean(STATE_PREVIEW_STARTED, previewStarted);
         // v3.1.33：自动起播入口保存用户当前线路/集数，旋转重建后 readIntentFlags 优先于 intent 旧值
         Intent entryIntent = getIntent();
         if (entryIntent != null && entryIntent.getBooleanExtra(EXTRA_AUTO_PLAY, false) && vodInfo != null) {
@@ -2526,8 +2480,7 @@ public class DetailActivity extends BaseActivity {
     @Override
     public void onBackPressed() {
         if (fullWindows) {
-            // v3.1.19 M4：stayDetail 不预建 PlayFragment，进程重建恢复 fullWindows 时 playFragment 可能为 null，
-            // 原来直接 playFragment.onBackPressed() 会 NPE；这里判空兜底直接退出全屏
+            // 进程重建/未开启小窗预览时 playFragment 可能为 null，这里判空兜底直接退出全屏
             boolean consumed = false;
             if (playFragment != null) {
                 try {
@@ -2683,10 +2636,10 @@ public class DetailActivity extends BaseActivity {
             playFragment.setAutoSwitchLineEnabled(!fullWindows);
             playFragment.setPreviewMode(!fullWindows);
         }
-        llPlayerFragmentContainer.setVisibility(fullWindows || previewAreaVisible() ? View.VISIBLE : View.GONE);
+        llPlayerFragmentContainer.setVisibility(fullWindows || showPreview ? View.VISIBLE : View.GONE);
         llPlayerFragmentContainer.setLayoutParams(fullWindows ? windowsFull : windowsPreview);
         setPreviewRoundClip(!fullWindows);
-        llPlayerFragmentContainerBlock.setVisibility(!fullWindows && previewAreaVisible() ? View.VISIBLE : View.GONE);
+        llPlayerFragmentContainerBlock.setVisibility(!fullWindows && showPreview ? View.VISIBLE : View.GONE);
         mGridView.setVisibility(fullWindows ? View.GONE : View.VISIBLE);
         mGridViewFlag.setVisibility(fullWindows ? View.GONE : View.VISIBLE);
         if (fullWindows) {
@@ -2695,8 +2648,8 @@ public class DetailActivity extends BaseActivity {
             List<VodInfo.VodSeries> list = vodInfo == null || vodInfo.seriesMap == null || TextUtils.isEmpty(vodInfo.playFlag) ? null : vodInfo.seriesMap.get(vodInfo.playFlag);
             tvSeriesGroup.setVisibility(list != null && list.size() > 1 ? View.VISIBLE : View.GONE);
             seriesFlagAdapter.notifyDataSetChanged();
-            // v3.1.19：stayDetail 未起播时无小窗播放器，不需要 pauseForHidden
-            if (!previewAreaVisible() && playFragment != null) playFragment.pauseForHidden();
+            // v3.1.40：未开启小窗预览时无预建播放器，不需要 pauseForHidden
+            if (!showPreview && playFragment != null) playFragment.pauseForHidden();
             mGridView.requestFocus();
         }
         toggleSubtitleTextSize();

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- v3.1.19 原版源站搜索卡片：结构对齐 item_tmdb_search_video（海报 + 标题 + 一行小字），
+<!-- v3.1.19 原版源站搜索卡片：结构对齐影视搜索卡（海报 + 标题 + 一行小字；v3.1.40 起影视/影人卡统一为 item_pin_card，本源站卡保持原样），
      海报为空时用文字占位图；卡片本身可聚焦可点击，焦点样式沿用 shape_user_focus -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"

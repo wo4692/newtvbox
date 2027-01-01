@@ -24,7 +24,6 @@ import com.github.tvbox.osc.util.ImgUtil;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 import me.jessyan.autosize.utils.AutoSizeUtils;
 
@@ -263,7 +262,8 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
             if (i >= count) continue;
             TmdbPerson.Item item = list.get(i);
             if (item == null) continue;
-            View card = inflater.inflate(R.layout.item_tmdb_person_card, slot, false);
+            // v3.1.40：搜索页卡片统一为榜单卡同款展示体（item_pin_card）
+            View card = inflater.inflate(R.layout.item_pin_card, slot, false);
             bindPersonCard(card, item, i, count);
             slot.addView(card);
         }
@@ -283,7 +283,8 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
             if (i >= count) continue;
             TmdbVideoItem item = list.get(i);
             if (item == null) continue;
-            View card = inflater.inflate(R.layout.item_tmdb_search_video, slot, false);
+            // v3.1.40：搜索页卡片统一为榜单卡同款展示体（item_pin_card）
+            View card = inflater.inflate(R.layout.item_pin_card, slot, false);
             bindVideoCard(card, item, i, count);
             slot.addView(card);
         }
@@ -333,19 +334,25 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
 
     private void bindPersonCard(final View card, final TmdbPerson.Item item, final int column, final int rowCount) {
         final String name = item.pickName();
-        TextView tvName = card.findViewById(R.id.tvPersonName);
-        tvName.setText(name);
+        // v3.1.40：影人卡与影视卡统一为 item_pin_card（榜单卡同款展示体）
+        TextView tvTitle = card.findViewById(R.id.tvTitle);
+        tvTitle.setText(name);
+        TextView tvBadge = card.findViewById(R.id.tvBadge);
+        tvBadge.setVisibility(View.GONE);
+        TextView tvSubtitle = card.findViewById(R.id.tvSubtitle);
+        tvSubtitle.setVisibility(View.GONE);
 
-        ImageView avatar = card.findViewById(R.id.ivPersonAvatar);
-        // 与影视海报同尺寸：列宽满铺 × vs_240（2:3 FIT_CENTER 不裁切）
-        int w = AutoSizeUtils.mm2px(card.getContext(), 160);
-        int h = AutoSizeUtils.mm2px(card.getContext(), 240);
+        ImageView avatar = card.findViewById(R.id.ivPoster);
+        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        // 与榜单卡同口径：w=214 / h=280
+        int radius = AutoSizeUtils.mm2px(card.getContext(), 10);
+        int w = AutoSizeUtils.mm2px(card.getContext(), 214);
+        int h = AutoSizeUtils.mm2px(card.getContext(), 280);
         if (!TextUtils.isEmpty(item.profilePath)) {
-            ImgUtil.load(PinConfig.IMG_POSTER + item.profilePath, avatar, 6, w, h, name,
-                    ImageView.ScaleType.FIT_CENTER);
+            ImgUtil.load(PinConfig.IMG_POSTER + item.profilePath, avatar, radius, w, h, name,
+                    ImageView.ScaleType.CENTER_CROP);
         } else {
-            avatar.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            ImgUtil.load("", avatar, 6, w, h, name, ImageView.ScaleType.FIT_CENTER);
+            ImgUtil.load("", avatar, radius, w, h, name, ImageView.ScaleType.CENTER_CROP);
         }
 
         card.setOnClickListener(new View.OnClickListener() {
@@ -365,36 +372,32 @@ public class TmdbSearchAdapter extends BaseMultiItemQuickAdapter<TmdbSearchAdapt
 
     private void bindVideoCard(final View card, final TmdbVideoItem item, final int column, final int rowCount) {
         final String title = TextUtils.isEmpty(item.title) ? item.originalTitle : item.title;
-        TextView tvTitle = card.findViewById(R.id.tvVideoTitle);
+        // v3.1.40：海报卡统一为 item_pin_card：片名走底部渐变条，左上角标只保留类型（±集数），不显示评分/年份
+        TextView tvTitle = card.findViewById(R.id.tvTitle);
         tvTitle.setText(title);
-        TextView tvType = card.findViewById(R.id.tvVideoType);
+
+        TextView tvBadge = card.findViewById(R.id.tvBadge);
         // v3.1.19：季详情富化后带出集数（如「剧集 · 12集」）
-        tvType.setText(item.episodeCount > 0
-                ? (item.typeLabel() + " · " + item.episodeCount + "集") : item.typeLabel());
-
-        TextView tvYear = card.findViewById(R.id.tvVideoYear);
-        if (item.year > 0) {
-            tvYear.setText(String.valueOf(item.year));
-            tvYear.setVisibility(View.VISIBLE);
+        String badge = item.episodeCount > 0
+                ? (item.typeLabel() + " · " + item.episodeCount + "集") : item.typeLabel();
+        if (!TextUtils.isEmpty(badge)) {
+            tvBadge.setText(badge);
+            tvBadge.setVisibility(View.VISIBLE);
         } else {
-            tvYear.setText("");
-            tvYear.setVisibility(View.GONE);
+            tvBadge.setText("");
+            tvBadge.setVisibility(View.GONE);
         }
 
-        TextView tvRating = card.findViewById(R.id.tvVideoRating);
-        if (item.voteAvg > 0) {
-            tvRating.setText(String.format(Locale.ROOT, "%.1f", item.voteAvg));
-            tvRating.setVisibility(View.VISIBLE);
-        } else {
-            tvRating.setText("");
-            tvRating.setVisibility(View.GONE);
-        }
+        TextView tvSubtitle = card.findViewById(R.id.tvSubtitle);
+        tvSubtitle.setVisibility(View.GONE);
 
         ImageView poster = card.findViewById(R.id.ivPoster);
-        int w = AutoSizeUtils.mm2px(card.getContext(), 160);
-        int h = AutoSizeUtils.mm2px(card.getContext(), 240);
+        // 与榜单卡同口径：radius=10，w=214 / h=280
+        int radius = AutoSizeUtils.mm2px(card.getContext(), 10);
+        int w = AutoSizeUtils.mm2px(card.getContext(), 214);
+        int h = AutoSizeUtils.mm2px(card.getContext(), 280);
         // v3.1.30：统一 w500 海报 → backdrop → 文字占位，保证与简介页/人物页一致
-        PosterResolver.loadCard(item.posterPath, item.backdropPath, "", poster, 6, w, h, title);
+        PosterResolver.loadCard(item.posterPath, item.backdropPath, "", poster, radius, w, h, title);
 
         card.setOnClickListener(new View.OnClickListener() {
             @Override

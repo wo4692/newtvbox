@@ -19,8 +19,9 @@ import java.util.ArrayList;
  * 右栏「播放源」列表适配器（显示中频道的匹配结果）。
  *
  * <p>v3.1.32：新增「折叠行」viewType（{@code TYPE_FOLD} → {@code item_work_channel_fold}），
- * 并在普通行上渲染健康度状态（检测中 / 不可用 / 未确认 / 可用），FAILED 默认由页面折叠、
- * UNKNOWN 保留展示；展开后的不可用片源置灰（点击只重测该条）。</p>
+ * 并在普通行上渲染健康度状态（检测中 / 不可用 / 可用），FAILED 默认由页面折叠；
+ * 展开后的不可用片源置灰（点击只重测该条）。</p>
+ * <p>v3.1.40：健康度改为两态（可用 / 不可用），去掉「未确认」文案位。</p>
  */
 public class PinChannelAdapter extends BaseQuickAdapter<ChannelEntry, BaseViewHolder> {
 
@@ -65,7 +66,7 @@ public class PinChannelAdapter extends BaseQuickAdapter<ChannelEntry, BaseViewHo
         }
         helper.setText(R.id.tvChannelName, item.displayName());
         StringBuilder note = new StringBuilder();
-        // v3.1.32：健康度原因前置（检测失败/未确认的具体证据），避免单行省略把它截掉
+        // v3.1.32：健康度原因前置（检测失败的具体证据 / 直链测速档词），避免单行省略把它截掉
         if (!TextUtils.isEmpty(item.healthReason)) note.append(item.healthReason);
         // v3.1.26 M4：右栏明确标注候选年份（1960 / 2001 / 年份未知），seed 项已由 matcher 同步 vodYear
         int showYear = item.vodYear > 0 ? item.vodYear : (item.seed ? item.year : 0);
@@ -110,7 +111,7 @@ public class PinChannelAdapter extends BaseQuickAdapter<ChannelEntry, BaseViewHo
         applyHealthArrow(helper.getView(R.id.tvChannelArrow), item);
     }
 
-    /** v3.1.32：tvChannelArrow 复用为健康度状态位（检测中 / 不可用 / 未确认 / 可用箭头）。 */
+    /** v3.1.32：tvChannelArrow 复用为健康度状态位（检测中 / 不可用 / 可用箭头）。 */
     private void applyHealthArrow(TextView arrow, ChannelEntry item) {
         if (arrow == null) return;
         String text;
@@ -121,9 +122,6 @@ public class PinChannelAdapter extends BaseQuickAdapter<ChannelEntry, BaseViewHo
                 break;
             case SourceHealth.FAILED:
                 text = arrow.getResources().getString(R.string.pin_health_unavailable);
-                break;
-            case SourceHealth.UNKNOWN:
-                text = arrow.getResources().getString(R.string.pin_health_unknown);
                 break;
             default:
                 // PENDING / OK：沿用原有箭头（seed 用 ▶，其余 >）

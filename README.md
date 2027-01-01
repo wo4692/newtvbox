@@ -14,7 +14,7 @@
 
 到仓库的 [Releases 页面](https://github.com/wo4692/newtvbox/releases)下载安装包，装到电视或盒子上，直接覆盖旧版本即可。
 
-当前版本 v3.1.39，提供 64 位和 32 位两个安装包。
+当前版本 v3.1.40，提供 64 位和 32 位两个安装包。
 
 > 用鼠标操作最顺手；用遥控器也可以，方向键移动光标、确定键选中。
 
@@ -109,6 +109,6 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | v3.1.39（versionCode 349） |
+| 当前版本 | v3.1.40（versionCode 350） |
 | 签名 | CN=newtvbox, OU=wo4692 |
 | 安装包 | 64 位 / 32 位，见 [Releases](https://github.com/wo4692/newtvbox/releases) |
