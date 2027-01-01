@@ -266,7 +266,10 @@ public class HomeActivity extends BaseActivity {
                 if (itemView != null && currentSelected == position
                         && position >= 0 && position < fragments.size()) {
                     BaseLazyFragment fragment = fragments.get(position);
-                    if (fragment instanceof OwnHomeFragment) {
+                    if (fragment instanceof GridFragment) {
+                        // 站源主页：点击当前分类弹出原版筛选面板（v3.1.37 自有首页合流时遗漏恢复）
+                        ((GridFragment) fragment).showFilter();
+                    } else if (fragment instanceof OwnHomeFragment) {
                         ((OwnHomeFragment) fragment).showFilter();
                     }
                 }

@@ -60,8 +60,11 @@ public class GridFilterDialog extends BaseDialog {
     }
 
     public void setData(MovieSort.SortData sortData) {
+        if (sortData == null || sortData.filters == null) return;
+        if (sortData.filterSelect == null) sortData.filterSelect = new java.util.HashMap<String, String>();
         ArrayList<MovieSort.SortFilter> filters = sortData.filters;
         for (MovieSort.SortFilter filter : filters) {
+            if (filter == null || filter.values == null || filter.values.isEmpty()) continue;
             View line = LayoutInflater.from(getContext()).inflate(R.layout.item_grid_filter, null);
             ((TextView) line.findViewById(R.id.filterName)).setText(filter.name);
             TvRecyclerView gridView = line.findViewById(R.id.mFilterKv);

@@ -31,15 +31,23 @@ public final class ContentCardMapper {
     public static ChartItemKind kindOf(JSONObject o) {
         if (o == null) return ChartItemKind.EXTERNAL_CARD;
         long tmdbId = o.optLong("tmdb_id", 0L);
-        if (tmdbId <= 0L) return ChartItemKind.EXTERNAL_CARD;
         String workType = PinWork.normalizeWorkType(o.optString("work_type", ""));
         if (!PinConfig.isKnownChannel(workType)) return ChartItemKind.EXTERNAL_CARD;
         String rawId = o.optString("id", "");
         if (TextUtils.isEmpty(rawId)) return ChartItemKind.EXTERNAL_CARD;
+        long parsedId;
         try {
-            Long.parseLong(rawId.trim());
+            parsedId = Long.parseLong(rawId.trim());
         } catch (NumberFormatException e) {
             return ChartItemKind.EXTERNAL_CARD;
+        }
+        if (tmdbId <= 0L) {
+            // /v1/filter/query 电影分支只给正 tmdb id、无 tmdb_id 字段，与 fromHotCard 同口径推导；
+            // 其余频道必须带 tmdb_id，避免把外源卡误判为 TMDB 卡。
+            if (!PinConfig.CH_MOVIE.equals(workType) || parsedId <= 0L) {
+                return ChartItemKind.EXTERNAL_CARD;
+            }
+            tmdbId = parsedId;
         }
         return ChartItemKind.TMDB_CARD;
     }
