@@ -152,6 +152,8 @@ public final class FocusCoordinator {
             sHoverX = Float.NaN;
             sHoverY = Float.NaN;
             sHoverTime = 0L;
+            // 鼠标 DOWN 后插入 DPAD 键时立即丢弃陈旧快照，避免后续 UP 误按 sFocusBeforeDown 判定
+            if (sGateActive) resetTouchState();
             setMode(InputMode.DPAD_MODE);
         }
         return false;
@@ -230,8 +232,9 @@ public final class FocusCoordinator {
         }
 
         int src = event.getSource();
-        boolean pointer = (src & (InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_TOUCHPAD)) != 0
-                && (src & InputDevice.SOURCE_TOUCHSCREEN) == 0;
+        // 飞鼠 / 触控鼠标常上报 MOUSE|TOUCHSCREEN 组合源，只要含 MOUSE/TOUCHPAD 位即进两步确认；
+        // 纯 TOUCHSCREEN 不含这两位，仍维持原生单击
+        boolean pointer = (src & (InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_TOUCHPAD)) != 0;
 
         if (action == MotionEvent.ACTION_DOWN) {
             sDownDecor = decor;

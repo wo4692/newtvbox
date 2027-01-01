@@ -12,8 +12,9 @@ import com.github.tvbox.osc.util.RepeatTapUnlockController;
  * 首页「片单」标题 8 连击 / 2s 解锁完整设置页。
  *
  * <p>基于既有 {@link RepeatTapUnlockController} 在 OnKeyListener / OnTouchListener 层消费事件，
- * 不触发 {@code performClick} / {@code FastClickCheckUtil}；解锁由
- * {@link HiddenEntryPolicy#unlock()} 一次性持久恢复配置菜单，重启不再隐藏。</p>
+ * 不触发 {@code performClick} / {@code FastClickCheckUtil}；8 连击仅由
+ * {@link HiddenEntryPolicy#unlock()} 进程内临时展开，不写持久化标记；
+ * 永久不再隐藏只由"已输入配置接口"决定。</p>
  */
 public final class HomeUnlockController {
 
@@ -35,7 +36,7 @@ public final class HomeUnlockController {
                         HiddenEntryPolicy.unlock();
                         HiddenEntryPolicy.applyHome(activity);
                         if (activity != null && !activity.isFinishing()) {
-                            Toast.makeText(activity, "已打开完整设置页", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(activity, "临时打开完整设置页", Toast.LENGTH_SHORT).show();
                             Bundle b = new Bundle();
                             b.putBoolean(SettingActivity.EXTRA_FROM_DETAIL, false);
                             activity.jumpActivity(SettingActivity.class, b);
@@ -44,7 +45,7 @@ public final class HomeUnlockController {
 
                     @Override
                     public boolean onBackPressed() {
-                        // 连击计数由 RepeatTapUnlockController.onKey 自行 reset；不复位已恢复的配置菜单
+                        // 连击计数由 RepeatTapUnlockController.onKey 自行 reset；不复位持久已配置态
                         return false;
                     }
                 });

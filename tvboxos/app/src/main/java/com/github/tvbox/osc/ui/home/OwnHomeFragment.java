@@ -25,6 +25,7 @@ import com.github.tvbox.osc.pin.local.LocalCategory;
 import com.github.tvbox.osc.pin.local.LocalFilterPanel;
 import com.github.tvbox.osc.ui.activity.CollectActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
+import com.github.tvbox.osc.ui.activity.LivePlayActivity;
 import com.github.tvbox.osc.ui.activity.SearchActivity;
 import com.github.tvbox.osc.ui.dialog.GridFilterDialog;
 import com.github.tvbox.osc.ui.tv.widget.LoadMoreView;
@@ -143,6 +144,9 @@ public final class OwnHomeFragment extends BaseLazyFragment {
                         break;
                     case FAVORITE:
                         target = CollectActivity.class;
+                        break;
+                    case LIVE:
+                        target = LivePlayActivity.class;
                         break;
                     default:
                         break;

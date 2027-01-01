@@ -41,6 +41,7 @@ import com.github.tvbox.osc.pin.content.OwnHomeRepository;
 import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.ui.activity.CollectActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
+import com.github.tvbox.osc.ui.activity.LivePlayActivity;
 import com.github.tvbox.osc.ui.adapter.HomePageAdapter;
 import com.github.tvbox.osc.ui.fragment.GridFragment;
 import com.github.tvbox.osc.ui.home.OwnHomeFragment;
@@ -93,7 +94,7 @@ public class HomeActivity extends BaseActivity {
     private TextView tvDate;
     private TextView tvName;
     private TvRecyclerView mGridView;
-    /** 站源主页模式下的「历史 / 收藏」快捷行；自有首页模式由 OwnHomeFragment.quickRow 负责。 */
+    /** 站源主页模式下的「历史 / 收藏 / 直播」快捷行；自有首页模式由 OwnHomeFragment.quickRow 负责。 */
     private OwnHomeQuickRow sourceQuickRow;
     private NoScrollViewPager mViewPager;
     private SourceViewModel sourceViewModel;
@@ -206,7 +207,8 @@ public class HomeActivity extends BaseActivity {
         this.mGridView = findViewById(R.id.mGridView);
         this.sourceQuickRow = findViewById(R.id.sourceQuickRow);
         this.mViewPager = findViewById(R.id.mViewPager);
-        this.sourceQuickRow.setQuicks(OwnHomeQuickRow.Quick.HISTORY, OwnHomeQuickRow.Quick.FAVORITE);
+        this.sourceQuickRow.setQuicks(OwnHomeQuickRow.Quick.HISTORY,
+                OwnHomeQuickRow.Quick.FAVORITE, OwnHomeQuickRow.Quick.LIVE);
         this.sourceQuickRow.setNextFocusUp(R.id.mGridView);
         this.sourceQuickRow.setListener(quick -> {
             if (isActivityUnavailable()) return;
@@ -215,6 +217,8 @@ public class HomeActivity extends BaseActivity {
                 target = HistoryActivity.class;
             } else if (quick == OwnHomeQuickRow.Quick.FAVORITE) {
                 target = CollectActivity.class;
+            } else if (quick == OwnHomeQuickRow.Quick.LIVE) {
+                target = LivePlayActivity.class;
             }
             if (target != null) startActivity(new Intent(mContext, target));
         });
@@ -305,12 +309,12 @@ public class HomeActivity extends BaseActivity {
         setLoadSir(this.contentLayout);
     }
 
-    /** 由 HiddenEntryPolicy 调用：锁定态标题承接 8 连击；已恢复态恢复正常标题与常规焦点。 */
+    /** 由 HiddenEntryPolicy 调用：锁定态标题承接 8 连击；可见态恢复正常标题与常规焦点。 */
     public void applyHiddenHomeState() {
         applySourceQuickRow();
         if (tvName == null) return;
         tvName.clearAnimation();
-        if (HiddenEntryPolicy.isUnlocked()) {
+        if (HiddenEntryPolicy.isVisible()) {
             if (unlockController != null) {
                 unlockController.destroy();
                 unlockController = null;
@@ -331,7 +335,7 @@ public class HomeActivity extends BaseActivity {
         }
     }
 
-    /** 站源主页模式显示「历史 / 收藏」快捷行；自有首页模式隐藏，避免与 OwnHomeFragment.quickRow 重复。 */
+    /** 站源主页模式显示「历史 / 收藏 / 直播」快捷行；自有首页模式隐藏，避免与 OwnHomeFragment.quickRow 重复。 */
     private void applySourceQuickRow() {
         if (sourceQuickRow == null) return;
         sourceQuickRow.setVisibility(isManualSourceMode() ? View.VISIBLE : View.GONE);
@@ -749,7 +753,8 @@ public class HomeActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        // 8 连击一次后配置菜单永久恢复；锁定态由 applyHome 维持 8 连击入口
+        // D4：回到首页仅复位 8 连击进程内临时态；持久已配置态绝不复位，锁定态由 applyHome 维持 8 连击入口
+        HiddenEntryPolicy.reset();
         HiddenEntryPolicy.applyHome(this);
         refreshTopInfoTextSize();
         mHandler.removeCallbacks(refreshTopInfoTextSizeRunnable);
@@ -769,7 +774,7 @@ public class HomeActivity extends BaseActivity {
 
     private void refreshTopInfoTextSize() {
         if (tvName == null || tvDate == null) return;
-        tvName.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_30));
+        tvName.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_24));
         tvDate.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_26));
     }
 
@@ -856,8 +861,8 @@ public class HomeActivity extends BaseActivity {
             animatorSet.start();
         } else {
             // M4：仅锁定态展开顶栏后恢复标题可聚焦（承接隐藏入口 8 连击）；
-            // 已恢复态标题按常规焦点处理，不再强制挂隐藏态标题
-            if (tvName != null && !HiddenEntryPolicy.isUnlocked()) {
+            // 持久已配置态标题按常规焦点处理，不再强制挂隐藏态标题
+            if (tvName != null && !HiddenEntryPolicy.isVisible()) {
                 tvName.setFocusable(true);
                 tvName.setFocusableInTouchMode(true);
             }
@@ -883,7 +888,7 @@ public class HomeActivity extends BaseActivity {
             unlockController.destroy();
             unlockController = null;
         }
-        // 配置菜单一次解锁永久恢复；不在此复位 HiddenEntryPolicy
+        // 持久已配置态绝不复位；8 连击临时态由 HomeActivity.onResume / SettingActivity 按 D4 语义复位
         mHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
         unregisterEventBus();

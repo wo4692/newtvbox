@@ -177,7 +177,7 @@ public class SettingActivity extends BaseActivity {
                     mHandler.postDelayed(mDevModeRun, 200);
                     if (devMode.length() >= 4) {
                         // 审查 #4：锁定态下连按 4 次「0」不得旁路展开调试入口
-                        if (HiddenEntryPolicy.isUnlocked() && callback != null) {
+                        if (HiddenEntryPolicy.isVisible() && callback != null) {
                             callback.onChange();
                         }
                     }
@@ -187,6 +187,26 @@ public class SettingActivity extends BaseActivity {
             mHandler.postDelayed(mDataRunnable, 200);
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public void onBackPressed() {
+        // D4：从简介页进入时保留进程内临时展开态，返回后空态入口与配置失败重试仍可用；持久已配置态永不复位
+        if (fromDetail) {
+            finish();
+            return;
+        }
+        HiddenEntryPolicy.reset();
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // D4：仅从首页进入的设置页销毁时复位 8 连击临时态；持久已配置态绝不复位
+        if (!fromDetail) {
+            HiddenEntryPolicy.reset();
+        }
+        super.onDestroy();
     }
 
     private Bundle createBundle(boolean useCache) {

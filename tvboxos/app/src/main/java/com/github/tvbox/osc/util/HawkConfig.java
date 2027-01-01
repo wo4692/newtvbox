@@ -24,8 +24,11 @@ public class HawkConfig {
     public static final String HOME_MODE = "home_mode";
     public static final int HOME_MODE_OWN = 0;
     public static final int HOME_MODE_SOURCE = 1;
-    /** 8 连击解锁一次后永久恢复配置菜单（boolean，默认 false），风格与 HOME_MODE 一致；旧 NEW_TVBOX_SETTINGS_UNLOCKED 一律忽略。 */
+    /** @deprecated v3.1.47 起废弃：8 连击只做进程内临时展开，永久不再隐藏仅由 {@link #API_CONFIGURED_ONCE} 决定；本键不再读写、不迁移。 */
+    @Deprecated
     public static final String CONFIG_MENU_RESTORED = "config_menu_restored";
+    /** 一旦输入过配置接口即写入 true（boolean，默认 false），永久不再隐藏前几行播放相关选项，重启不回落；清空地址也不回落。 */
+    public static final String API_CONFIGURED_ONCE = "api_configured_once";
     public static final String DEFAULT_PARSE = "parse_default";
     public static final String DEBUG_OPEN = "debug_open";
     public static final String PARSE_WEBVIEW = "parse_webview"; // true 系统 false xwalk

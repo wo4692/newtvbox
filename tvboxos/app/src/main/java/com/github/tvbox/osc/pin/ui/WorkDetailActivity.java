@@ -1658,7 +1658,7 @@ public class WorkDetailActivity extends BaseActivity {
     /**
      * R1 方案 A + D-F1：空态时连击控制器挂在 {@link #rvChannels} 容器（无子项，焦点自然落在容器），
      * {@code tvChannelEmpty} 恒不可聚焦，保留 rvChannels 的 nextFocusLeft 回左栏能力，杜绝焦点陷阱。
-     * 锁定态 8 次 / 2000ms 解锁；持久解锁态空态入口同样走鼠标两步确认（首击移焦、再击进入设置页，
+     * 锁定态 8 次 / 2000ms 临时展开；持久已配置态空态入口同样走鼠标两步确认（首击移焦、再击进入设置页，
      * 含 fromDetail=true 返回后的配置失败重试）。非空态/加载态必须 destroy()，绝不拦截片源点击与 OK 键。
      */
     private void syncEmptyUnlock(boolean enabled) {
@@ -1678,12 +1678,12 @@ public class WorkDetailActivity extends BaseActivity {
             rvChannels.setOnClickListener(null);
             return;
         }
-        if (HiddenEntryPolicy.isUnlocked()) {
+        if (HiddenEntryPolicy.isVisible()) {
             if (emptyUnlockController != null) {
                 emptyUnlockController.destroy();
                 emptyUnlockController = null;
             }
-            // P7：解锁态空态入口同样走 FocusCoordinator 两步确认闸门：rvChannels 自身 focusable，
+            // P7：可见态空态入口同样走 FocusCoordinator 两步确认闸门：rvChannels 自身 focusable，
             // 鼠标首击移焦并消费 UP，再击才执行 openSettingFromEmpty()，故不再 registerExempt
             rvChannels.setOnClickListener(v -> openSettingFromEmpty());
         } else {

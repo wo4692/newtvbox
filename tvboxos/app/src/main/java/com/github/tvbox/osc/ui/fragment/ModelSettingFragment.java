@@ -468,6 +468,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
                             HistoryHelper.clearApiLineList();
                         }
                         Hawk.put(HawkConfig.API_URL, value);
+                        if (value != null && !value.trim().isEmpty()) {
+                            HiddenEntryPolicy.markApiConfigured();
+                        }
                         Hawk.put(HawkConfig.LIVE_API_URL, value);
                         HistoryHelper.setLiveApiHistory(value);
                         tvApi.setText(value);
@@ -510,10 +513,11 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     public void click(String value, int pos) {
                         String newApi = HistoryHelper.getApiLineUrl(value);
                         String oldApi = Hawk.get(HawkConfig.API_URL, "");
-                        if (newApi.isEmpty()) {
+                        if (newApi == null || newApi.trim().isEmpty()) {
                             return;
                         }
                         Hawk.put(HawkConfig.API_URL, newApi);
+                        HiddenEntryPolicy.markApiConfigured();
                         Hawk.put(HawkConfig.LIVE_API_URL, newApi);
                         HistoryHelper.setLiveApiHistory(newApi);
                         tvApi.setText(newApi);
@@ -772,7 +776,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
             @Override
             public void onChange() {
                 // 审查 #4：调试入口不得绕过锁定态
-                if (!HiddenEntryPolicy.isUnlocked()) return;
+                if (!HiddenEntryPolicy.isVisible()) return;
                 findViewById(R.id.llDebug).setVisibility(View.VISIBLE);
             }
         };
@@ -953,12 +957,12 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 ? R.string.home_mode_source : R.string.home_mode_own);
     }
 
-    /** 认 HiddenEntryPolicy.isUnlocked()（含一次解锁后的持久恢复态）；忽略旧 NEW_TVBOX_SETTINGS_UNLOCKED 键值。 */
+    /** 认 HiddenEntryPolicy.isVisible()（8 连击临时态或持久已配置态）；忽略旧 NEW_TVBOX_SETTINGS_UNLOCKED / CONFIG_MENU_RESTORED 键值。 */
     private boolean isApiRowUnlocked() {
-        return HiddenEntryPolicy.isUnlocked();
+        return HiddenEntryPolicy.isVisible();
     }
 
-    /** 首行互斥切换：锁定态仅 NEW TVBOX 入口，解锁态恢复配置地址 + 配置历史 */
+    /** 首行互斥切换：锁定态仅 NEW TVBOX 入口，可见态恢复配置地址 + 配置历史 */
     private void applyApiRowMode(boolean unlocked) {
         apiRowUnlocked = unlocked;
         // D1：父容器必须常驻 VISIBLE，否则 llNewTvboxEntry 的 8 连击入口随父行 GONE 不可达

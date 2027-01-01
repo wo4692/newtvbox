@@ -18,6 +18,7 @@ import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.ui.adapter.ApiHistoryDialogAdapter;
 import com.github.tvbox.osc.ui.tv.QRCodeGen;
+import com.github.tvbox.osc.ui.unlock.HiddenEntryPolicy;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.hjq.permissions.OnPermissionCallback;
@@ -106,6 +107,9 @@ public class ApiDialog extends BaseDialog {
                     public void click(String value) {
                         inputApiLive.setText(value);
                         Hawk.put(HawkConfig.LIVE_API_URL, value);
+                        if (value != null && !value.trim().isEmpty()) {
+                            HiddenEntryPolicy.markApiConfigured();
+                        }
                         dialog.dismiss();
                     }
 
@@ -202,6 +206,10 @@ public class ApiDialog extends BaseDialog {
         }
         if (!newLiveApi.isEmpty()) {
             HistoryHelper.setLiveApiHistory(newLiveApi);
+        }
+        // 手动输入过配置接口（点播或直播）：永久不再隐藏前几行播放相关选项
+        if (!newApi.isEmpty() || !newLiveApi.isEmpty()) {
+            HiddenEntryPolicy.markApiConfigured();
         }
         Hawk.put(HawkConfig.LIVE_API_URL, newLiveApi);
         if (listener != null) listener.onchange(newApi);

@@ -13,8 +13,8 @@ import com.orhanobut.hawk.Hawk;
  * <p>三层状态严格分离：
  * <ul>
  *   <li>偏好层：{@link HawkConfig#HOME_MODE} 持久化 0=自有片单（默认）/ 1=站源主页，
- *       与进程内解锁态 {@code HiddenEntryPolicy} 完全独立，绝不写 {@code NEW_TVBOX_SETTINGS_UNLOCKED}；</li>
- *   <li>安全门层：{@code HiddenEntryPolicy.sUnlocked} 仅控制设置入口可见性；</li>
+ *       与隐藏入口策略 {@code HiddenEntryPolicy} 完全独立，绝不读写旧 {@code NEW_TVBOX_SETTINGS_UNLOCKED}；</li>
+ *   <li>安全门层：{@code HiddenEntryPolicy.isVisible()} 仅控制设置页前几行播放相关选项可见性；</li>
  *   <li>运行态层：{@link #effectiveMode} + {@code ownHomeFallback} + {@link #sourceHomePending}。</li>
  * </ul>
  * 优先级铁律：手动 SOURCE > 自动降级备胎 ownHomeFallback > 默认 OWN。

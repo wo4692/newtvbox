@@ -25,6 +25,7 @@ import com.github.tvbox.osc.bean.ParseBean;
 import com.github.tvbox.osc.bean.ProxyRule;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.server.ControlManager;
+import com.github.tvbox.osc.ui.unlock.HiddenEntryPolicy;
 import com.github.tvbox.osc.util.AES;
 import com.github.tvbox.osc.util.AdBlocker;
 import com.github.tvbox.osc.util.DefaultConfig;
@@ -659,6 +660,7 @@ public class ApiConfig {
         Hawk.put(HawkConfig.API_LINE_LIST, apiLines);
         Hawk.put(HawkConfig.API_LINE_SOURCE, apiUrl);
         Hawk.put(HawkConfig.API_URL, firstApi);
+        HiddenEntryPolicy.markApiConfigured();
         HistoryHelper.setApiHistory(apiUrl);
         String liveApiUrl = Hawk.get(HawkConfig.LIVE_API_URL, "");
         if (TextUtils.isEmpty(liveApiUrl) || liveApiUrl.equals(apiUrl)) {

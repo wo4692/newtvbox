@@ -12,19 +12,20 @@ import androidx.annotation.Nullable;
 import com.github.tvbox.osc.R;
 
 /**
- * 首页快捷行：默认「历史 / 搜索 / 收藏」三项；站源主页模式可只显示「历史 / 收藏」。
+ * 首页快捷行：默认「历史 / 搜索 / 收藏 / 直播」；站源主页模式可只显示「历史 / 收藏 / 直播」。
+ * 直播仅跳转 {@code LivePlayActivity}，不内置任何直播源地址。
  */
 public final class OwnHomeQuickRow extends LinearLayout {
 
     public enum Quick {
-        HISTORY, SEARCH, FAVORITE
+        HISTORY, SEARCH, FAVORITE, LIVE
     }
 
     public interface Listener {
         void onQuick(Quick quick);
     }
 
-    private static final Quick[] DEFAULT_QUICKS = {Quick.HISTORY, Quick.SEARCH, Quick.FAVORITE};
+    private static final Quick[] DEFAULT_QUICKS = {Quick.HISTORY, Quick.SEARCH, Quick.FAVORITE, Quick.LIVE};
 
     private Listener listener;
 
@@ -47,7 +48,7 @@ public final class OwnHomeQuickRow extends LinearLayout {
         this.listener = listener;
     }
 
-    /** 按需配置快捷按钮（空参数回落默认三项），供站源主页复用历史 / 收藏两项。 */
+    /** 按需配置快捷按钮（空参数回落默认四项），供站源主页复用历史 / 收藏 / 直播三项。 */
     public void setQuicks(Quick... quicks) {
         removeAllViews();
         Quick[] items = (quicks == null || quicks.length == 0) ? DEFAULT_QUICKS : quicks;
@@ -62,6 +63,9 @@ public final class OwnHomeQuickRow extends LinearLayout {
                     break;
                 case FAVORITE:
                     addButton("收藏", R.drawable.icon_collect, quick);
+                    break;
+                case LIVE:
+                    addButton("直播", R.drawable.icon_live, quick);
                     break;
                 default:
                     break;
