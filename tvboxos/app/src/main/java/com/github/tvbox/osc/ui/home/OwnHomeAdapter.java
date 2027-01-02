@@ -55,7 +55,7 @@ public final class OwnHomeAdapter extends BaseQuickAdapter<ChartCard, BaseViewHo
 
         int radius = AutoSizeUtils.mm2px(mContext, 10);
         int w = AutoSizeUtils.mm2px(mContext, 214);
-        int h = AutoSizeUtils.mm2px(mContext, 280);
+        int h = AutoSizeUtils.mm2px(mContext, 240);
         // 卡片统一走 PosterResolver：TMDB 相对路径/任意尺寸收敛到 w500；外源非 TMDB 地址原样透传；禁源站 pic
         PosterResolver.loadCard(item.displayPoster, "", "", ivPoster,
                 radius, w, h, item.displayTitle);

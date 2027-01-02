@@ -198,7 +198,7 @@
                         android:focusable="true"
                         android:nextFocusUp="@id/previewPlayerBlock"
                         android:gravity="center"
-                        android:text="立即播放"
+                        android:text="全屏"
                         android:textColor="@android:color/white"
                         android:textSize="@dimen/vs_20" />
 

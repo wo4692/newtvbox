@@ -15,6 +15,7 @@ import com.github.tvbox.osc.pin.search.TmdbSearchRepository;
 import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbMeta;
 import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
+import com.github.tvbox.osc.pin.tmdb.TmdbSeasonBrief;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -276,7 +277,17 @@ public final class MetaResolver {
             m.score = t.voteAvg;
             m.scoreLabel = "TMDB 评分";
         }
+        if (t.seasons != null && !t.seasons.isEmpty()) m.seasons = copySeasons(t.seasons);
         m.tmdbRefined = false;
+    }
+
+    private static List<TmdbSeasonBrief> copySeasons(List<TmdbSeasonBrief> src) {
+        List<TmdbSeasonBrief> out = new ArrayList<>();
+        if (src == null) return out;
+        for (TmdbSeasonBrief s : src) {
+            if (s != null) out.add(s.copy());
+        }
+        return out;
     }
 
     /** v3.1.26 S1：exact 为通过身份复核的结果；sameTitle 为仅同名但身份不符的候选（只补非身份字段）。 */
@@ -527,6 +538,7 @@ public final class MetaResolver {
             m.workType = t.isMovie() ? PinConfig.CH_MOVIE : PinConfig.CH_SERIES;
         }
         if (!m.hasMediaType()) m.mediaType = t.isMovie() ? "movie" : "tv";
+        if (t.seasons != null && !t.seasons.isEmpty()) m.seasons = copySeasons(t.seasons);
         if (m.origin == WorkMeta.ORIGIN_PIN_LIB || m.origin == WorkMeta.ORIGIN_PIN_SEARCH) {
             m.tmdbRefined = true;
         }

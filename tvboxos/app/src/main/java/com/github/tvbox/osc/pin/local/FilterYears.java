@@ -20,6 +20,8 @@ public final class FilterYears {
 
     /** 逐年档起点（含）。 */
     public static final int START_YEAR = 2020;
+    /** 自定义起止年份下界（含）。 */
+    public static final int CUSTOM_MIN_YEAR = 1900;
     /** 年份上界保护。 */
     public static final int MAX_YEAR = 2100;
     public static final String ALL = "全部";
@@ -83,6 +85,26 @@ public final class FilterYears {
             values.put(DECADES[i], DECADES[i]);
         }
         values.put(EARLIER, EARLIER);
+        return values;
+    }
+
+    /**
+     * 自定义起止年份候选值（label → value）：首项「不限」→ {@code ""}，其余 1900..当前年份倒序，
+     * 标签与值均为四位年份字符串。不列未来年份，避免与「未上映屏蔽」冲突。
+     */
+    public static LinkedHashMap<String, String> customYearValues() {
+        return customYearValues(currentYear());
+    }
+
+    /** 可注入当前年份的 {@link #customYearValues()}（Asia/Shanghai 口径，便于测试）。 */
+    public static LinkedHashMap<String, String> customYearValues(int currentYear) {
+        LinkedHashMap<String, String> values = new LinkedHashMap<String, String>();
+        values.put("不限", "");
+        int top = Math.min(MAX_YEAR, Math.max(CUSTOM_MIN_YEAR, currentYear));
+        for (int y = top; y >= CUSTOM_MIN_YEAR; y--) {
+            String s = String.valueOf(y);
+            values.put(s, s);
+        }
         return values;
     }
 }

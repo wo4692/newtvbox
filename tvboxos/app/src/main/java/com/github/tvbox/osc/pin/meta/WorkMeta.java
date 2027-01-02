@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
+import com.github.tvbox.osc.pin.tmdb.TmdbSeasonBrief;
 
 import java.io.Serializable;
 import java.util.ArrayList;
@@ -66,6 +67,8 @@ public final class WorkMeta implements Serializable {
     public int season;
     /** v3.1.19：带季标题（如「现在就出发 第4季」）；无季为空串。 */
     public String seasonTitle = "";
+    /** 剧集季摘要（来自 TMDB /3/tv/{id} 的 seasons[]，非身份字段）。 */
+    public List<TmdbSeasonBrief> seasons = new ArrayList<>();
 
     /** 仅当明确是电影时才返回 true；空/未知类型不得默认电影（审查 S5）。 */
     public boolean isMovie() {
@@ -159,7 +162,17 @@ public final class WorkMeta implements Serializable {
         m.tmdbRefined = tmdbRefined;
         m.season = season;
         m.seasonTitle = seasonTitle == null ? "" : seasonTitle;
+        m.seasons = copySeasons(seasons);
         return m;
+    }
+
+    private static List<TmdbSeasonBrief> copySeasons(List<TmdbSeasonBrief> src) {
+        List<TmdbSeasonBrief> out = new ArrayList<>();
+        if (src == null) return out;
+        for (TmdbSeasonBrief s : src) {
+            if (s != null) out.add(s.copy());
+        }
+        return out;
     }
 
     private static List<TmdbPersonRef> copyRefs(List<TmdbPersonRef> src) {

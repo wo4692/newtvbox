@@ -102,16 +102,16 @@ public final class OwnHomeQuickRow extends LinearLayout {
         btn.setFocusableInTouchMode(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        lp.setMargins(getResources().getDimensionPixelSize(R.dimen.vs_5),
-                getResources().getDimensionPixelSize(R.dimen.vs_5),
-                getResources().getDimensionPixelSize(R.dimen.vs_5),
-                getResources().getDimensionPixelSize(R.dimen.vs_5));
+        lp.setMargins(getResources().getDimensionPixelSize(R.dimen.vs_4),
+                getResources().getDimensionPixelSize(R.dimen.vs_4),
+                getResources().getDimensionPixelSize(R.dimen.vs_4),
+                getResources().getDimensionPixelSize(R.dimen.vs_4));
         btn.setLayoutParams(lp);
-        int pad = getResources().getDimensionPixelSize(R.dimen.vs_14);
+        int pad = getResources().getDimensionPixelSize(R.dimen.vs_6);
         btn.setPadding(pad, pad, pad, pad);
 
         ImageView icon = new ImageView(getContext());
-        int iconSize = getResources().getDimensionPixelSize(R.dimen.vs_50);
+        int iconSize = getResources().getDimensionPixelSize(R.dimen.vs_30);
         icon.setLayoutParams(new LinearLayout.LayoutParams(iconSize, iconSize));
         icon.setImageResource(iconRes);
         icon.setAlpha(0.75f);
@@ -120,12 +120,12 @@ public final class OwnHomeQuickRow extends LinearLayout {
         TextView text = new TextView(getContext());
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        tp.setMarginStart(getResources().getDimensionPixelSize(R.dimen.vs_10));
+        tp.setMarginStart(getResources().getDimensionPixelSize(R.dimen.vs_6));
         text.setLayoutParams(tp);
         text.setText(label);
         text.setTextColor(getResources().getColor(R.color.color_CCFFFFFF));
         text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
-                getResources().getDimension(R.dimen.ts_28));
+                getResources().getDimension(R.dimen.ts_20));
         btn.addView(text);
 
         btn.setOnClickListener(v -> {

@@ -79,14 +79,21 @@ public final class TmdbSearchParser {
         if (raw == null || qNorm.isEmpty()) return out;
 
         List<Scored<TmdbPerson.Item>> scoredPersons = new ArrayList<>();
-        LinkedHashMap<Long, TmdbPerson.Item> personSeen = new LinkedHashMap<>();
+        LinkedHashMap<Long, Integer> personIndex = new LinkedHashMap<>();
         if (raw.persons != null) {
             for (TmdbPerson.Item item : raw.persons) {
-                if (item == null || item.id <= 0 || personSeen.containsKey(item.id)) continue;
+                if (item == null || item.id <= 0) continue;
                 int score = scoreOf(qNorm, item.name, item.originalName, item.enName);
                 if (score <= 0) continue;
-                personSeen.put(item.id, item);
-                scoredPersons.add(new Scored<TmdbPerson.Item>(item, score));
+                Scored<TmdbPerson.Item> next = new Scored<TmdbPerson.Item>(item, score);
+                Integer idx = personIndex.get(item.id);
+                if (idx == null) {
+                    personIndex.put(item.id, scoredPersons.size());
+                    scoredPersons.add(next);
+                } else if (betterPerson(next, scoredPersons.get(idx.intValue()))) {
+                    // 同 id 只保留一条且放在首次出现位置，同 key 内择分数更高/信息更完整者
+                    scoredPersons.set(idx.intValue(), next);
+                }
             }
         }
         Collections.sort(scoredPersons, new Comparator<Scored<TmdbPerson.Item>>() {
@@ -117,16 +124,22 @@ public final class TmdbSearchParser {
         }
 
         List<Scored<TmdbVideoItem>> scoredVideos = new ArrayList<>();
-        LinkedHashMap<String, TmdbVideoItem> videoSeen = new LinkedHashMap<>();
+        LinkedHashMap<String, Integer> videoIndex = new LinkedHashMap<>();
         if (raw.videos != null) {
             for (TmdbVideoItem v : raw.videos) {
                 if (v == null || v.tmdbId <= 0) continue;
-                String key = v.mediaType + ":" + v.tmdbId;
-                if (videoSeen.containsKey(key)) continue;
-                videoSeen.put(key, v);
+                // 修正：先打分再登记 key，避免同 key 首条不匹配误杀后续匹配条目
                 int score = scoreOf(qNorm, v.title, v.originalTitle);
                 if (score <= 0) continue;
-                scoredVideos.add(new Scored<TmdbVideoItem>(v, score));
+                String key = v.mediaType + ":" + v.tmdbId;
+                Scored<TmdbVideoItem> next = new Scored<TmdbVideoItem>(v, score);
+                Integer idx = videoIndex.get(key);
+                if (idx == null) {
+                    videoIndex.put(key, scoredVideos.size());
+                    scoredVideos.add(next);
+                } else if (betterVideo(next, scoredVideos.get(idx.intValue()))) {
+                    scoredVideos.set(idx.intValue(), next);
+                }
             }
         }
         Collections.sort(scoredVideos, new Comparator<Scored<TmdbVideoItem>>() {
@@ -156,6 +169,90 @@ public final class TmdbSearchParser {
             this.value = value;
             this.score = score;
         }
+    }
+
+    /** 同 key 内比较：分数更高者优先，分数相同时取信息更完整者；并列时保留先出现者。 */
+    private static boolean betterVideo(Scored<TmdbVideoItem> a, Scored<TmdbVideoItem> b) {
+        if (a.score != b.score) return a.score > b.score;
+        return completenessOf(a.value) > completenessOf(b.value);
+    }
+
+    private static boolean betterPerson(Scored<TmdbPerson.Item> a, Scored<TmdbPerson.Item> b) {
+        if (a.score != b.score) return a.score > b.score;
+        return personCompleteness(a.value) > personCompleteness(b.value);
+    }
+
+    private static int completenessOf(TmdbVideoItem v) {
+        if (v == null) return 0;
+        int c = 0;
+        if (!TextUtils.isEmpty(v.title)) c += 4;
+        if (!TextUtils.isEmpty(v.originalTitle)) c += 1;
+        if (!TextUtils.isEmpty(v.posterPath)) c += 4;
+        if (!TextUtils.isEmpty(v.backdropPath)) c += 1;
+        if (!TextUtils.isEmpty(v.overview)) c += 2;
+        if (v.year > 0) c += 1;
+        if (v.voteCount > 0) c += 1;
+        if (v.episodeCount > 0) c += 1;
+        if (v.seasonEnriched) c += 2;
+        return c;
+    }
+
+    private static int personCompleteness(TmdbPerson.Item p) {
+        if (p == null) return 0;
+        int c = 0;
+        if (!TextUtils.isEmpty(p.name)) c += 4;
+        if (!TextUtils.isEmpty(p.profilePath)) c += 4;
+        if (p.knownFor != null && !p.knownFor.isEmpty()) c += 2;
+        if (!TextUtils.isEmpty(p.knownForDepartment)) c += 1;
+        return c;
+    }
+
+    /**
+     * 终检去重（不排序、不按片名去重、不跨不同 tmdbId 合并翻拍版）：
+     * 影人按 {@code id}、影视按 {@code mediaType + ":" + tmdbId}，同 key 只保留一条且
+     * <b>放在该 key 首次出现的位置</b>（同 key 内择信息更完整者）；随后按去重后的 videos 重建 movies/tvs。
+     * 供阶段2合并与季富化后调用，补齐跨阶段/改写后的漏检。
+     */
+    public static TmdbSearchResult finalDedupe(TmdbSearchResult result) {
+        if (result == null) return null;
+        if (result.persons != null) {
+            List<TmdbPerson.Item> persons = new ArrayList<TmdbPerson.Item>();
+            LinkedHashMap<Long, Integer> seen = new LinkedHashMap<Long, Integer>();
+            for (TmdbPerson.Item p : result.persons) {
+                if (p == null || p.id <= 0) continue;
+                Integer idx = seen.get(p.id);
+                if (idx == null) {
+                    seen.put(p.id, persons.size());
+                    persons.add(p);
+                } else if (personCompleteness(p) > personCompleteness(persons.get(idx.intValue()))) {
+                    persons.set(idx.intValue(), p);
+                }
+            }
+            result.persons = persons;
+        }
+        if (result.videos != null) {
+            List<TmdbVideoItem> videos = new ArrayList<TmdbVideoItem>();
+            LinkedHashMap<String, Integer> seen = new LinkedHashMap<String, Integer>();
+            for (TmdbVideoItem v : result.videos) {
+                if (v == null || v.tmdbId <= 0) continue;
+                String key = v.mediaType + ":" + v.tmdbId;
+                Integer idx = seen.get(key);
+                if (idx == null) {
+                    seen.put(key, videos.size());
+                    videos.add(v);
+                } else if (completenessOf(v) > completenessOf(videos.get(idx.intValue()))) {
+                    videos.set(idx.intValue(), v);
+                }
+            }
+            result.videos = videos;
+            result.movies = new ArrayList<TmdbVideoItem>();
+            result.tvs = new ArrayList<TmdbVideoItem>();
+            for (TmdbVideoItem v : videos) {
+                if (v.isTv()) result.tvs.add(v);
+                else result.movies.add(v);
+            }
+        }
+        return result;
     }
 
     /**

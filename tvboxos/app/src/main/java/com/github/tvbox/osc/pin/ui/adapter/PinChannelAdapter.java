@@ -37,6 +37,8 @@ public class PinChannelAdapter extends BaseQuickAdapter<ChannelEntry, BaseViewHo
         if (item == null) return;
         helper.setText(R.id.tvChannelName, item.displayName());
         StringBuilder note = new StringBuilder();
+        // 当前季软导向 L3「未分季」标签前置，明确该源未分季、排准确层之后
+        if (!TextUtils.isEmpty(item.guideTag)) note.append(item.guideTag);
         // v3.1.32：健康度原因前置（检测失败的具体证据 / 直链测速档词），避免单行省略把它截掉
         if (!TextUtils.isEmpty(item.healthReason)) note.append(item.healthReason);
         // v3.1.26 M4：右栏明确标注候选年份（1960 / 2001 / 年份未知），seed 项已由 matcher 同步 vodYear

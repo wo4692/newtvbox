@@ -47,6 +47,16 @@ public final class OwnHomeRepository {
         public boolean hasMore;
     }
 
+    /** 搜索页热门榜分组（电视榜 / 电影榜 / 综艺榜）。 */
+    public static final class HotSearchGroup {
+        public String title;
+        public List<String> words = new ArrayList<>();
+
+        public HotSearchGroup(String title) {
+            this.title = title;
+        }
+    }
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String KEY_HOT_CATALOG = "hot:catalog";
     private static final String KEY_CHART_CATALOG = "charts:catalog";
@@ -192,6 +202,56 @@ public final class OwnHomeRepository {
                 return out;
             }
         }, cb);
+    }
+
+    /**
+     * 搜索页右列热门榜分组：复用 {@code hotsearch:zh:cn:10} 缓存与 /v1/hot/search 请求，
+     * 直接解析原始 {@code groups} 键（series→电视榜、movie→电影榜、variety→综艺榜，
+     * anime 并入电影榜尾部）；组内按 keyword 去重、每组最多 8 个词。
+     */
+    public static void loadHotSearchGroups(final Callback<List<HotSearchGroup>> cb) {
+        execute(new Task<List<HotSearchGroup>>() {
+            @Override
+            public List<HotSearchGroup> run() throws PinException {
+                Map<String, String> q = new HashMap<>();
+                q.put("lang", "zh");
+                q.put("region", "cn");
+                q.put("limit", "10");
+                JSONObject obj = fetchJson("hotsearch:zh:cn:10", "/v1/hot/search", q, null);
+                if (!obj.optBoolean("ready", true)) return Collections.emptyList();
+                JSONObject groups = obj.optJSONObject("groups");
+                if (groups == null) return Collections.emptyList();
+                HotSearchGroup tv = new HotSearchGroup("电视榜");
+                HotSearchGroup movie = new HotSearchGroup("电影榜");
+                HotSearchGroup variety = new HotSearchGroup("综艺榜");
+                appendGroupWords(tv, groupItems(groups, "series"));
+                appendGroupWords(movie, groupItems(groups, "movie"));
+                appendGroupWords(variety, groupItems(groups, "variety"));
+                appendGroupWords(movie, groupItems(groups, "anime"));
+                List<HotSearchGroup> out = new ArrayList<>();
+                if (!tv.words.isEmpty()) out.add(tv);
+                if (!movie.words.isEmpty()) out.add(movie);
+                if (!variety.words.isEmpty()) out.add(variety);
+                return out;
+            }
+        }, cb);
+    }
+
+    /** /v1/hot/search 的 groups.<ch> 是 {"total":n,"items":[...]} 对象，取其中 items 数组。 */
+    private static JSONArray groupItems(JSONObject groups, String key) {
+        JSONObject group = groups == null ? null : groups.optJSONObject(key);
+        return group == null ? null : group.optJSONArray("items");
+    }
+
+    private static void appendGroupWords(HotSearchGroup group, JSONArray items) {
+        if (items == null) return;
+        for (int i = 0; i < items.length() && group.words.size() < 8; i++) {
+            JSONObject o = items.optJSONObject(i);
+            if (o == null) continue;
+            String keyword = o.optString("keyword", "").trim();
+            if (keyword.isEmpty() || group.words.contains(keyword)) continue;
+            group.words.add(keyword);
+        }
     }
 
     /** POST /v1/filter/query（严格禁传用户侧字段；页码从 1 开始）。 */

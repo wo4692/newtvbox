@@ -242,7 +242,11 @@ public final class TmdbSearchRepository {
         }
         // v3.1.19：带季查询的基名回退结果多为「节目级 tv」，统一用 TMDB 季详情富化
         // （季不存在/为空/接口失败 → 丢弃该条目，绝不拿节目级条目冒充）
+        // 阶段2合并终检去重（同 key 保留首次出现位置，不按分数重排）
+        TmdbSearchParser.finalDedupe(merged);
         enrichSeason(merged, query, flight);
+        // 季富化改写后终检去重：补齐跨阶段/改写产生的漏检
+        TmdbSearchParser.finalDedupe(merged);
         // v3.1.18-FIX：只有基名回退真的带回影视结果时才标记（仅影人非空不算）
         merged.usedBaseFallback = merged.videos != null && !merged.videos.isEmpty();
         return fillPersonsIfEmpty(merged, query);
@@ -309,12 +313,8 @@ public final class TmdbSearchRepository {
             }
         }
         merged.videos = kept;
-        merged.tvs = new ArrayList<TmdbVideoItem>();
-        merged.movies = new ArrayList<TmdbVideoItem>();
-        for (TmdbVideoItem v : kept) {
-            if (v.isTv()) merged.tvs.add(v);
-            else merged.movies.add(v);
-        }
+        // 终检去重 + 按保留顺序重建 movies/tvs（同 key 只留首次出现位置的信息更完整者）
+        TmdbSearchParser.finalDedupe(merged);
     }
 
     /** 已带季且季号一致（独立季条目）。 */

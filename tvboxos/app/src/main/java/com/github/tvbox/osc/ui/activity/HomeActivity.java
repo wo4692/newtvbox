@@ -238,8 +238,9 @@ public class HomeActivity extends BaseActivity {
         });
         this.navAdapter = new OwnHomeNavAdapter();
         this.mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 0, false));
-        // v3.1.41：主导航胶囊横向间距 10dp → 4dp（AutoSize 缩放后 10dp 间隙过大）
-        this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 4.0f));
+        // 主导航胶囊横向间距收敛为 0dp：胶囊自身左右 vs_20 padding 已保证标题间隔，
+        // 筛选图标由胶囊自身宽度容纳，不再额外留白
+        this.mGridView.setSpacingWithMargins(0, 0);
         this.mGridView.setAdapter(this.navAdapter);
         navAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
             @Override

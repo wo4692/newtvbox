@@ -36,6 +36,7 @@ import com.github.tvbox.osc.pin.local.PinBindingStore;
 import com.github.tvbox.osc.pin.match.ChannelEntry;
 import com.github.tvbox.osc.pin.match.PinChannelMatcher;
 import com.github.tvbox.osc.pin.match.PinTitleMatch;
+import com.github.tvbox.osc.pin.match.SeasonGuide;
 import com.github.tvbox.osc.pin.meta.MetaResolver;
 import com.github.tvbox.osc.pin.meta.WorkMeta;
 import com.github.tvbox.osc.pin.person.PersonEntry;
@@ -47,9 +48,11 @@ import com.github.tvbox.osc.pin.similar.SimilarGridAdapter;
 import com.github.tvbox.osc.pin.similar.SimilarRepository;
 import com.github.tvbox.osc.pin.tmdb.TmdbClient;
 import com.github.tvbox.osc.pin.tmdb.TmdbPersonRef;
+import com.github.tvbox.osc.pin.tmdb.TmdbSeasonBrief;
 import com.github.tvbox.osc.pin.ui.adapter.PinChannelAdapter;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.activity.SettingActivity;
+import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
@@ -66,10 +69,13 @@ import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 
 import me.jessyan.autosize.utils.AutoSizeUtils;
 
@@ -93,6 +99,11 @@ public class WorkDetailActivity extends BaseActivity {
     private TextView tvAltTitle;
     private TextView tvMetaLine;
     private TextView tvOverview;
+    /** 当前季简介 + 「查看全部季」链接区（电影/无季时 GONE）。 */
+    private LinearLayout llSeasonInfo;
+    private TextView tvSeasonTitle;
+    private TextView tvSeasonOverview;
+    private TextView tvViewAllSeasons;
     /** v3.1.23：演职员角色容器（编剧 / 导演 / 主演），内部由 bindPersonRow() 动态填充。 */
     private LinearLayout llWriters;
     private LinearLayout llDirectors;
@@ -185,6 +196,21 @@ public class WorkDetailActivity extends BaseActivity {
     private boolean similarRequested;
     private String lastSimilarIdentity = "";
 
+    /** 当前季软导向三字段（Activity 级，免疫 H1 的 seed.copy() 覆盖，不污染身份态）。 */
+    private ArrayList<TmdbSeasonBrief> seasons = new ArrayList<>();
+    /** 驱动简介页「当前季简介」，默认最新已播季，带季入口优先入口季。 */
+    private int displaySeason;
+    /** 驱动右栏软导向与 L1 的 EXTRA_CANON_SEASON，默认同 displaySeason。 */
+    private int guideSeason;
+    /** H1：上次右栏匹配时的 meta.season，用于识别 onMeta 重放后的带季身份变化。 */
+    private int lastMatchedSeason = Integer.MIN_VALUE;
+    /** P0 #3：上次右栏匹配时的 guideSeason，用于识别首次进入导向态 / 切季后的重匹配。 */
+    private int lastMatchedGuideSeason = Integer.MIN_VALUE;
+    private static final int REQ_SEASONS = 4101;
+    private static final String KEY_DISPLAY_SEASON = "wd_display_season";
+    private static final String KEY_GUIDE_SEASON = "wd_guide_season";
+    private static final String KEY_SEASONS = "wd_seasons";
+
     @Override
     protected int getLayoutResID() {
         return R.layout.activity_work_detail;
@@ -221,6 +247,10 @@ public class WorkDetailActivity extends BaseActivity {
         tvAltTitle = findViewById(R.id.tvAltTitle);
         tvMetaLine = findViewById(R.id.tvMetaLine);
         tvOverview = findViewById(R.id.tvOverview);
+        llSeasonInfo = findViewById(R.id.llSeasonInfo);
+        tvSeasonTitle = findViewById(R.id.tvSeasonTitle);
+        tvSeasonOverview = findViewById(R.id.tvSeasonOverview);
+        tvViewAllSeasons = findViewById(R.id.tvViewAllSeasons);
         llWriters = findViewById(R.id.llWriters);
         llDirectors = findViewById(R.id.llDirectors);
         llCast = findViewById(R.id.llCast);
@@ -276,6 +306,37 @@ public class WorkDetailActivity extends BaseActivity {
                 dialog.show();
             }
         });
+        // 中等 #9：季简介截断 maxLines=4，点击弹 DescDialog 显示完整季简介
+        if (tvSeasonOverview != null) {
+            tvSeasonOverview.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    TmdbSeasonBrief brief = findSeason(seasons, displaySeason);
+                    if (brief == null || TextUtils.isEmpty(brief.overview)) return;
+                    DescDialog dialog = new DescDialog(mContext);
+                    dialog.setDescribe(brief.overview);
+                    dialog.show();
+                }
+            });
+        }
+        if (tvViewAllSeasons != null) {
+            tvViewAllSeasons.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    FastClickCheckUtil.check(v);
+                    openSeasonCredits();
+                }
+            });
+        }
+    }
+
+    private void openSeasonCredits() {
+        if (destroyed || isFinishing() || seasons.isEmpty()) return;
+        Intent intent = new Intent(mContext, SeasonCreditsActivity.class);
+        intent.putExtra(SeasonCreditsActivity.EXTRA_SEASONS, seasons);
+        intent.putExtra(SeasonCreditsActivity.EXTRA_TITLE,
+                meta == null ? "" : safe(meta.title));
+        startActivityForResult(intent, REQ_SEASONS);
     }
 
     private void readExtras() {
@@ -283,6 +344,9 @@ public class WorkDetailActivity extends BaseActivity {
         Bundle b = intent == null ? null : intent.getExtras();
         meta = new WorkMeta();
         seedPosterPic = "";
+        seasons = new ArrayList<>();
+        displaySeason = 0;
+        guideSeason = 0;
         if (b == null) return;
         meta.pinId = b.getLong(WorkEntry.WD_PIN_ID, 0L);
         meta.tmdbId = b.getLong(WorkEntry.WD_TMDB_ID, 0L);
@@ -299,6 +363,24 @@ public class WorkDetailActivity extends BaseActivity {
         // v3.1.19：带季搜索带入的季信息（标题带季、季简介、季播出年、季海报已在 WD_TITLE/WD_OVERVIEW 等）
         meta.season = b.getInt(WorkEntry.WD_SEASON, 0);
         meta.seasonTitle = safe(b.getString(WorkEntry.WD_SEASON_TITLE, ""));
+        // 带季入口优先入口季；普通入口待 TMDB seasons[] 到达后定最新已播季
+        displaySeason = meta.season;
+        guideSeason = meta.season;
+        // 中等 #7：进程回收后 getIntent() 仍是原 Intent，读回选季结果写回的 seasons / displaySeason / guideSeason
+        if (b.containsKey(KEY_SEASONS)) {
+            try {
+                ArrayList<TmdbSeasonBrief> restored =
+                        (ArrayList<TmdbSeasonBrief>) b.getSerializable(KEY_SEASONS);
+                seasons = copySeasons(restored);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (b.containsKey(KEY_DISPLAY_SEASON)) {
+            displaySeason = b.getInt(KEY_DISPLAY_SEASON, displaySeason);
+        }
+        if (b.containsKey(KEY_GUIDE_SEASON)) {
+            guideSeason = b.getInt(KEY_GUIDE_SEASON, guideSeason);
+        }
         String seasonOverview = safe(b.getString(WorkEntry.WD_OVERVIEW, ""));
         entryOverview = seasonOverview;
         // v3.1.29 A1：WD_OVERVIEW 现已对普通电影卡（搜索卡自带简介）同样赋值，
@@ -402,7 +484,7 @@ public class WorkDetailActivity extends BaseActivity {
         bindPersonRow(llDirectors, "导演：", m.directorPersons, m.directors, 5);
         bindPersonRow(llCast, "主演：", m.castPersons, m.cast, 8);
         applyCreditRowSpacing();
-        linkFocusChain();
+        renderSeasonSection();
         restorePersonFocus(focusedPerson);
 
         // v3.1.30：详情大图竖版 posterHd 优先（FIT_CENTER 不裁切），仅无 poster 时用 backdrop
@@ -426,6 +508,95 @@ public class WorkDetailActivity extends BaseActivity {
             lastImageUrl = "";
             ivBackdrop.setImageDrawable(ImgUtil.createTextDrawable(TextUtils.isEmpty(m.title) ? "TVBox" : m.title));
         }
+    }
+
+    /** 当前季简介区（TMDB 主页模式）：无季/电影时整块 GONE，不影响非剧集页。 */
+    private void renderSeasonSection() {
+        if (llSeasonInfo == null) return;
+        TmdbSeasonBrief current = findSeason(seasons, displaySeason);
+        if (current == null || displaySeason <= 0) {
+            llSeasonInfo.setVisibility(View.GONE);
+            linkFocusChain();
+            return;
+        }
+        llSeasonInfo.setVisibility(View.VISIBLE);
+        String title = current.displayTitle();
+        if (!TextUtils.isEmpty(current.name)) title = title + " · " + current.name;
+        tvSeasonTitle.setText(title);
+        tvSeasonOverview.setText(TextUtils.isEmpty(current.overview) ? "暂无本季简介" : current.overview);
+        linkFocusChain();
+    }
+
+    private static TmdbSeasonBrief findSeason(List<TmdbSeasonBrief> list, int no) {
+        if (list == null || no <= 0) return null;
+        for (TmdbSeasonBrief s : list) {
+            if (s != null && s.season == no) return s;
+        }
+        return null;
+    }
+
+    /**
+     * 默认最新已播季：season_number>0 && air_date<=今天 && episode_count>0 取数值最大季
+     * （防「9」压「24」）；air_date 空或全未播时按季号兜底。
+     */
+    private static int latestAiredSeason(List<TmdbSeasonBrief> list) {
+        if (list == null || list.isEmpty()) return 0;
+        String today = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
+        int best = 0;
+        for (TmdbSeasonBrief s : list) {
+            if (!TmdbSeasonBrief.aired(s) || s.episodeCount <= 0) continue;
+            if (!TextUtils.isEmpty(s.airDate) && s.airDate.compareTo(today) > 0) continue;
+            if (s.season > best) best = s.season;
+        }
+        if (best > 0) return best;
+        for (TmdbSeasonBrief s : list) {
+            if (s == null || s.season <= 0 || s.episodeCount <= 0) continue;
+            if (s.season > best) best = s.season;
+        }
+        return best;
+    }
+
+    private static ArrayList<TmdbSeasonBrief> copySeasons(List<TmdbSeasonBrief> src) {
+        ArrayList<TmdbSeasonBrief> out = new ArrayList<>();
+        if (src == null) return out;
+        for (TmdbSeasonBrief s : src) {
+            if (s != null) out.add(s.copy());
+        }
+        return out;
+    }
+
+    /** 中等 #8：按 season 号 merge 补空字段（尤其 en-US 晚回包季简介），保留已选季。 */
+    private static ArrayList<TmdbSeasonBrief> mergeSeasonBriefs(
+            List<TmdbSeasonBrief> base, List<TmdbSeasonBrief> incoming) {
+        ArrayList<TmdbSeasonBrief> out = copySeasons(base);
+        if (incoming == null || incoming.isEmpty()) return out;
+        HashMap<Integer, TmdbSeasonBrief> bySeason = new HashMap<Integer, TmdbSeasonBrief>();
+        for (int i = 0; i < out.size(); i++) {
+            TmdbSeasonBrief cur = out.get(i);
+            if (cur != null) bySeason.put(Integer.valueOf(cur.season), cur);
+        }
+        for (TmdbSeasonBrief in : incoming) {
+            if (in == null) continue;
+            TmdbSeasonBrief cur = bySeason.get(Integer.valueOf(in.season));
+            if (cur == null) {
+                TmdbSeasonBrief added = in.copy();
+                out.add(added);
+                bySeason.put(Integer.valueOf(in.season), added);
+                continue;
+            }
+            if (TextUtils.isEmpty(cur.overview) && !TextUtils.isEmpty(in.overview)) cur.overview = in.overview;
+            if (TextUtils.isEmpty(cur.name) && !TextUtils.isEmpty(in.name)) cur.name = in.name;
+            if (TextUtils.isEmpty(cur.airDate) && !TextUtils.isEmpty(in.airDate)) cur.airDate = in.airDate;
+            if (cur.airYear <= 0 && in.airYear > 0) cur.airYear = in.airYear;
+            if (TextUtils.isEmpty(cur.posterPath) && !TextUtils.isEmpty(in.posterPath)) cur.posterPath = in.posterPath;
+            if (cur.episodeCount <= 0 && in.episodeCount > 0) cur.episodeCount = in.episodeCount;
+        }
+        return out;
+    }
+
+    /** 当前季软导向态：普通入口（meta.season==0）且已确定 guideSeason。 */
+    private boolean isGuided() {
+        return meta != null && meta.season <= 0 && guideSeason > 0;
     }
 
     /** v3.1.21-FIX：首个可见演职员行距上方 10dp，其余可见行统一 6dp。 */
@@ -551,13 +722,14 @@ public class WorkDetailActivity extends BaseActivity {
     /**
      * 生成一个人名标签：可聚焦 + 可点击（遥控器 OK / 鼠标点击都会触发 click）、单行省略。
      * 背景复用项目现有 {@code bg_pin_chip} 焦点态 selector（focused = 蓝底 + 主题色描边），
-     * 文字色常态 BBFFFFFF、focused 转纯白。
+     * 文字色常态超链接蓝（color_1890FF）并带下划线、focused 转纯白；角色标签不加下划线/不变蓝。
      */
     private TextView createPersonChip(final TmdbPersonRef ref, int maxWidthPx, int gap) {
         TextView chip = new TextView(mContext);
         chip.setText(ref.name);
         chip.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_18));
         chip.setTextColor(personChipTextColors());
+        chip.getPaint().setUnderlineText(true);
         chip.setSingleLine(true);
         chip.setEllipsize(TextUtils.TruncateAt.END);
         chip.setMaxWidth(Math.max(maxWidthPx, 1));
@@ -582,11 +754,11 @@ public class WorkDetailActivity extends BaseActivity {
         return chip;
     }
 
-    /** 人名标签文字色：focused → 纯白，其它 → BBFFFFFF（与 bg_pin_chip 的 focused 底色配合）。 */
+    /** 人名标签文字色：focused → 纯白，其它 → 网页常见超链接蓝 color_1890FF（与 bg_pin_chip 的 focused 底色配合）。 */
     private ColorStateList personChipTextColors() {
         if (personChipTextColors == null) {
             int focused = getResources().getColor(R.color.color_FFFFFF);
-            int normal = getResources().getColor(R.color.color_BBFFFFFF);
+            int normal = getResources().getColor(R.color.color_1890FF);
             personChipTextColors = new ColorStateList(
                     new int[][]{new int[]{android.R.attr.state_focused}, new int[]{}},
                     new int[]{focused, normal});
@@ -616,6 +788,16 @@ public class WorkDetailActivity extends BaseActivity {
     private void linkFocusChain() {
         if (tvOverview != null) tvOverview.setNextFocusDownId(View.NO_ID);
         if (rvChannels != null) rvChannels.setNextFocusLeftId(View.NO_ID);
+        // 中等 #9：季简介可聚焦/点击阅读全文，接入 tvOverview → 季简介 → 查看全部季 焦点链
+        if (tvSeasonOverview != null) {
+            tvSeasonOverview.setNextFocusUpId(R.id.tvOverview);
+            tvSeasonOverview.setNextFocusDownId(R.id.tvViewAllSeasons);
+            tvSeasonOverview.setNextFocusRightId(R.id.rvChannels);
+        }
+        if (tvViewAllSeasons != null) {
+            tvViewAllSeasons.setNextFocusUpId(R.id.tvSeasonOverview);
+            tvViewAllSeasons.setNextFocusDownId(View.NO_ID);
+        }
         // v3.1.36：相似影片 GONE 时完全保持既有焦点链，不触碰 rvSimilar
         if (rvSimilar != null) {
             rvSimilar.setNextFocusUpId(View.NO_ID);
@@ -625,12 +807,18 @@ public class WorkDetailActivity extends BaseActivity {
         }
         boolean similarVisible = llSimilar != null && llSimilar.getVisibility() == View.VISIBLE
                 && rvSimilar != null && similarAdapter != null && !similarAdapter.getData().isEmpty();
+        boolean seasonVisible = llSeasonInfo != null && llSeasonInfo.getVisibility() == View.VISIBLE
+                && tvViewAllSeasons != null;
         if (tvOverview == null || rvChannels == null) return;
         if (creditRows.isEmpty()) {
+            if (seasonVisible) {
+                tvOverview.setNextFocusDownId(R.id.tvSeasonOverview);
+                tvViewAllSeasons.setNextFocusDownId(similarVisible ? R.id.rvSimilar : R.id.rvChannels);
+            }
             if (similarVisible) {
                 // D-F3：无演职员标签时 tvOverview 下行直达相似影片，形成 tvOverview → rvSimilar → rvChannels 闭环
-                tvOverview.setNextFocusDownId(R.id.rvSimilar);
-                rvSimilar.setNextFocusUpId(R.id.tvOverview);
+                if (!seasonVisible) tvOverview.setNextFocusDownId(R.id.rvSimilar);
+                rvSimilar.setNextFocusUpId(seasonVisible ? R.id.tvViewAllSeasons : R.id.tvOverview);
                 rvSimilar.setNextFocusDownId(R.id.rvChannels);
                 rvSimilar.setNextFocusRightId(R.id.rvChannels);
             }
@@ -639,6 +827,7 @@ public class WorkDetailActivity extends BaseActivity {
 
         final int rows = creditRows.size();
         int lastDownId = similarVisible ? R.id.rvSimilar : R.id.rvChannels;
+        int firstUpId = seasonVisible ? R.id.tvViewAllSeasons : R.id.tvOverview;
         for (int r = 0; r < rows; r++) {
             List<View> row = creditRows.get(r);
             if (row == null || row.isEmpty()) continue;
@@ -649,7 +838,7 @@ public class WorkDetailActivity extends BaseActivity {
                 chip.setNextFocusLeftId(i > 0 ? row.get(i - 1).getId() : R.id.tvOverview);
                 chip.setNextFocusRightId(i < row.size() - 1 ? row.get(i + 1).getId() : R.id.rvChannels);
                 if (up == null || up.isEmpty()) {
-                    chip.setNextFocusUpId(R.id.tvOverview);
+                    chip.setNextFocusUpId(firstUpId);
                 } else {
                     chip.setNextFocusUpId(up.get(Math.min(i, up.size() - 1)).getId());
                 }
@@ -664,7 +853,8 @@ public class WorkDetailActivity extends BaseActivity {
         // 锚点：首行首个标签（creditRows 只记录非空折行）
         View firstChip = firstCreditChip();
         if (firstChip != null) {
-            tvOverview.setNextFocusDownId(firstChip.getId());
+            tvOverview.setNextFocusDownId(seasonVisible ? R.id.tvSeasonOverview : firstChip.getId());
+            if (seasonVisible) tvViewAllSeasons.setNextFocusDownId(firstChip.getId());
             rvChannels.setNextFocusLeftId(firstChip.getId());
         }
         if (similarVisible) {
@@ -673,7 +863,7 @@ public class WorkDetailActivity extends BaseActivity {
             if (lastRow != null && !lastRow.isEmpty()) {
                 rvSimilar.setNextFocusUpId(lastRow.get(0).getId());
             } else {
-                rvSimilar.setNextFocusUpId(R.id.tvOverview);
+                rvSimilar.setNextFocusUpId(firstUpId);
             }
             rvSimilar.setNextFocusDownId(R.id.rvChannels);
             rvSimilar.setNextFocusRightId(R.id.rvChannels);
@@ -1001,7 +1191,21 @@ public class WorkDetailActivity extends BaseActivity {
                 // v3.1.29 A2：HARD_CONFLICT 整包拒收；YEAR_DRIFT 仅合并非身份内容（身份保持 seed）
                 WorkMeta reconciled = reconcileMeta(seed, resolved);
                 if (reconciled == null) return;
+                // H1：reconcileMeta 用 resolved.copy() 时可能丢失带季字段，强制重放
+                if (seed.season > 0) {
+                    reconciled.season = seed.season;
+                    reconciled.seasonTitle = seed.seasonTitle;
+                }
                 meta = reconciled;
+                // 中等 #8：晚回包（en-US 补齐季简介）按 season 号 merge 补空，不整体替换已选季
+                meta.seasons = mergeSeasonBriefs(seasons, resolved.seasons);
+                if (!meta.seasons.isEmpty()) {
+                    seasons = copySeasons(meta.seasons);
+                    if (meta.season <= 0 && displaySeason <= 0) {
+                        displaySeason = latestAiredSeason(seasons);
+                        guideSeason = displaySeason;
+                    }
+                }
                 renderMeta(meta);
                 // v3.1.36：reconcileMeta 通过后，身份若就绪则发一次相似影片请求（去重）
                 requestSimilarIfNeeded();
@@ -1010,14 +1214,17 @@ public class WorkDetailActivity extends BaseActivity {
                 // v3.1.19：带季条目比较/匹配都用带季标题（matchTitle）
                 // v3.1.26：身份（tmdbId/mediaType）或年份变化时无条件重启右栏匹配，避免左栏 1960、右栏按 2001 搜
                 // v3.1.29：用 reconciled（YEAR_DRIFT 时身份等同 seed）判定，避免假重匹配
+                // P0 #3：首次进入导向态 / 切季时 guideSeason 变化，也必须触发导向态重匹配
                 String newTitle = matchTitle(meta);
                 boolean identityChanged = meta.tmdbId != lastMatchedTmdbId
                         || !safe(meta.mediaType).equals(safe(lastMatchedMediaType))
-                        || meta.year != lastMatchedYear;
+                        || meta.year != lastMatchedYear
+                        || meta.season != lastMatchedSeason;
+                boolean guideChanged = isGuided() && guideSeason != lastMatchedGuideSeason;
                 boolean titleChanged = !TextUtils.isEmpty(newTitle)
                         && !PinText.norm(newTitle).equals(PinText.norm(matchedTitle));
-                if (identityChanged) {
-                    clearNonSeedChannels();
+                if (identityChanged || guideChanged) {
+                    clearNonSeedChannels(isGuided());
                     resolveBindingsThenMatch();
                 } else if (titleChanged && !hasNonSeedChannel()) {
                     resolveBindingsThenMatch();
@@ -1097,6 +1304,11 @@ public class WorkDetailActivity extends BaseActivity {
     /** v3.1.26：先查本机绑定表，命中且源仍可见则直连已绑定 vodId，否则走常规匹配。 */
     private void resolveBindingsThenMatch() {
         if (destroyed || isFinishing()) return;
+        // H7：导向态跳过 version / binding 直连，统一走 SeasonGuide 三层分级
+        if (isGuided()) {
+            startChannelMatch(null);
+            return;
+        }
         final int gen = matchGeneration;
         final String key = PinBindingStore.identityKey(meta.mediaType, meta.tmdbId, meta.title, meta.year);
         final String seedKey = seedSourceKey;
@@ -1174,6 +1386,11 @@ public class WorkDetailActivity extends BaseActivity {
     }
 
     private void clearNonSeedChannels() {
+        clearNonSeedChannels(false);
+    }
+
+    /** P0 #5：includeSeed=true 时整表清空（导向态入口/切季用，杜绝初始节目级 seed 残留冒充准确季源）。 */
+    private void clearNonSeedChannels(boolean includeSeed) {
         List<ChannelEntry> data = channelAdapter.getData();
         if (data == null || data.isEmpty()) return;
         // v3.1.27：异步重匹配前记锚点（sourceKey|vodId），重绑后按稳定 key 回焦
@@ -1191,7 +1408,7 @@ public class WorkDetailActivity extends BaseActivity {
         FocusCoordinator.rememberAnchor(rvChannels, pos, key, rvChannels.hasFocus());
         for (int i = data.size() - 1; i >= 0; i--) {
             ChannelEntry e = data.get(i);
-            if (e != null && !e.seed) data.remove(i);
+            if (e != null && (!e.seed || includeSeed)) data.remove(i);
         }
         // v3.1.42：重匹配前取消上一轮在测会话（条目已不在列表里，结果会被丢弃）
         for (SourceHealthTester.Session s : healthSessions.values()) {
@@ -1203,6 +1420,11 @@ public class WorkDetailActivity extends BaseActivity {
         if (rvChannels != null) rvChannels.removeCallbacks(resortRunnable);
         channelAdapter.notifyDataSetChanged();
         FocusCoordinator.restoreAnchor(rvChannels);
+        // 中等 1（焦点安全）：整表清空含 seed 时旧 ViewHolder 销毁，焦点退到 rvChannels 容器；
+        // 复位选中位为 0，避免 onDone 补焦后遥控器下键停在容器而非首项（FocusAnchor 判定不变）
+        if (includeSeed && rvChannels != null) {
+            rvChannels.setSelectedPosition(0);
+        }
         updateChannelHeaderCount();
     }
 
@@ -1221,9 +1443,14 @@ public class WorkDetailActivity extends BaseActivity {
         // v3.1.40：新一代匹配重置「本代已排序」标志并取消上一代遗留的延迟排序
         resortedForMatch = false;
         if (rvChannels != null) rvChannels.removeCallbacks(resortRunnable);
+        // P0 #5：导向态整表清空（含初始节目级 seed），seedVisible/boundVisible 已就位，
+        // 避免残留 seed 占 tier 0 或冒充当前季准确源；非导向态 seed 置顶语义不变
+        if (isGuided()) clearNonSeedChannels(true);
         lastMatchedTmdbId = meta.tmdbId;
         lastMatchedMediaType = safe(meta.mediaType);
         lastMatchedYear = meta.year;
+        lastMatchedSeason = meta.season;
+        lastMatchedGuideSeason = guideSeason;
         // v3.1.19：带季条目用带季标题匹配（不被 MetaResolver 的节目级 TMDB 详情覆盖）
         String title = matchTitle(meta);
         matchedTitle = title;
@@ -1231,7 +1458,7 @@ public class WorkDetailActivity extends BaseActivity {
         seedVodName = TextUtils.isEmpty(meta.title) ? seedVodName : meta.title;
         showChannelLoading(true);
         currentMatch = PinChannelMatcher.match(this, sourceViewModel, meta, seedSourceKey, seedVodId, seedVodName,
-                seedYear, boundPick, new PinChannelMatcher.Callback() {
+                seedYear, boundPick, guideSeason, new PinChannelMatcher.Callback() {
                     @Override
                     public void onChannel(ChannelEntry entry) {
                         if (gen != matchGeneration || destroyed || isFinishing() || entry == null) return;
@@ -1259,7 +1486,12 @@ public class WorkDetailActivity extends BaseActivity {
                                 + " 条 · 共 " + channelTotal + " 个频道");
                         updateChannelEmpty(timedOut, failureReason);
                         // I4：仅当页面确实没有有效焦点时才补焦，绝不抢走左栏简介焦点
-                        if (!currentFocusValid()) focusFirstChannel();
+                        // 中等 1：清表后焦点可能退到 rvChannels 容器自身（currentFocusValid 为 true），
+                        // 此时强制下探首项，保证遥控器下键直接进入首个片源条目
+                        boolean containerFocused = rvChannels != null && rvChannels.findFocus() == rvChannels;
+                        if (!currentFocusValid() || containerFocused) {
+                            focusFirstChannel(containerFocused);
+                        }
                         // v3.1.40：匹配结束后延迟 400ms 尝试一次空闲排序（健康检测未空闲则等 idle 回调）
                         scheduleResort(400L);
                     }
@@ -1287,7 +1519,9 @@ public class WorkDetailActivity extends BaseActivity {
             entry.workTitle = safe(meta.title);
             entry.workYear = meta.year;
             entry.workType = TextUtils.isEmpty(meta.workType) ? safe(meta.mediaType) : meta.workType;
-            entry.workSeason = Math.max(0, meta.season);
+            entry.workSeason = isGuided()
+                    ? (entry.guideTier == SeasonGuide.TIER_L1 ? guideSeason : 0)
+                    : Math.max(0, meta.season);
         }
         addChannelEntryInternal(entry);
         enqueueHealthCheck(entry, false);
@@ -1376,9 +1610,12 @@ public class WorkDetailActivity extends BaseActivity {
         if (!currentFocusValid()) focusFirstChannel();
     }
 
-    /** v3.1.43：初始插入档位 —— seed 0 / 其余统一 1（严格按频道管理显示源顺序）。 */
-    private static int initialChannelTier(ChannelEntry entry) {
-        return (entry != null && entry.seed) ? 0 : 1;
+    /** 初始插入档位 —— seed 0 / L1 1 / L3 2；非导向态其余统一 1（按频道管理显示源顺序）。 */
+    private int initialChannelTier(ChannelEntry entry) {
+        if (entry == null) return 1;
+        if (entry.seed) return 0;
+        if (isGuided()) return entry.guideTier == SeasonGuide.TIER_L3 ? 2 : 1;
+        return 1;
     }
 
     private static int sourceRank(LinkedHashMap<String, Integer> rank, String sourceKey) {
@@ -1521,9 +1758,12 @@ public class WorkDetailActivity extends BaseActivity {
         FocusCoordinator.restoreAnchor(rvChannels);
     }
 
-    /** v3.1.43：仅 seed 置顶(0)，其余统一 1，同档按频道管理顺序稳定排列。 */
-    private static int resortRank(ChannelEntry e) {
-        return (e != null && e.seed) ? 0 : 1;
+    /** v3.1.43 + P0 #2：仅 seed 置顶(0)；导向态按 L1(1) → L3(2) 分区，同档按频道管理顺序稳定排列。 */
+    private int resortRank(ChannelEntry e) {
+        if (e == null) return 1;
+        if (e.seed) return 0;
+        if (isGuided()) return e.guideTier == SeasonGuide.TIER_L3 ? 2 : 1;
+        return 1;
     }
 
     private void cancelHealth(ChannelEntry entry) {
@@ -1699,6 +1939,11 @@ public class WorkDetailActivity extends BaseActivity {
      * 空态时不抢焦点，仅在页面没有焦点时把焦点交给左栏可聚焦的简介。
      */
     private void focusFirstChannel() {
+        focusFirstChannel(false);
+    }
+
+    /** 中等 1：forceFromContainer=true 时允许从 rvChannels 容器自身焦点下探到首项，不触碰 FocusAnchor 基线。 */
+    private void focusFirstChannel(boolean forceFromContainer) {
         if (destroyed || isFinishing()) return;
         if (channelAdapter.getData().isEmpty()) {
             if (currentFocusValid()) return;
@@ -1707,12 +1952,12 @@ public class WorkDetailActivity extends BaseActivity {
             }
             return;
         }
-        if (focusInChannelList()) return;
+        if (focusInChannelList() && (!forceFromContainer || rvChannels.findFocus() != rvChannels)) return;
         rvChannels.post(new Runnable() {
             @Override
             public void run() {
                 if (destroyed || isFinishing()) return;
-                if (focusInChannelList()) return;
+                if (focusInChannelList() && (!forceFromContainer || rvChannels.findFocus() != rvChannels)) return;
                 rvChannels.setSelectedPosition(0);
                 View child = rvChannels.getChildAt(0);
                 if (child != null) child.requestFocus();
@@ -1766,8 +2011,10 @@ public class WorkDetailActivity extends BaseActivity {
     /** v3.1.26：用户点选即写入绑定；有权威 id 时额外写 work_version，带季不写版本锚。 */
     private void saveBindingFor(ChannelEntry entry) {
         try {
-            // v3.1.26 M7：带季条目不写版本锚（季与片库节目级身份不同，避免污染直连）
+            // v3.1.26 M7：带季条目不写版本锚；H7：导向态也不写 work_version / binding，
+            // 避免 L1 点选写入 chosenYear=2024 后下次因年差 33 invalidateVersion，而 source_binding 仍直连错季
             if (meta != null && meta.season > 0) return;
+            if (isGuided()) return;
             if (entry == null || TextUtils.isEmpty(entry.sourceKey) || TextUtils.isEmpty(entry.vodId)) return;
             // v3.1.29 B3：GRAY 条目不写版本锚、不写来源绑定，切断「2007 片源 → 已绑定直连」反馈环；
             // 用户点选仍照常进入原版详细页播放。
@@ -1820,8 +2067,10 @@ public class WorkDetailActivity extends BaseActivity {
         // v3.1.26：若用户点选的候选年份与简介页身份年份明显冲突，不贴 A 的 canonTmdbId 到 B
         // v3.1.26 S6：仅在身份已锁定权威 id 时才因年份冲突清零 canon，避免源站错标年份中断续播
         // v3.1.29 B3：源站 vodYear<=0 时追加片名年份冲突判定，防止「完美无瑕2007」与 1999 共享进度键
+        // H5：导向态不得因季播出年（如 1991 节目的 2024 S24）清零 canonTmdbId，防止进度键分裂
+        boolean guided = isGuided();
         boolean yearConflict = false;
-        if (meta != null && meta.tmdbId > 0 && meta.year > 0) {
+        if (!guided && meta != null && meta.tmdbId > 0 && meta.year > 0) {
             boolean vodYearConflict = entry.vodYear > 0
                     && Math.abs((long) entry.vodYear - (long) meta.year) > 1;
             boolean vodNameYearConflict = false;
@@ -1834,9 +2083,12 @@ public class WorkDetailActivity extends BaseActivity {
         }
         long canonId = yearConflict || meta == null ? 0L : meta.tmdbId;
         int canonYear = yearConflict ? Math.max(0, entry.vodYear) : (meta == null ? 0 : meta.year);
+        int canonSeason = meta == null ? 0 : meta.season;
+        // 仅 L1 准确源贴 EXTRA_CANON_SEASON=guideSeason；L3 兜底源传 meta.season（通常 0）
+        if (guided && entry.guideTier == SeasonGuide.TIER_L1) canonSeason = guideSeason;
         intent.putExtra(DetailActivity.EXTRA_CANON_TMDB_ID, canonId);
         intent.putExtra(DetailActivity.EXTRA_CANON_YEAR, canonYear);
-        intent.putExtra(DetailActivity.EXTRA_CANON_SEASON, meta == null ? 0 : meta.season);
+        intent.putExtra(DetailActivity.EXTRA_CANON_SEASON, canonSeason);
         intent.putExtra(DetailActivity.EXTRA_CANON_MEDIA_TYPE, meta == null ? "" : meta.mediaType);
         startActivity(intent);
     }
@@ -1994,11 +2246,71 @@ public class WorkDetailActivity extends BaseActivity {
         syncEmptyUnlock(emptyNoSource);
         // S1：不因 API_URL 变化提前锁定 lastApiUrlForMatch，等待配置就绪事件驱动重算
         consumePendingConfigApplied();
+        renderSeasonSection();
         // I4/I10：仅当页面确实没有有效焦点时才补焦，不打断用户当前焦点
         if (!channelAdapter.getData().isEmpty() && !currentFocusValid()) {
             if (!focusChannelBySourceKey(lastPlayedSourceKey)) {
                 focusFirstChannel();
             }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_SEASONS || resultCode != RESULT_OK || data == null) return;
+        int n = data.getIntExtra(SeasonCreditsActivity.EXTRA_SELECTED_SEASON, 0);
+        if (findSeason(seasons, n) == null) return;
+        // 软导向：仅改 Activity 字段，不写 meta.season、不重开详情
+        displaySeason = n;
+        guideSeason = n;
+        // 中等 2：切季只改 guideSeason/displaySeason；lastMatchedSeason 保持 meta.season，
+        // 由 lastMatchedGuideSeason 负责切季重匹配，避免后续 onMeta 误判 identityChanged 再全源检索
+        // 中等 #7：写回原 Intent，进程回收重建时 readExtras 可恢复已选季与 seasons
+        Intent intent = getIntent();
+        if (intent != null) {
+            intent.putExtra(KEY_SEASONS, seasons);
+            intent.putExtra(KEY_DISPLAY_SEASON, displaySeason);
+            intent.putExtra(KEY_GUIDE_SEASON, guideSeason);
+        }
+        renderSeasonSection();
+        clearNonSeedChannels(true);
+        startChannelMatch(null);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(KEY_DISPLAY_SEASON, displaySeason);
+        outState.putInt(KEY_GUIDE_SEASON, guideSeason);
+        if (seasons != null && !seasons.isEmpty()) {
+            outState.putSerializable(KEY_SEASONS, seasons);
+        }
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Bundle savedInstanceState) {
+        super.onRestoreInstanceState(savedInstanceState);
+        if (savedInstanceState == null) return;
+        if (savedInstanceState.containsKey(KEY_SEASONS)) {
+            try {
+                ArrayList<TmdbSeasonBrief> restored =
+                        (ArrayList<TmdbSeasonBrief>) savedInstanceState.getSerializable(KEY_SEASONS);
+                seasons = copySeasons(restored);
+            } catch (Throwable ignored) {
+            }
+        }
+        int savedDisplay = savedInstanceState.getInt(KEY_DISPLAY_SEASON, displaySeason);
+        int savedGuide = savedInstanceState.getInt(KEY_GUIDE_SEASON, guideSeason);
+        boolean changed = savedGuide != guideSeason;
+        displaySeason = savedDisplay;
+        guideSeason = savedGuide;
+        renderSeasonSection();
+        // 父页回收后 onActivityResult 静默丢选季：恢复后按已选季重跑导向匹配
+        if (changed && !destroyed && !isFinishing()) {
+            // 中等 2：同理不置 lastMatchedSeason=MIN_VALUE，由 lastMatchedGuideSeason 判定切季重匹配
+            clearNonSeedChannels(true);
+            startChannelMatch(null);
         }
     }
 

@@ -257,6 +257,61 @@ public final class FilterMaps {
         return sel;
     }
 
+    /**
+     * 自定义起止年份（闭区间，范围 1900..{@link FilterYears#currentYear()}，Asia/Shanghai）：
+     * <ul>
+     *   <li>两侧均选：拼明确区间 {@code YYYY–YYYY} 交 {@link #year(String)}；</li>
+     *   <li>仅起始年：{@code min=起始年, max=-1}（开放上界）；仅结束年：{@code min=-1, max=结束年}（开放下界）；</li>
+     *   <li>两空：「不限」→ {@code empty}；越界、非四位年份或起始年 &gt; 结束年 → {@code impossible}（空页）。</li>
+     * </ul>
+     */
+    public static YearSel yearCustom(String start, String end) {
+        return yearCustom(start, end, FilterYears.currentYear());
+    }
+
+    /** 可注入当前年份的 {@link #yearCustom(String, String)}（便于测试）。 */
+    public static YearSel yearCustom(String start, String end, int currentYear) {
+        YearSel sel = new YearSel();
+        String s = cleanCustomYear(start);
+        String e = cleanCustomYear(end);
+        if (s.isEmpty() && e.isEmpty()) {
+            sel.empty = true;
+            return sel;
+        }
+        int upper = Math.min(FilterYears.MAX_YEAR, Math.max(FilterYears.CUSTOM_MIN_YEAR, currentYear));
+        int y1 = -1;
+        int y2 = -1;
+        if (!s.isEmpty()) {
+            if (s.length() != 4 || !isDigits(s)) {
+                sel.impossible = true;
+                return sel;
+            }
+            y1 = parseInt(s, -1);
+        }
+        if (!e.isEmpty()) {
+            if (e.length() != 4 || !isDigits(e)) {
+                sel.impossible = true;
+                return sel;
+            }
+            y2 = parseInt(e, -1);
+        }
+        if ((y1 >= 0 && (y1 < FilterYears.CUSTOM_MIN_YEAR || y1 > upper))
+                || (y2 >= 0 && (y2 < FilterYears.CUSTOM_MIN_YEAR || y2 > upper))
+                || (y1 >= 0 && y2 >= 0 && y1 > y2)) {
+            sel.impossible = true;
+            return sel;
+        }
+        if (y1 >= 0 && y2 >= 0) return year(y1 + "\u2013" + y2);
+        sel.min = y1;
+        sel.max = y2;
+        return sel;
+    }
+
+    private static String cleanCustomYear(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        return (s.isEmpty() || isAllLabel(s)) ? "" : s;
+    }
+
     private static int indexOfRangeSep(String s) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);

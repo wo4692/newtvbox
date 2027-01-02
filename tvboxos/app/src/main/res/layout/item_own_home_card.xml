@@ -12,7 +12,7 @@
 
     <FrameLayout
         android:layout_width="@dimen/vs_214"
-        android:layout_height="@dimen/vs_280">
+        android:layout_height="@dimen/vs_240">
 
         <ImageView
             android:id="@+id/ivPoster"
@@ -24,8 +24,8 @@
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginLeft="@dimen/vs_5"
-            android:layout_marginTop="@dimen/vs_5"
+            android:layout_marginLeft="@dimen/vs_3"
+            android:layout_marginTop="@dimen/vs_3"
             android:orientation="horizontal">
 
             <TextView
@@ -39,7 +39,7 @@
                 android:paddingRight="@dimen/vs_5"
                 android:singleLine="true"
                 android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_20"
+                android:textSize="@dimen/ts_18"
                 android:visibility="gone" />
 
             <TextView

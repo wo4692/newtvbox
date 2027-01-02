@@ -112,17 +112,30 @@ public final class PinChannelMatcher {
     public static Session match(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta,
                                 String seedSourceKey, String seedVodId, String seedVodName,
                                 int seedYear, BoundPick boundPick, Callback cb) {
+        return match(owner, vm, meta, seedSourceKey, seedVodId, seedVodName, seedYear, boundPick, 0, cb);
+    }
+
+    /**
+     * 当前季软导向匹配重载：{@code guideSeason>0 && meta.season<=0} 时启用 SeasonGuide 三层分级，
+     * 跳过 seed / version / binding 直连（H7），用「基名+第N季」→「基名」检索。
+     */
+    public static Session match(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta,
+                                String seedSourceKey, String seedVodId, String seedVodName,
+                                int seedYear, BoundPick boundPick, int guideSeason, Callback cb) {
         if (vm == null || owner == null || cb == null) {
             if (cb != null) cb.onDone(false, null);
             return null;
         }
         String title = meta == null ? "" : (TextUtils.isEmpty(meta.title) ? meta.titleOrig : meta.title);
+        // H7：导向态（meta.season==0 且 guideSeason>0）跳过 seed / version / binding 直连
+        boolean guided = meta != null && meta.season <= 0 && guideSeason > 0;
         List<SourceBean> visible = SourceManager.getVisibleSources();
         int total = visible == null ? 0 : visible.size();
 
         int matched = 0;
         boolean boundVisible = false;
-        if (boundPick != null && !TextUtils.isEmpty(boundPick.sourceKey) && !TextUtils.isEmpty(boundPick.vodId)) {
+        if (!guided && boundPick != null && !TextUtils.isEmpty(boundPick.sourceKey)
+                && !TextUtils.isEmpty(boundPick.vodId)) {
             try {
                 boundVisible = !SourceManager.isHidden(boundPick.sourceKey);
             } catch (Throwable th) {
@@ -142,9 +155,9 @@ public final class PinChannelMatcher {
             }
         }
 
-        // 1) seed 源置顶（仅当该源未被标记为「不常用频道」；审查 Q9）
+        // 1) seed 源置顶（仅当该源未被标记为「不常用频道」；审查 Q9；导向态跳过）
         boolean seedVisible = false;
-        if (!TextUtils.isEmpty(seedSourceKey) && !TextUtils.isEmpty(seedVodId)) {
+        if (!guided && !TextUtils.isEmpty(seedSourceKey) && !TextUtils.isEmpty(seedVodId)) {
             try {
                 seedVisible = !SourceManager.isHidden(seedSourceKey);
             } catch (Throwable th) {
@@ -182,8 +195,8 @@ public final class PinChannelMatcher {
                 if (bean == null) continue;
                 String key = bean.getKey();
                 if (TextUtils.isEmpty(key)) continue;
-                if (!TextUtils.isEmpty(seedSourceKey) && seedSourceKey.equals(key)) continue;
-                if (boundVisible && boundPick != null && boundPick.sourceKey.equals(key)) continue;
+                if (!guided && !TextUtils.isEmpty(seedSourceKey) && seedSourceKey.equals(key)) continue;
+                if (!guided && boundVisible && boundPick != null && boundPick.sourceKey.equals(key)) continue;
                 if (!queue.contains(key)) queue.add(key);
             }
         }
@@ -192,11 +205,29 @@ public final class PinChannelMatcher {
             cb.onDone(false, null);
             return null;
         }
-        ArrayList<String> words = buildWords(title, meta == null ? "" : meta.titleOrig,
-                meta == null ? 0 : meta.year);
-        Session session = new Session(owner, vm, meta, title, words, queue, total, matched, cb);
+        ArrayList<String> words = guided
+                ? buildGuidedWords(title, meta == null ? "" : meta.titleOrig, guideSeason)
+                : buildWords(title, meta == null ? "" : meta.titleOrig, meta == null ? 0 : meta.year);
+        Session session = new Session(owner, vm, meta, title, words, queue, total, matched,
+                guided, guideSeason, title, cb);
         session.start();
         return session;
+    }
+
+    /** 导向态分词：「基名+第N季」→「基名」，不追加节目首播年份词（H5 老剧 S24 召回）。 */
+    private static ArrayList<String> buildGuidedWords(String baseName, String titleOrig, int guideSeason) {
+        ArrayList<String> words = new ArrayList<String>();
+        addWord(words, baseName + " 第" + guideSeason + "季");
+        addWord(words, baseName);
+        List<String> split = SearchHelper.splitWords(baseName);
+        if (split != null) {
+            for (String w : split) {
+                if (w != null && PinText.norm(w).length() >= 2) addWord(words, w);
+            }
+        }
+        if (!TextUtils.isEmpty(titleOrig)) addWord(words, titleOrig);
+        while (words.size() > MAX_WORDS_PER_SOURCE) words.remove(words.size() - 1);
+        return words;
     }
 
     private static ArrayList<String> buildWords(String title, String titleOrig, int year) {
@@ -272,6 +303,10 @@ public final class PinChannelMatcher {
         private final SourceViewModel vm;
         private final WorkMeta meta;
         private final ArrayList<String> words;
+        /** 当前季软导向：true 时用 SeasonGuide.rankGuided 三层分级替代年份硬门槛。 */
+        private final boolean guided;
+        private final int guideSeason;
+        private final String baseName;
         /** v3.1.18：原始匹配片名（可能带季号），用于季号严格校验；无季时行为与现状一致。 */
         private final String matchTitle;
         private final ArrayDeque<SourceTask> queue;
@@ -283,6 +318,9 @@ public final class PinChannelMatcher {
         private final LinkedHashMap<String, SourceTask> running = new LinkedHashMap<String, SourceTask>();
         private final HashMap<String, Runnable> timeouts = new HashMap<String, Runnable>();
         private final HashMap<String, String> activeToken = new HashMap<String, String>();
+        /** 导向态每源 L1/L3 已入列标记，跨分词合并时保证每源 ≤1 L1 + ≤1 L3。 */
+        private final HashSet<String> guidedL1Sources = new HashSet<String>();
+        private final HashSet<String> guidedL3Sources = new HashSet<String>();
         private int permitsHeld;
         private int matched;
         private boolean anyTimeout;
@@ -293,11 +331,14 @@ public final class PinChannelMatcher {
 
         Session(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta, String matchTitle,
                 ArrayList<String> words, ArrayList<String> queue, int total, int initialMatched,
-                Callback cb) {
+                boolean guided, int guideSeason, String baseName, Callback cb) {
             this.owner = owner;
             this.vm = vm;
             this.meta = meta;
             this.matchTitle = matchTitle == null ? "" : matchTitle;
+            this.guided = guided;
+            this.guideSeason = guideSeason;
+            this.baseName = baseName == null ? "" : baseName;
             this.words = words;
             this.queue = new ArrayDeque<SourceTask>();
             for (String key : queue) this.queue.addLast(new SourceTask(key, 0, 0));
@@ -356,12 +397,23 @@ public final class PinChannelMatcher {
             String matchQuery = SeasonTitle.queryHasSeason(matchTitle) || isYearWord(word)
                     ? matchTitle : word;
             boolean hasSeasonMeta = meta != null && meta.season > 0;
-            List<PinTitleMatch.Candidate> ranked = PinTitleMatch.rankCandidates(
-                    data.movie == null ? null : data.movie.videoList, matchQuery,
-                    meta == null ? 0 : meta.year, meta == null ? "" : meta.workType,
-                    hasSeasonMeta);
-            List<ChannelEntry> entries = selectEntries(parsed.key, ranked,
-                    hasSeasonMeta || SeasonTitle.queryHasSeason(matchQuery));
+            List<ChannelEntry> entries;
+            boolean guidedHasL1 = false;
+            if (guided) {
+                entries = selectGuidedEntries(parsed.key, SeasonGuide.rankGuided(
+                        data.movie == null ? null : data.movie.videoList,
+                        baseName, guideSeason, meta == null ? "" : meta.workType));
+                for (ChannelEntry e : entries) {
+                    if (e.guideTier == SeasonGuide.TIER_L1) guidedHasL1 = true;
+                }
+            } else {
+                List<PinTitleMatch.Candidate> ranked = PinTitleMatch.rankCandidates(
+                        data.movie == null ? null : data.movie.videoList, matchQuery,
+                        meta == null ? 0 : meta.year, meta == null ? "" : meta.workType,
+                        hasSeasonMeta);
+                entries = selectEntries(parsed.key, ranked,
+                        hasSeasonMeta || SeasonTitle.queryHasSeason(matchQuery));
+            }
             if (!entries.isEmpty()) {
                 for (ChannelEntry entry : entries) {
                     if (finished) break;
@@ -369,7 +421,13 @@ public final class PinChannelMatcher {
                     cb.onChannel(entry);
                     cb.onProgress(matched, safeTotal(), anyTimeout, !TextUtils.isEmpty(lastFailure));
                 }
-                pump();
+                // P0 #4：导向态仅 L1 命中才停词；仅 L3 命中时继续推进后续分词，
+                // 避免首词 L3 截断而错过「基名+第N季」或后续词中的 L1 准确源
+                if (guided && !guidedHasL1) {
+                    completeSource(task);
+                } else {
+                    pump();
+                }
                 return;
             }
             // 空结果/无合格匹配：换下一个分词（不耗 retry）
@@ -475,6 +533,33 @@ public final class PinChannelMatcher {
             return total;
         }
 
+        /** 导向态每源最多 1 条 L1 + 1 条 L3（跨分词合并去重，L1 排最前，L3 标「未分季」）。 */
+        private List<ChannelEntry> selectGuidedEntries(String sourceKey,
+                                                       List<SeasonGuide.Guided> ranked) {
+            ArrayList<ChannelEntry> out = new ArrayList<ChannelEntry>();
+            if (ranked == null || ranked.isEmpty()) return out;
+            HashSet<String> seen = new HashSet<String>();
+            ChannelEntry l1 = null;
+            ChannelEntry l3 = null;
+            for (SeasonGuide.Guided g : ranked) {
+                if (g == null || g.video == null || TextUtils.isEmpty(g.video.id)) continue;
+                if (!seen.add(g.video.id)) continue;
+                if (g.tier == SeasonGuide.TIER_L1 && l1 == null
+                        && !guidedL1Sources.contains(sourceKey)) {
+                    l1 = buildGuidedEntry(sourceKey, g);
+                    if (l1 != null) guidedL1Sources.add(sourceKey);
+                } else if (g.tier == SeasonGuide.TIER_L3 && l3 == null
+                        && !guidedL3Sources.contains(sourceKey)) {
+                    l3 = buildGuidedEntry(sourceKey, g);
+                    if (l3 != null) guidedL3Sources.add(sourceKey);
+                }
+                if (l1 != null && l3 != null) break;
+            }
+            if (l1 != null) out.add(l1);
+            if (l3 != null) out.add(l3);
+            return out;
+        }
+
         private void releasePermit() {
             if (permitsHeld > 0) {
                 permitsHeld--;
@@ -555,6 +640,15 @@ public final class PinChannelMatcher {
             this.wordIndex = wordIndex;
             this.retry = retry;
         }
+    }
+
+    private static ChannelEntry buildGuidedEntry(String sourceKey, SeasonGuide.Guided g) {
+        ChannelEntry e = buildEntry(sourceKey, g.video, g.confidence);
+        if (e != null) {
+            e.guideTier = g.tier;
+            e.guideTag = g.tag();
+        }
+        return e;
     }
 
     /**

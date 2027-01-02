@@ -295,20 +295,61 @@ public final class TmdbClient {
         TmdbMeta meta = parseDetail(detail, tv, id);
 
         boolean overviewEmpty = TextUtils.isEmpty(meta.overview);
+        boolean seasonOverviewEmpty = hasEmptySeasonOverview(meta);
         if (overviewEmpty) {
-            // 中文简介为空 → 自动再取一次 en-US 英文简介
+            // 中文简介为空 → 自动再取一次 en-US 英文简介（同一次响应顺带补齐季简介）
             try {
                 HttpUrl.Builder en = base(path);
                 en.addQueryParameter("language", "en-US");
+                en.addQueryParameter("append_to_response", "credits,translations");
                 JSONObject enJson = getJson(en.build().toString(), (tv ? "tv:" : "movie:") + id + ":en-US");
                 String enOverview = PinText.jsonStr(enJson, "overview");
                 if (!TextUtils.isEmpty(enOverview)) meta.overviewEn = enOverview;
                 String enTitle = PinText.jsonStr(enJson, tv ? "name" : "title");
                 if (TextUtils.isEmpty(meta.titleEn)) meta.titleEn = enTitle;
+                if (tv && seasonOverviewEmpty) patchSeasonOverviewsEn(meta, enJson);
+            } catch (PinException ignored) {
+            }
+        } else if (tv && seasonOverviewEmpty) {
+            // 节目级简介已有但任一季简介为空 → 一次批量 en-US 请求补齐（3s 单次尝试，0 逐季请求）
+            try {
+                HttpUrl.Builder en = base(path);
+                en.addQueryParameter("language", "en-US");
+                JSONObject enJson = getJson(en.build().toString(),
+                        (tv ? "tv:" : "movie:") + id + ":en-US:seasons",
+                        seasonClient(), SEASON_MAX_ATTEMPT);
+                patchSeasonOverviewsEn(meta, enJson);
             } catch (PinException ignored) {
             }
         }
         return meta;
+    }
+
+    private static boolean hasEmptySeasonOverview(TmdbMeta meta) {
+        if (meta == null || meta.seasons == null) return false;
+        for (TmdbSeasonBrief s : meta.seasons) {
+            if (s != null && TextUtils.isEmpty(s.overview)) return true;
+        }
+        return false;
+    }
+
+    /** 用一次 en-US 详情响应的 seasons[] 补齐中文为空的季简介（不逐季请求）。 */
+    private static void patchSeasonOverviewsEn(TmdbMeta meta, JSONObject enJson) {
+        if (meta == null || meta.seasons == null || enJson == null) return;
+        JSONArray enSeasons = enJson.optJSONArray("seasons");
+        if (enSeasons == null || enSeasons.length() == 0) return;
+        for (int i = 0; i < enSeasons.length(); i++) {
+            JSONObject o = enSeasons.optJSONObject(i);
+            if (o == null) continue;
+            int no = o.optInt("season_number", -1);
+            String enOverview = PinText.jsonStr(o, "overview");
+            if (no <= 0 || TextUtils.isEmpty(enOverview)) continue;
+            for (TmdbSeasonBrief s : meta.seasons) {
+                if (s != null && s.season == no && TextUtils.isEmpty(s.overview)) {
+                    s.overview = enOverview;
+                }
+            }
+        }
     }
 
     // ---------------- 解析 ----------------
@@ -334,6 +375,7 @@ public final class TmdbClient {
             JSONArray runtimes = o.optJSONArray("episode_run_time");
             if (runtimes != null && runtimes.length() > 0) m.runtime = runtimes.optInt(0, 0);
             if (m.runtime <= 0) m.runtime = o.optInt("runtime", 0);
+            m.seasons = parseSeasons(o.optJSONArray("seasons"));
         } else {
             m.runtime = o.optInt("runtime", 0);
         }
@@ -428,6 +470,29 @@ public final class TmdbClient {
             m.castRefs = castRefs;
         }
         return m;
+    }
+
+    /** 解析 /3/tv/{id} 的 seasons[]（一次请求，不逐季请求）。 */
+    private static List<TmdbSeasonBrief> parseSeasons(JSONArray arr) {
+        List<TmdbSeasonBrief> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            int no = o.optInt("season_number", -1);
+            if (no < 0) continue;
+            TmdbSeasonBrief s = new TmdbSeasonBrief();
+            s.season = no;
+            s.name = PinText.jsonStr(o, "name");
+            String airDate = PinText.jsonStr(o, "air_date");
+            s.airDate = airDate;
+            s.airYear = parseYear(airDate);
+            s.posterPath = PinText.jsonStr(o, "poster_path");
+            s.overview = PinText.jsonStr(o, "overview");
+            s.episodeCount = o.optInt("episode_count", 0);
+            out.add(s);
+        }
+        return out;
     }
 
     /**

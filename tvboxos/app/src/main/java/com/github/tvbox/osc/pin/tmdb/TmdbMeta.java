@@ -33,6 +33,8 @@ public final class TmdbMeta implements Serializable {
     public List<TmdbPersonRef> castRefs = new ArrayList<>();
     /** v3.1.23：编剧（job=Screenplay / Writer，不含 Story，≤5）。 */
     public List<TmdbPersonRef> writerRefs = new ArrayList<>();
+    /** 剧集季摘要（/3/tv/{id} 的 seasons[]，0 逐季请求）。 */
+    public List<TmdbSeasonBrief> seasons = new ArrayList<>();
 
     public boolean isMovie() {
         return "movie".equals(mediaType);

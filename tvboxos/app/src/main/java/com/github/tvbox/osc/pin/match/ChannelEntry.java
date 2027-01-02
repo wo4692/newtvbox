@@ -61,6 +61,10 @@ public final class ChannelEntry implements Serializable {
      * <b>仅内存</b>（transient，不序列化、不落盘、不写绑定表）；soft 消失时用它恢复原备注。
      */
     public transient String noteOrigin;
+    /** 当前季软导向层级：-1 非导向态，0 = L1 准确，1 = L3 未分季（仅内存）。 */
+    public transient int guideTier = -1;
+    /** L3 卡片标签「未分季」（仅内存）。 */
+    public transient String guideTag = "";
 
     public String displayName() {
         return sourceName == null || sourceName.isEmpty() ? sourceKey : sourceName;
