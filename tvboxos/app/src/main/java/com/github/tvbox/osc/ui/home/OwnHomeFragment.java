@@ -497,6 +497,7 @@ public final class OwnHomeFragment extends BaseLazyFragment {
         if (page == 1) showLoading();
         JSONObject body = ContentFilterQueryBuilder.build(sortData, movie);
         OwnHomeRepository.loadFilter("", body, page,
+                ContentFilterQueryBuilder.isOuamei(sortData),
                 new OwnHomeRepository.Callback<OwnHomeRepository.FilterPage>() {
                     @Override
                     public void onSuccess(OwnHomeRepository.FilterPage fp) {

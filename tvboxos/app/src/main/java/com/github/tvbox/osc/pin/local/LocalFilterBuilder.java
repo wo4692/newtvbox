@@ -145,13 +145,6 @@ public final class LocalFilterBuilder {
      */
     public static FilterMaps.YearSel yearOfRow(MovieSort.SortData s, MovieSort.SortFilter row) {
         if (s == null || row == null || row.key == null) return FilterMaps.year("");
-        // 自定义起止年份优先（自有库与站源共用本入口）；任一非空即走自定义区间，原档位路径完全不变
-        String customStart = s.filterSelect == null ? "" : s.filterSelect.get(YEAR_CUSTOM_START);
-        String customEnd = s.filterSelect == null ? "" : s.filterSelect.get(YEAR_CUSTOM_END);
-        if ((!TextUtils.isEmpty(customStart) && !FilterMaps.isAllLabel(customStart))
-                || (!TextUtils.isEmpty(customEnd) && !FilterMaps.isAllLabel(customEnd))) {
-            return FilterMaps.yearCustom(customStart, customEnd);
-        }
         List<String> selected = null;
         if (s.filterMultiSelect != null) selected = s.filterMultiSelect.get(row.key);
         if (selected == null || selected.isEmpty()) {

@@ -6,6 +6,7 @@ import android.text.TextUtils;
 
 import com.github.tvbox.osc.pin.PinConfig;
 import com.github.tvbox.osc.pin.api.PinException;
+import com.github.tvbox.osc.pin.local.FilterMaps;
 import com.github.tvbox.osc.pin.model.PinWork;
 
 import org.json.JSONArray;
@@ -19,6 +20,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -257,6 +259,16 @@ public final class OwnHomeRepository {
     /** POST /v1/filter/query（严格禁传用户侧字段；页码从 1 开始）。 */
     public static void loadFilter(final String channel, final JSONObject body,
                                   final int page, final Callback<FilterPage> cb) {
+        loadFilter(channel, body, page, false, cb);
+    }
+
+    /**
+     * POST /v1/filter/query；{@code ouameiGuard=true} 时按 19 国精确白名单二次校验
+     * {@code domain_name}，剔除后端 {@code eu} 粗口径误收的日本 / 韩国等非欧美条目。
+     */
+    public static void loadFilter(final String channel, final JSONObject body,
+                                  final int page, final boolean ouameiGuard,
+                                  final Callback<FilterPage> cb) {
         execute(new Task<FilterPage>() {
             @Override
             public FilterPage run() throws PinException {
@@ -280,12 +292,22 @@ public final class OwnHomeRepository {
                     for (int i = 0; i < items.length(); i++) {
                         JSONObject o = items.optJSONObject(i);
                         ChartCard c = ContentCardMapper.parseChartCard(o);
-                        if (c != null && c.isTmdb()) fp.items.add(c);
+                        if (c == null || !c.isTmdb()) continue;
+                        if (ouameiGuard && !ouameiAllowed(c.tmdbCard.domainName)) continue;
+                        fp.items.add(c);
                     }
                 }
                 return fp;
             }
         }, cb);
+    }
+
+    /** 「欧美」精确守卫：domain_name 非空时须命中 19 国白名单；未知/空值保守保留（不误杀）。 */
+    private static boolean ouameiAllowed(String domain) {
+        if (TextUtils.isEmpty(domain)) return true;
+        FilterMaps.CountrySel sel = FilterMaps.country(domain);
+        if (sel.impossible || sel.excludeCn || sel.other) return false;
+        return (sel.mask & FilterMaps.MASK_OUAMEI) != 0;
     }
 
     // ---------------- 同步内核 ----------------
@@ -295,7 +317,7 @@ public final class OwnHomeRepository {
         Map<String, String> q = new HashMap<>();
         q.put("group", group);
         JSONObject obj = fetchJson("hot:" + group, "/v1/hot", q, null);
-        return parseItems(obj.optJSONArray("items"));
+        return parseItems(obj.optJSONArray("items"), expectedWorkType(group));
     }
 
     private static List<ChartCard> loadChartSync(String key) throws PinException {
@@ -303,15 +325,29 @@ public final class OwnHomeRepository {
         Map<String, String> q = new HashMap<>();
         q.put("key", key);
         JSONObject obj = fetchJson("charts:" + key, "/v1/charts", q, null);
-        return parseItems(obj.optJSONArray("items"));
+        return parseItems(obj.optJSONArray("items"), expectedWorkType(key));
     }
 
-    private static List<ChartCard> parseItems(JSONArray array) {
+    /** 热播 / 榜单分组频道归属：禁止后端把剧集等错放进别的频道（如「扯淡电影史」进热播综艺）。 */
+    private static String expectedWorkType(String groupOrKey) {
+        if (TextUtils.isEmpty(groupOrKey)) return "";
+        String g = groupOrKey.toLowerCase(Locale.ROOT);
+        if (g.contains("variety")) return PinConfig.CH_VARIETY;
+        if (g.contains("series")) return PinConfig.CH_SERIES;
+        if (g.contains("anime")) return PinConfig.CH_ANIME;
+        if (g.contains("movie")) return PinConfig.CH_MOVIE;
+        return "";
+    }
+
+    private static List<ChartCard> parseItems(JSONArray array, String expectedWorkType) {
         List<ChartCard> out = new ArrayList<>();
         if (array == null) return out;
         for (int i = 0; i < array.length(); i++) {
             ChartCard c = ContentCardMapper.parseChartCard(array.optJSONObject(i));
-            if (c != null && !TextUtils.isEmpty(c.displayTitle)) out.add(c);
+            if (c == null || TextUtils.isEmpty(c.displayTitle)) continue;
+            if (!TextUtils.isEmpty(expectedWorkType) && c.isTmdb()
+                    && !expectedWorkType.equals(c.tmdbCard.workType)) continue;
+            out.add(c);
         }
         return out;
     }

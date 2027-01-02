@@ -116,7 +116,7 @@ public final class PinChannelMatcher {
     }
 
     /**
-     * 当前季软导向匹配重载：{@code guideSeason>0 && meta.season<=0} 时启用 SeasonGuide 三层分级，
+     * 当前季软导向匹配重载：非电影且 {@code guideSeason>0} 时启用 SeasonGuide 三层分级，
      * 跳过 seed / version / binding 直连（H7），用「基名+第N季」→「基名」检索。
      */
     public static Session match(LifecycleOwner owner, SourceViewModel vm, WorkMeta meta,
@@ -127,8 +127,9 @@ public final class PinChannelMatcher {
             return null;
         }
         String title = meta == null ? "" : (TextUtils.isEmpty(meta.title) ? meta.titleOrig : meta.title);
-        // H7：导向态（meta.season==0 且 guideSeason>0）跳过 seed / version / binding 直连
-        boolean guided = meta != null && meta.season <= 0 && guideSeason > 0;
+        // H7：导向态（非电影且 guideSeason>0）跳过 seed / version / binding 直连，
+        // 带季入口选季后同样按当前季重新导向，右栏不再锁死入口季
+        boolean guided = meta != null && !meta.isMovie() && guideSeason > 0;
         List<SourceBean> visible = SourceManager.getVisibleSources();
         int total = visible == null ? 0 : visible.size();
 

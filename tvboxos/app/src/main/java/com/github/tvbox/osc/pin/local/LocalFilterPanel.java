@@ -18,9 +18,7 @@ import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -233,97 +231,18 @@ public final class LocalFilterPanel {
     }
 
     /**
-     * 年代行 + 自定义起止年两行（常驻不动态显隐，稳定焦点链）。
-     * 档位多选与自定义区间互斥：选档位清自定义起止键，选自定义值清档位多选/单选键；
-     * 高亮通过 {@code setSelectedKeepFocus} 局部刷新，不重建行、不改两步确认适配器。
+     * 年代行（仅一行）：选 1 个 = 该年代/该年；选 2 个 = 两者之间连续区间；
+     * 已选 2 个再选第 3 个 = 把上一个选中替换为新的。清掉旧版自定义起止年残留键。
      */
     private static void addYearRows(Context context, LinearLayout root,
                                     final MovieSort.SortFilter yearRow,
                                     final MovieSort.SortData sortData,
                                     final Runnable onChanged) {
-        final LinkedHashMap<String, String> customValues = FilterYears.customYearValues();
-        final ArrayList<String> customLabels = new ArrayList<>(customValues.keySet());
-        final ArrayList<String> customValuesList = new ArrayList<>(customValues.values());
-        final String tierKey = yearRow == null ? "" : yearRow.key;
-        final View[] tierLine = new View[1];
-        final View[] startLine = new View[1];
-        final View[] endLine = new View[1];
-
-        final Runnable clearCustom = new Runnable() {
-            @Override
-            public void run() {
-                if (sortData.filterSelect != null) {
-                    sortData.filterSelect.remove(LocalFilterBuilder.YEAR_CUSTOM_START);
-                    sortData.filterSelect.remove(LocalFilterBuilder.YEAR_CUSTOM_END);
-                }
-                refreshRowSelection(startLine[0], Collections.<String>emptyList(), null);
-                refreshRowSelection(endLine[0], Collections.<String>emptyList(), null);
-            }
-        };
-        final Runnable clearTier = new Runnable() {
-            @Override
-            public void run() {
-                if (!TextUtils.isEmpty(tierKey)) {
-                    if (sortData.filterMultiSelect != null) sortData.filterMultiSelect.remove(tierKey);
-                    if (sortData.filterSelect != null) sortData.filterSelect.remove(tierKey);
-                }
-                refreshRowSelection(tierLine[0], Collections.<String>emptyList(), null);
-            }
-        };
-
-        tierLine[0] = addYearRangeRow(context, root, yearRow, sortData, clearCustom, onChanged);
-        startLine[0] = addCustomYearRow(context, root, "自定义起始年",
-                LocalFilterBuilder.YEAR_CUSTOM_START, customLabels, customValuesList,
-                sortData, clearTier, onChanged);
-        endLine[0] = addCustomYearRow(context, root, "自定义结束年",
-                LocalFilterBuilder.YEAR_CUSTOM_END, customLabels, customValuesList,
-                sortData, clearTier, onChanged);
-    }
-
-    /** 自定义起止年单选行（「不限」→ 移除该键；再点已选项 = 取消）。 */
-    private static View addCustomYearRow(Context context, LinearLayout root, String title,
-                                         final String key, ArrayList<String> labels,
-                                         final ArrayList<String> values,
-                                         final MovieSort.SortData sortData,
-                                         final Runnable afterPick,
-                                         final Runnable onChanged) {
-        return addRow(context, root, title, labels, values,
-                selectedCustomLabel(sortData, key), new Picker() {
-                    @Override
-                    public void onPick(int position, GridFilterKVAdapter adapter, TvRecyclerView rv) {
-                        if (position < 0 || position >= values.size()) return;
-                        String pick = values.get(position) == null ? "" : values.get(position);
-                        if (sortData.filterSelect == null) sortData.filterSelect = new HashMap<>();
-                        String cur = sortData.filterSelect.get(key);
-                        if (TextUtils.isEmpty(pick) || FilterMaps.isAllLabel(pick)) {
-                            sortData.filterSelect.remove(key);
-                        } else if (cur != null && cur.equals(pick)) {
-                            sortData.filterSelect.remove(key);
-                        } else {
-                            sortData.filterSelect.put(key, pick);
-                        }
-                        adapter.setSelectedKeepFocus(selectedCustomLabel(sortData, key), rv);
-                        if (afterPick != null) afterPick.run();
-                        if (onChanged != null) onChanged.run();
-                    }
-                });
-    }
-
-    /** 自定义起止年高亮文案（values 即四位年份 label，选中值直接回显）。 */
-    private static List<String> selectedCustomLabel(MovieSort.SortData sortData, String key) {
-        ArrayList<String> out = new ArrayList<>();
-        if (sortData == null || sortData.filterSelect == null) return out;
-        String cur = sortData.filterSelect.get(key);
-        if (!TextUtils.isEmpty(cur) && !FilterMaps.isAllLabel(cur)) out.add(cur);
-        return out;
-    }
-
-    /** 互斥行的高亮联动：只做局部 notifyItemChanged，不传 rv 以免抢占当前焦点。 */
-    private static void refreshRowSelection(View line, List<String> labels, TvRecyclerView focusedRv) {
-        if (line == null) return;
-        TvRecyclerView rv = line.findViewById(R.id.mFilterKv);
-        if (rv == null || !(rv.getAdapter() instanceof GridFilterKVAdapter)) return;
-        ((GridFilterKVAdapter) rv.getAdapter()).setSelectedKeepFocus(labels, focusedRv);
+        if (sortData.filterSelect != null) {
+            sortData.filterSelect.remove(LocalFilterBuilder.YEAR_CUSTOM_START);
+            sortData.filterSelect.remove(LocalFilterBuilder.YEAR_CUSTOM_END);
+        }
+        addYearRangeRow(context, root, yearRow, sortData, null, onChanged);
     }
 
     private static void addGenreRow(Context context, LinearLayout root, String title, final int genreChannel,

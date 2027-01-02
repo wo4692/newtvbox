@@ -140,6 +140,11 @@ public final class ContentFilterQueryBuilder {
         return new int[]{ys.min < 0 ? 1900 : ys.min, ys.max < 0 ? 2100 : ys.max};
     }
 
+    /** 是否选中「欧美」聚合地区（用于客户端按 19 国精确白名单二次校验，剔除误归的日本等）。 */
+    public static boolean isOuamei(MovieSort.SortData s) {
+        return valueOf(s, LocalCategory.findArea(s)).contains("欧美");
+    }
+
     private static List<String> regionsOf(MovieSort.SortData s) {
         String val = valueOf(s, LocalCategory.findArea(s));
         List<String> out = new ArrayList<>();
