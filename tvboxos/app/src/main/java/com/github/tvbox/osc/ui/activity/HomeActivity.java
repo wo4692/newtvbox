@@ -43,6 +43,10 @@ import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.ui.activity.CollectActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
 import com.github.tvbox.osc.ui.activity.LivePlayActivity;
+import com.github.tvbox.osc.ui.activity.LocalFileActivity;
+import com.github.tvbox.osc.ui.activity.PushActivity;
+import com.github.tvbox.osc.ui.activity.SearchActivity;
+import com.github.tvbox.osc.ui.activity.SettingActivity;
 import com.github.tvbox.osc.ui.adapter.HomePageAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
@@ -63,6 +67,7 @@ import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.FileUtils;
 import com.github.tvbox.osc.util.HawkConfig;
+import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.MD5;
 import com.github.tvbox.osc.util.SourceManager;
@@ -221,36 +226,45 @@ public class HomeActivity extends BaseActivity {
         this.mGridView = findViewById(R.id.mGridView);
         this.sourceQuickRow = findViewById(R.id.sourceQuickRow);
         this.mViewPager = findViewById(R.id.mViewPager);
-        this.sourceQuickRow.setQuicks(OwnHomeQuickRow.Quick.HISTORY,
-                OwnHomeQuickRow.Quick.LIVE, OwnHomeQuickRow.Quick.SEARCH,
-                OwnHomeQuickRow.Quick.PUSH, OwnHomeQuickRow.Quick.FAVORITE,
-                OwnHomeQuickRow.Quick.SETTING, OwnHomeQuickRow.Quick.TRANSFER);
         this.sourceQuickRow.setNextFocusUp(R.id.mGridView);
         this.sourceQuickRow.setNextFocusDown(R.id.mGridView);
         this.sourceQuickRow.setListener(quick -> {
             if (isActivityUnavailable()) return;
             Class<?> target = null;
-            if (quick == OwnHomeQuickRow.Quick.HISTORY) {
-                target = HistoryActivity.class;
-            } else if (quick == OwnHomeQuickRow.Quick.LIVE) {
-                target = LivePlayActivity.class;
-            } else if (quick == OwnHomeQuickRow.Quick.SEARCH) {
-                target = SearchActivity.class;
-            } else if (quick == OwnHomeQuickRow.Quick.PUSH) {
-                target = PushActivity.class;
-            } else if (quick == OwnHomeQuickRow.Quick.FAVORITE) {
-                target = CollectActivity.class;
-            } else if (quick == OwnHomeQuickRow.Quick.SETTING) {
-                target = SettingActivity.class;
-            } else if (quick == OwnHomeQuickRow.Quick.TRANSFER) {
-                target = TransferActivity.class;
+            if (quick == null) return;
+            switch (quick) {
+                case HISTORY:
+                    target = HistoryActivity.class;
+                    break;
+                case LIVE:
+                    target = LivePlayActivity.class;
+                    break;
+                case SEARCH:
+                    target = SearchActivity.class;
+                    break;
+                case CONFIG:
+                case LINE:
+                case SETTING:
+                    target = SettingActivity.class;
+                    break;
+                case LOCAL:
+                    target = SettingActivity.class;
+                    break;
+                case FAVORITE:
+                    target = CollectActivity.class;
+                    break;
+                case PUSH:
+                    target = PushActivity.class;
+                    break;
+                default:
+                    break;
             }
             if (target != null) startActivity(new Intent(mContext, target));
         });
         this.navAdapter = new OwnHomeNavAdapter();
         this.mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 0, false));
-        // v3.1.24 基线：主导航胶囊横向间距 10dp
-        this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 10.0f));
+        // v3.1.41：主导航胶囊横向间距 10dp → 4dp（AutoSize 缩放后 10dp 间隙过大）
+        this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 4.0f));
         this.mGridView.setAdapter(this.navAdapter);
         navAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
             @Override
@@ -364,6 +378,41 @@ public class HomeActivity extends BaseActivity {
         return fragments.get(sortFocused);
     }
 
+    /**
+     * 动态标题「片单 | 当前配置线路名」：只读已持久化的配置名，不入库也不写死任何 URL / 端口；
+     * 未配置或读不到名称时回落 {@code own_home_title}（片单 | NEWTVBOX）。
+     */
+    private String currentHomeTitle() {
+        String fallback = getString(R.string.own_home_title);
+        try {
+            String current = Hawk.get(HawkConfig.API_URL, "");
+            String name = HistoryHelper.getApiLineName(current);
+            if (looksLikeUrl(name)) {
+                name = "";
+                ArrayList<String> apiLines = Hawk.get(HawkConfig.API_LINE_LIST, new ArrayList<String>());
+                if (apiLines != null) {
+                    for (String line : apiLines) {
+                        if (!TextUtils.isEmpty(current)
+                                && current.equals(HistoryHelper.getApiLineUrl(line))) {
+                            name = HistoryHelper.getApiLineName(line);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (TextUtils.isEmpty(name) || looksLikeUrl(name)) return fallback;
+            return "片单 | " + name;
+        } catch (Throwable th) {
+            return fallback;
+        }
+    }
+
+    private static boolean looksLikeUrl(String s) {
+        if (TextUtils.isEmpty(s)) return false;
+        String low = s.trim().toLowerCase(Locale.ROOT);
+        return low.startsWith("http://") || low.startsWith("https://");
+    }
+
     /** 由 HiddenEntryPolicy 调用：隐藏配置机制已撤销，无条件恢复基线标题与单击清缓存 / 长按进设置。 */
     public void applyHiddenHomeState() {
         applySourceQuickRow();
@@ -373,7 +422,7 @@ public class HomeActivity extends BaseActivity {
             unlockController.destroy();
             unlockController = null;
         }
-        tvName.setText(R.string.app_name);
+        tvName.setText(currentHomeTitle());
         tvName.setFocusable(false);
         tvName.setFocusableInTouchMode(false);
         // 基线单击清缓存 / 长按进设置：标题不可聚焦，原生单击不受两步确认影响
@@ -411,10 +460,11 @@ public class HomeActivity extends BaseActivity {
         });
     }
 
-    /** 仅主页显示 v3.1.24 菜单行；进入热播电影等栏目或自有首页模式隐藏。 */
+    /** 站源主模式仅主页 tab（第 0 项）显示「历史 / 收藏 / 直播」快捷行；其它分类与自有首页模式隐藏。 */
     private void applySourceQuickRow() {
         if (sourceQuickRow == null) return;
-        sourceQuickRow.setVisibility(isManualSourceMode() && currentSelected == 0 ? View.VISIBLE : View.GONE);
+        boolean show = isManualSourceMode() && currentSelected == 0;
+        sourceQuickRow.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     private void initViewModel() {
@@ -874,6 +924,7 @@ public class HomeActivity extends BaseActivity {
             applySourceQuickRow();
         } else if (event.type == RefreshEvent.TYPE_CONFIG_APPLIED) {
             if (homeModeController != null) homeModeController.onConfigApplied();
+            if (tvName != null) tvName.setText(currentHomeTitle());
         }
     }
 
@@ -1153,5 +1204,6 @@ public class HomeActivity extends BaseActivity {
         clearHomePages();
         showLoading();
         buildOwnHome();
+        applySourceQuickRow();
     }
 }

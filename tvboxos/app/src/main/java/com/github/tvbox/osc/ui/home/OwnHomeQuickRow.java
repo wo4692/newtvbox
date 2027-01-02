@@ -12,13 +12,13 @@ import androidx.annotation.Nullable;
 import com.github.tvbox.osc.R;
 
 /**
- * 首页快捷行：默认「历史 / 搜索 / 收藏 / 直播」；站源主页模式可只显示「历史 / 收藏 / 直播」。
+ * 首页快捷行：默认按用户实拍图展示 9 项「历史 / 直播 / 搜索 / 配置 / 线路 / 本地 / 收藏 / 推送 / 设置」。
  * 直播仅跳转 {@code LivePlayActivity}，不内置任何直播源地址。
  */
 public final class OwnHomeQuickRow extends LinearLayout {
 
     public enum Quick {
-        HISTORY, LIVE, SEARCH, PUSH, FAVORITE, SETTING, TRANSFER
+        HISTORY, LIVE, SEARCH, CONFIG, LINE, LOCAL, FAVORITE, PUSH, SETTING
     }
 
     public interface Listener {
@@ -26,8 +26,8 @@ public final class OwnHomeQuickRow extends LinearLayout {
     }
 
     private static final Quick[] DEFAULT_QUICKS = {
-            Quick.HISTORY, Quick.LIVE, Quick.SEARCH, Quick.PUSH,
-            Quick.FAVORITE, Quick.SETTING, Quick.TRANSFER
+            Quick.HISTORY, Quick.LIVE, Quick.SEARCH, Quick.CONFIG, Quick.LINE,
+            Quick.LOCAL, Quick.FAVORITE, Quick.PUSH, Quick.SETTING
     };
 
     private Listener listener;
@@ -51,7 +51,7 @@ public final class OwnHomeQuickRow extends LinearLayout {
         this.listener = listener;
     }
 
-    /** 按需配置快捷按钮（空参数回落默认四项），供站源主页复用历史 / 收藏 / 直播三项。 */
+    /** 按需配置快捷按钮（空参数回落默认 9 项），顺序与图标一一对应。 */
     public void setQuicks(Quick... quicks) {
         removeAllViews();
         Quick[] items = (quicks == null || quicks.length == 0) ? DEFAULT_QUICKS : quicks;
@@ -67,17 +67,23 @@ public final class OwnHomeQuickRow extends LinearLayout {
                 case SEARCH:
                     addButton("搜索", R.drawable.icon_search, quick);
                     break;
-                case PUSH:
-                    addButton("推送", R.drawable.icon_push, quick);
+                case CONFIG:
+                    addButton("配置", R.drawable.icon_config, quick);
+                    break;
+                case LINE:
+                    addButton("线路", R.drawable.icon_line, quick);
+                    break;
+                case LOCAL:
+                    addButton("本地", R.drawable.icon_local, quick);
                     break;
                 case FAVORITE:
                     addButton("收藏", R.drawable.icon_collect, quick);
                     break;
+                case PUSH:
+                    addButton("推送", R.drawable.icon_push, quick);
+                    break;
                 case SETTING:
                     addButton("设置", R.drawable.icon_setting, quick);
-                    break;
-                case TRANSFER:
-                    addButton("传输", R.drawable.icon_transfer, quick);
                     break;
                 default:
                     break;
@@ -110,12 +116,10 @@ public final class OwnHomeQuickRow extends LinearLayout {
         btn.setOrientation(HORIZONTAL);
         btn.setGravity(Gravity.CENTER_VERTICAL);
         btn.setBackgroundResource(R.drawable.shape_user_focus);
-        btn.setClipChildren(false);
-        btn.setClipToPadding(false);
         btn.setFocusable(true);
         btn.setFocusableInTouchMode(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, getResources().getDimensionPixelSize(R.dimen.vs_90));
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         lp.setMargins(getResources().getDimensionPixelSize(R.dimen.vs_5),
                 getResources().getDimensionPixelSize(R.dimen.vs_5),
                 getResources().getDimensionPixelSize(R.dimen.vs_5),
@@ -125,7 +129,7 @@ public final class OwnHomeQuickRow extends LinearLayout {
         btn.setPadding(pad, pad, pad, pad);
 
         ImageView icon = new ImageView(getContext());
-        int iconSize = getResources().getDimensionPixelSize(R.dimen.vs_50);
+        int iconSize = getResources().getDimensionPixelSize(R.dimen.vs_30);
         icon.setLayoutParams(new LinearLayout.LayoutParams(iconSize, iconSize));
         icon.setImageResource(iconRes);
         icon.setAlpha(0.75f);

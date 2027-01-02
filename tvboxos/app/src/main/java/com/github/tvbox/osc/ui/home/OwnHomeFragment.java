@@ -31,10 +31,10 @@ import com.github.tvbox.osc.ui.activity.CollectActivity;
 import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
 import com.github.tvbox.osc.ui.activity.LivePlayActivity;
+import com.github.tvbox.osc.ui.activity.LocalFileActivity;
 import com.github.tvbox.osc.ui.activity.PushActivity;
 import com.github.tvbox.osc.ui.activity.SearchActivity;
 import com.github.tvbox.osc.ui.activity.SettingActivity;
-import com.github.tvbox.osc.ui.activity.TransferActivity;
 import com.github.tvbox.osc.ui.dialog.GridFilterDialog;
 import com.github.tvbox.osc.ui.tv.widget.LoadMoreView;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
@@ -183,23 +183,25 @@ public final class OwnHomeFragment extends BaseLazyFragment {
                     case HISTORY:
                         target = HistoryActivity.class;
                         break;
+                    case LIVE:
+                        target = LivePlayActivity.class;
+                        break;
                     case SEARCH:
                         target = SearchActivity.class;
+                        break;
+                    case CONFIG:
+                    case LINE:
+                    case SETTING:
+                        target = SettingActivity.class;
+                        break;
+                    case LOCAL:
+                        target = SettingActivity.class;
                         break;
                     case FAVORITE:
                         target = CollectActivity.class;
                         break;
-                    case LIVE:
-                        target = LivePlayActivity.class;
-                        break;
                     case PUSH:
                         target = PushActivity.class;
-                        break;
-                    case SETTING:
-                        target = SettingActivity.class;
-                        break;
-                    case TRANSFER:
-                        target = TransferActivity.class;
                         break;
                     default:
                         break;
