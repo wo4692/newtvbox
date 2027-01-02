@@ -8,7 +8,8 @@ import java.util.List;
 /**
  * v3.1.4 TMDB 直搜结果（单次 {@code /search/multi} 的解析产物）。
  * <ul>
- *   <li>{@link #persons}：已过滤无关模糊命中、同 id 去重、有头像优先 + popularity 降序（同名不同 id 全部保留）；</li>
+ *   <li>{@link #persons}：已过滤无关模糊命中、同 id 去重、有头像优先 + popularity 降序
+ *       （同名不同 id 仅保留一条：有头像 / 信息完整 / popularity 优先，含别名兜底）；</li>
  *   <li>{@link #movies}/{@link #tvs}：按 media_type 分组（供 header 统计）；</li>
  *   <li>{@link #videos}：按 TMDB 返回顺序合并的影视列表（按 media_type+id 去重，网格展示用）。</li>
  * </ul>

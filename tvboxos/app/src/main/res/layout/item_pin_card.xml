@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- v3.1.40 搜索页统一卡片：与榜单卡 item_own_home_card 同展示体（海报 + 左上角标 + 底部片名条） -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
+    android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:background="@drawable/shape_user_focus"
     android:clipChildren="false"
@@ -11,10 +11,10 @@
     android:orientation="vertical"
     android:padding="@dimen/vs_1">
 
-    <!-- v3.1.40 M4：海报高度对齐搜索网格（与 item_tmdb_source_card 的 vs_240 一致），
+    <!-- 卡片尺寸与主页 item_own_home_card 对齐：214mm × 240mm，
          fitCenter 保住 2:3 比例不裁切；全出血 + 底部渐变叠字 + 左上类型角标的视觉不变 -->
     <FrameLayout
-        android:layout_width="match_parent"
+        android:layout_width="@dimen/vs_214"
         android:layout_height="@dimen/vs_240">
 
         <ImageView
@@ -57,7 +57,8 @@
                 android:ellipsize="end"
                 android:focusable="false"
                 android:gravity="center"
-                android:maxLines="1"
+                android:includeFontPadding="false"
+                android:maxLines="2"
                 android:paddingLeft="@dimen/vs_5"
                 android:paddingRight="@dimen/vs_5"
                 android:paddingTop="@dimen/vs_3"

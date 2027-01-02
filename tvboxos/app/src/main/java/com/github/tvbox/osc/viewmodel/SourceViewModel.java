@@ -1197,7 +1197,7 @@ public class SourceViewModel extends ViewModel {
         }
         int type = sourceBean.getType();
         // v3.1.19 N3：普通搜索（requestTag == "search"）且带唯一 token 时，用 token 作为 OkGo tag，
-        // 便于 LegacySourceSearchController 按 token 精确 cancelTag；其它入口（detail_fallback_search 等）
+        // 便于按 token 精确 cancelTag；其它入口（detail_fallback_search 等）
         // 以及无 token 的老调用方（searchToken 为空）维持原固定 tag 不变。
         String okTag = ("search".equals(requestTag) && !TextUtils.isEmpty(searchToken)) ? searchToken : requestTag;
         if (type == 3) {

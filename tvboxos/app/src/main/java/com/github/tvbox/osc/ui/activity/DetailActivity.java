@@ -122,7 +122,7 @@ public class DetailActivity extends BaseActivity {
     @Deprecated
     public static final String EXTRA_FROM_WORK_DETAIL = "fromWorkDetail";
     /**
-     * v3.1.19：只做「停留查看」——原「来自简介页右栏 / 原版源站搜索结果点击时置 true」语义。
+     * v3.1.19：只做「停留查看」——原「来自简介页右栏 / 源站结果点击时置 true」语义。
      *
      * @deprecated v3.1.40 起回归旧版小窗直出播放，本标记已无生产方且<b>只读忽略</b>
      * （老调用方仍可传，不崩），常量保留仅为兼容。

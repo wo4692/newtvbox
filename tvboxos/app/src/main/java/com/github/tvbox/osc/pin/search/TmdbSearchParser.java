@@ -20,8 +20,9 @@ import java.util.List;
  *
  * <p>规则：</p>
  * <ul>
- *   <li>影人：同 id 去重；v3.1.22 仅保留「结果名称归一化后包含关键字」的条目；排序：
- *       相关性降序 → 有头像优先 → popularity 降序 → id 升序，上限 12；</li>
+ *   <li>影人：同 id + 同名不同 id 一律只留一条（有头像 / 信息完整 / popularity 优先，含别名兜底）；
+ *       v3.1.22 仅保留「结果名称归一化后包含关键字」的条目；排序：
+ *       相关性降序 → 有头像优先 → 信息完整度 → popularity 降序 → id 升序，上限 12；</li>
  *   <li>影视：按 {@code mediaType + ":" + tmdbId} 去重（同条目跨类型不合并），同样严格包含关键字，
  *       相关性降序 → popularity 降序，上限 40；</li>
  *   <li>空 query 直接返回空结果。</li>
@@ -80,33 +81,38 @@ public final class TmdbSearchParser {
 
         List<Scored<TmdbPerson.Item>> scoredPersons = new ArrayList<>();
         LinkedHashMap<Long, Integer> personIndex = new LinkedHashMap<>();
+        LinkedHashMap<String, Integer> personNameIndex = new LinkedHashMap<>();
         if (raw.persons != null) {
             for (TmdbPerson.Item item : raw.persons) {
                 if (item == null || item.id <= 0) continue;
                 int score = scoreOf(qNorm, item.name, item.originalName, item.enName);
                 if (score <= 0) continue;
                 Scored<TmdbPerson.Item> next = new Scored<TmdbPerson.Item>(item, score);
-                Integer idx = personIndex.get(item.id);
+                String key = personNameKey(item);
+                Integer byId = personIndex.get(item.id);
+                Integer byName = key.isEmpty() ? null : personNameIndex.get(key);
+                Integer idx = byId != null ? byId : byName;
                 if (idx == null) {
-                    personIndex.put(item.id, scoredPersons.size());
-                    scoredPersons.add(next);
-                } else if (betterPerson(next, scoredPersons.get(idx.intValue()))) {
-                    // 同 id 只保留一条且放在首次出现位置，同 key 内择分数更高/信息更完整者
-                    scoredPersons.set(idx.intValue(), next);
+                    // 主键不同但存在「同名/别名 + 一方无头像」冲突时，冲突即同名低质占位，按择优口径处理
+                    idx = Integer.valueOf(aliasConflictIndex(scoredPersons, item));
                 }
+                if (idx == null || idx.intValue() < 0) {
+                    int pos = scoredPersons.size();
+                    personIndex.put(item.id, pos);
+                    if (!key.isEmpty()) personNameIndex.put(key, pos);
+                    scoredPersons.add(next);
+                } else if (betterPersonForSameSlot(item, scoredPersons.get(idx.intValue()).value)) {
+                    // 同 id / 同主名 / 别名冲突只保留一条且放在首次出现位置，槽位内按有头像硬优先择优
+                    scoredPersons.set(idx.intValue(), next);
+                    rebuildPersonIndex(scoredPersons, personIndex, personNameIndex);
+                }
+                // 候选不优于已保留条目：直接丢弃（低质无头像占位不再重复出现）
             }
         }
         Collections.sort(scoredPersons, new Comparator<Scored<TmdbPerson.Item>>() {
             @Override
             public int compare(Scored<TmdbPerson.Item> a, Scored<TmdbPerson.Item> b) {
-                if (a.score != b.score) return b.score - a.score;
-                boolean pa = !TextUtils.isEmpty(a.value.profilePath);
-                boolean pb = !TextUtils.isEmpty(b.value.profilePath);
-                if (pa != pb) return pa ? -1 : 1;
-                if (a.value.popularity != b.value.popularity) {
-                    return a.value.popularity > b.value.popularity ? -1 : 1;
-                }
-                return a.value.id < b.value.id ? -1 : (a.value.id == b.value.id ? 0 : 1);
+                return comparePerson(a, b);
             }
         });
         // 有头像优先裁剪（仅在超过上限时生效，避免把严格包含的相关影人误裁）
@@ -146,8 +152,10 @@ public final class TmdbSearchParser {
             @Override
             public int compare(Scored<TmdbVideoItem> a, Scored<TmdbVideoItem> b) {
                 if (a.score != b.score) return b.score - a.score;
-                if (a.value.popularity != b.value.popularity) {
-                    return a.value.popularity > b.value.popularity ? -1 : 1;
+                double pa = Double.isNaN(a.value.popularity) ? 0d : a.value.popularity;
+                double pb = Double.isNaN(b.value.popularity) ? 0d : b.value.popularity;
+                if (pa != pb) {
+                    return pa > pb ? -1 : 1;
                 }
                 return a.value.tmdbId < b.value.tmdbId ? -1 : (a.value.tmdbId == b.value.tmdbId ? 0 : 1);
             }
@@ -177,9 +185,129 @@ public final class TmdbSearchParser {
         return completenessOf(a.value) > completenessOf(b.value);
     }
 
-    private static boolean betterPerson(Scored<TmdbPerson.Item> a, Scored<TmdbPerson.Item> b) {
-        if (a.score != b.score) return a.score > b.score;
-        return personCompleteness(a.value) > personCompleteness(b.value);
+    /** 同名/别名冲突槽位内的择优：profilePath 非空硬优先 → 信息完整度 → popularity → id。
+     *  score 只用于不同名字条目的展示排序，不得让无头像占位凭次字段高分顶掉有头像条目。 */
+    private static boolean betterPersonForSameSlot(TmdbPerson.Item candidate, TmdbPerson.Item kept) {
+        return betterPersonItem(candidate, kept) < 0;
+    }
+
+    /** 影人展示排序：score → profilePath 非空硬优先 → 信息完整度 → popularity 降序 → id 升序稳定。 */
+    private static int comparePerson(Scored<TmdbPerson.Item> a, Scored<TmdbPerson.Item> b) {
+        if (a.score != b.score) return b.score - a.score;
+        return betterPersonItem(a.value, b.value);
+    }
+
+    /** 无 score 的影人择优（同名槽位内与 finalDedupe 共用），口径与 comparePerson 后段一致。 */
+    private static int betterPersonItem(TmdbPerson.Item a, TmdbPerson.Item b) {
+        boolean pa = !TextUtils.isEmpty(a.profilePath);
+        boolean pb = !TextUtils.isEmpty(b.profilePath);
+        if (pa != pb) return pa ? -1 : 1;
+        int ca = personCompleteness(a), cb = personCompleteness(b);
+        if (ca != cb) return cb - ca;
+        double popA = Double.isNaN(a.popularity) ? 0d : a.popularity;
+        double popB = Double.isNaN(b.popularity) ? 0d : b.popularity;
+        if (popA != popB) return popA > popB ? -1 : 1;
+        return a.id < b.id ? -1 : (a.id == b.id ? 0 : 1);
+    }
+
+    /** 影人主名归一化键（name → enName → originalName）。 */
+    private static String personNameKey(TmdbPerson.Item p) {
+        return PinText.norm(p == null ? "" : p.pickName());
+    }
+
+    /** 替换槽位后全量重建 id / 主名索引，避免旧键残留或误删其它槽位的映射。 */
+    private static void rebuildPersonIndex(List<Scored<TmdbPerson.Item>> scored,
+                                           LinkedHashMap<Long, Integer> personIndex,
+                                           LinkedHashMap<String, Integer> personNameIndex) {
+        personIndex.clear();
+        personNameIndex.clear();
+        for (int i = 0; i < scored.size(); i++) {
+            TmdbPerson.Item p = scored.get(i).value;
+            personIndex.put(p.id, Integer.valueOf(i));
+            String key = personNameKey(p);
+            if (!key.isEmpty() && !personNameIndex.containsKey(key)) {
+                personNameIndex.put(key, Integer.valueOf(i));
+            }
+        }
+    }
+
+    /** 替换槽位后全量重建终检去重的 id / 主名索引（与 finalizeMulti 同口径）。 */
+    private static void rebuildPersonIndexPlain(List<TmdbPerson.Item> persons,
+                                                LinkedHashMap<Long, Integer> seen,
+                                                LinkedHashMap<String, Integer> seenNames) {
+        seen.clear();
+        seenNames.clear();
+        for (int i = 0; i < persons.size(); i++) {
+            TmdbPerson.Item p = persons.get(i);
+            seen.put(p.id, Integer.valueOf(i));
+            String key = personNameKey(p);
+            if (!key.isEmpty() && !seenNames.containsKey(key)) {
+                seenNames.put(key, Integer.valueOf(i));
+            }
+        }
+    }
+
+    /**
+     * 别名兜底：候选无头像，且其 name/originalName/enName 任一归一化值与已保留条目任一归一化名相交
+     * → 判为同名低质占位。两侧主名（name）归一化值均非空且不同时，须有代表作交集或相同部门
+     * （均非空）才判冲突，避免「有头像 John Smith」与「无头像 张三(enName=John Smith)」误合并。
+     */
+    private static boolean aliasConflict(TmdbPerson.Item kept, TmdbPerson.Item candidate) {
+        if (kept == null || candidate == null || !TextUtils.isEmpty(candidate.profilePath)) return false;
+        String keptMain = PinText.norm(kept.name);
+        String candMain = PinText.norm(candidate.name);
+        if (!keptMain.isEmpty() && !candMain.isEmpty() && !keptMain.equals(candMain)
+                && !sharesKnownForOrDepartment(kept, candidate)) {
+            return false;
+        }
+        String[] keptNames = {kept.name, kept.enName, kept.originalName};
+        String[] candNames = {candidate.name, candidate.enName, candidate.originalName};
+        for (String k : keptNames) {
+            String nk = PinText.norm(k);
+            if (nk.isEmpty()) continue;
+            for (String c : candNames) {
+                if (nk.equals(PinText.norm(c))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 主名不同时的交叉校验：代表作有交集，或 knownForDepartment 非空且相等。 */
+    private static boolean sharesKnownForOrDepartment(TmdbPerson.Item a, TmdbPerson.Item b) {
+        String da = PinText.norm(a.knownForDepartment);
+        String db = PinText.norm(b.knownForDepartment);
+        if (!da.isEmpty() && da.equals(db)) return true;
+        if (a.knownFor == null || b.knownFor == null) return false;
+        for (String ka : a.knownFor) {
+            String na = PinText.norm(ka);
+            if (na.isEmpty()) continue;
+            for (String kb : b.knownFor) {
+                if (na.equals(PinText.norm(kb))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 在已打分影人列表中查找与 candidate 存在同名低质占位冲突的条目下标（无则 -1）。 */
+    private static int aliasConflictIndex(List<Scored<TmdbPerson.Item>> scored, TmdbPerson.Item candidate) {
+        if (scored == null || candidate == null) return -1;
+        for (int i = 0; i < scored.size(); i++) {
+            TmdbPerson.Item other = scored.get(i).value;
+            if (other == null || other.id == candidate.id) continue;
+            if (aliasConflict(other, candidate) || aliasConflict(candidate, other)) return i;
+        }
+        return -1;
+    }
+
+    /** 在已去重影人列表中查找与 candidate 存在同名低质占位冲突的条目下标（无则 -1）。 */
+    private static int aliasConflictIndexPlain(List<TmdbPerson.Item> persons, TmdbPerson.Item candidate) {
+        if (persons == null || candidate == null) return -1;
+        for (int i = 0; i < persons.size(); i++) {
+            TmdbPerson.Item other = persons.get(i);
+            if (other == null || other.id == candidate.id) continue;
+            if (aliasConflict(other, candidate) || aliasConflict(candidate, other)) return i;
+        }
+        return -1;
     }
 
     private static int completenessOf(TmdbVideoItem v) {
@@ -209,7 +337,8 @@ public final class TmdbSearchParser {
 
     /**
      * 终检去重（不排序、不按片名去重、不跨不同 tmdbId 合并翻拍版）：
-     * 影人按 {@code id}、影视按 {@code mediaType + ":" + tmdbId}，同 key 只保留一条且
+     * 影人按 {@code id + 主名 + 低质别名兜底} 去重（同名不同 id 一律只留一条，有头像 / 信息完整 /
+     * popularity 优先），影视按 {@code mediaType + ":" + tmdbId}，同 key 只保留一条且
      * <b>放在该 key 首次出现的位置</b>（同 key 内择信息更完整者）；随后按去重后的 videos 重建 movies/tvs。
      * 供阶段2合并与季富化后调用，补齐跨阶段/改写后的漏检。
      */
@@ -218,14 +347,23 @@ public final class TmdbSearchParser {
         if (result.persons != null) {
             List<TmdbPerson.Item> persons = new ArrayList<TmdbPerson.Item>();
             LinkedHashMap<Long, Integer> seen = new LinkedHashMap<Long, Integer>();
+            LinkedHashMap<String, Integer> seenNames = new LinkedHashMap<String, Integer>();
             for (TmdbPerson.Item p : result.persons) {
                 if (p == null || p.id <= 0) continue;
+                String key = personNameKey(p);
                 Integer idx = seen.get(p.id);
-                if (idx == null) {
-                    seen.put(p.id, persons.size());
+                if (idx == null && !key.isEmpty()) idx = seenNames.get(key);
+                if (idx == null || idx.intValue() < 0) {
+                    idx = Integer.valueOf(aliasConflictIndexPlain(persons, p));
+                }
+                if (idx == null || idx.intValue() < 0) {
+                    int pos = persons.size();
+                    seen.put(p.id, pos);
+                    if (!key.isEmpty()) seenNames.put(key, pos);
                     persons.add(p);
-                } else if (personCompleteness(p) > personCompleteness(persons.get(idx.intValue()))) {
+                } else if (betterPersonForSameSlot(p, persons.get(idx.intValue()))) {
                     persons.set(idx.intValue(), p);
+                    rebuildPersonIndexPlain(persons, seen, seenNames);
                 }
             }
             result.persons = persons;
