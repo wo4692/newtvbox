@@ -43,10 +43,10 @@ import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.ui.activity.CollectActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
 import com.github.tvbox.osc.ui.activity.LivePlayActivity;
-import com.github.tvbox.osc.ui.activity.LocalFileActivity;
 import com.github.tvbox.osc.ui.activity.PushActivity;
 import com.github.tvbox.osc.ui.activity.SearchActivity;
 import com.github.tvbox.osc.ui.activity.SettingActivity;
+import com.github.tvbox.osc.ui.activity.TransferActivity;
 import com.github.tvbox.osc.ui.adapter.HomePageAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
@@ -56,6 +56,7 @@ import com.github.tvbox.osc.ui.home.OwnHomeQuickRow;
 import com.github.tvbox.osc.ui.home.OwnHomeMode;
 import com.github.tvbox.osc.ui.home.HomeModeController;
 import com.github.tvbox.osc.ui.home.OwnHomeNavAdapter;
+import com.github.tvbox.osc.ui.home.QuickConfigHelper;
 import com.github.tvbox.osc.ui.tv.widget.DefaultTransformer;
 import com.github.tvbox.osc.ui.tv.widget.FixedSpeedScroller;
 import com.github.tvbox.osc.ui.tv.widget.NoScrollViewPager;
@@ -64,12 +65,9 @@ import com.github.tvbox.osc.ui.unlock.HiddenEntryPolicy;
 import com.github.tvbox.osc.ui.unlock.HomeUnlockController;
 import com.github.tvbox.osc.util.AppManager;
 import com.github.tvbox.osc.util.DefaultConfig;
-import com.github.tvbox.osc.util.FastClickCheckUtil;
-import com.github.tvbox.osc.util.FileUtils;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.LOG;
-import com.github.tvbox.osc.util.MD5;
 import com.github.tvbox.osc.util.SourceManager;
 import com.github.tvbox.osc.util.focus.FocusCoordinator;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
@@ -82,7 +80,6 @@ import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
-import java.io.File;
 import java.lang.reflect.Field;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -229,37 +226,35 @@ public class HomeActivity extends BaseActivity {
         this.sourceQuickRow.setNextFocusUp(R.id.mGridView);
         this.sourceQuickRow.setNextFocusDown(R.id.mGridView);
         this.sourceQuickRow.setListener(quick -> {
-            if (isActivityUnavailable()) return;
-            Class<?> target = null;
-            if (quick == null) return;
+            if (isActivityUnavailable() || quick == null) return;
             switch (quick) {
                 case HISTORY:
-                    target = HistoryActivity.class;
+                    startActivity(new Intent(mContext, HistoryActivity.class));
                     break;
                 case LIVE:
-                    target = LivePlayActivity.class;
+                    startActivity(new Intent(mContext, LivePlayActivity.class));
                     break;
                 case SEARCH:
-                    target = SearchActivity.class;
+                    startActivity(new Intent(mContext, SearchActivity.class));
                     break;
                 case CONFIG:
-                case LINE:
-                case SETTING:
-                    target = SettingActivity.class;
+                    QuickConfigHelper.showApiDialog(this);
                     break;
                 case LOCAL:
-                    target = SettingActivity.class;
+                    startActivity(new Intent(mContext, TransferActivity.class));
                     break;
                 case FAVORITE:
-                    target = CollectActivity.class;
+                    startActivity(new Intent(mContext, CollectActivity.class));
                     break;
                 case PUSH:
-                    target = PushActivity.class;
+                    startActivity(new Intent(mContext, PushActivity.class));
+                    break;
+                case SETTING:
+                    startActivity(new Intent(mContext, SettingActivity.class));
                     break;
                 default:
                     break;
             }
-            if (target != null) startActivity(new Intent(mContext, target));
         });
         this.navAdapter = new OwnHomeNavAdapter();
         this.mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 0, false));
@@ -380,7 +375,7 @@ public class HomeActivity extends BaseActivity {
 
     /**
      * 动态标题「片单 | 当前配置线路名」：只读已持久化的配置名，不入库也不写死任何 URL / 端口；
-     * 未配置或读不到名称时回落 {@code own_home_title}（片单 | NEWTVBOX）。
+     * 未配置或读不到名称时回落 {@code own_home_title}（片单 | New TVbox）。
      */
     private String currentHomeTitle() {
         String fallback = getString(R.string.own_home_title);
@@ -413,7 +408,7 @@ public class HomeActivity extends BaseActivity {
         return low.startsWith("http://") || low.startsWith("https://");
     }
 
-    /** 由 HiddenEntryPolicy 调用：隐藏配置机制已撤销，无条件恢复基线标题与单击清缓存 / 长按进设置。 */
+    /** 由 HiddenEntryPolicy 调用：隐藏配置机制已撤销，无条件恢复基线标题与长按进设置。 */
     public void applyHiddenHomeState() {
         applySourceQuickRow();
         if (tvName == null) return;
@@ -425,35 +420,6 @@ public class HomeActivity extends BaseActivity {
         tvName.setText(currentHomeTitle());
         tvName.setFocusable(false);
         tvName.setFocusableInTouchMode(false);
-        // 基线单击清缓存 / 长按进设置：标题不可聚焦，原生单击不受两步确认影响
-        tvName.setOnClickListener(v -> {
-            FastClickCheckUtil.check(v);
-            SourceBean home = ApiConfig.get().getHomeSourceBean();
-            String spider = ApiConfig.get().getSpider();
-            if (home != null && spider != null && !spider.isEmpty()) {
-                String jar = home.getJar() == null ? "" : home.getJar();
-                String jarUrl = !jar.isEmpty() ? jar : spider;
-                String jarSource = jarUrl.split(";md5;")[0];
-                File cspCacheDir = new File(FileUtils.getFilePath() + "/csp/" + MD5.string2MD5(jarSource) + ".jar");
-                File jarCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarSource) + ".jar");
-                File jarFullCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarUrl) + ".jar");
-                Toast.makeText(mContext, "缓存已清除", Toast.LENGTH_LONG).show();
-                new Thread(() -> {
-                    try {
-                        FileUtils.deleteFile(cspCacheDir);
-                        FileUtils.deleteFile(jarCacheDir);
-                        FileUtils.deleteFile(jarFullCacheDir);
-                        FileUtils.clearSpiderCacheFiles();
-                        ApiConfig.get().clearSpiderCache();
-                        refreshHome();
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                    }
-                }).start();
-            } else {
-                jumpActivity(SettingActivity.class);
-            }
-        });
         tvName.setOnLongClickListener(v -> {
             jumpActivity(SettingActivity.class);
             return true;
@@ -500,7 +466,7 @@ public class HomeActivity extends BaseActivity {
                 clearHomePages();
                 updateSortData(newSortData);
                 initLegacyViewPager(absXml);
-                // 审查 #5：降级/站源模式只切内容区，不覆盖「片单 | NEWTVBOX」标题与 8 连击视觉入口
+                // 审查 #5：降级/站源模式只切内容区，不覆盖动态「片单 | 线路名」标题
                 if (manualSource && homeModeController != null) homeModeController.onSourceModeEnter();
                 applySourceQuickRow();
             }
@@ -916,7 +882,10 @@ public class HomeActivity extends BaseActivity {
         if (event.type == RefreshEvent.TYPE_FILTER_CHANGE) {
             if (currentView != null) showFilterIcon((int) event.obj);
         } else if (event.type == RefreshEvent.TYPE_HOME_SOURCE_CHANGE) {
-            refreshHome(false);
+            // 换源即时生效：仅用户偏好=站源主页时强制重拉分类；自有片单偏好保留 forceReload，不推翻用户主页模式
+            boolean forceSourceSort = homeModeController != null
+                    && homeModeController.getSavedMode() == HawkConfig.HOME_MODE_SOURCE;
+            refreshHome(false, forceSourceSort);
         } else if (event.type == RefreshEvent.TYPE_HOME_MODE_CHANGE) {
             if (homeModeController != null && event.obj instanceof Integer) {
                 homeModeController.applyMode((Integer) event.obj);
@@ -1154,11 +1123,16 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void refreshHome(final boolean restart) {
+        refreshHome(restart, false);
+    }
+
+    /** forceSourceSort 仅在偏好=站源主页且由 TYPE_HOME_SOURCE_CHANGE 触发时置位，强制重拉当前站源分类。 */
+    private void refreshHome(final boolean restart, final boolean forceSourceSort) {
         if (Thread.currentThread() != android.os.Looper.getMainLooper().getThread()) {
             mHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    refreshHome(restart);
+                    refreshHome(restart, forceSourceSort);
                 }
             });
             return;
@@ -1173,7 +1147,16 @@ public class HomeActivity extends BaseActivity {
             startActivity(intent);
             return;
         }
-        if (!ownHomeFallback && !isManualSourceMode()
+        SourceBean home = ApiConfig.get().getHomeSourceBean();
+        boolean validHomeKey = home != null && !TextUtils.isEmpty(home.getKey());
+        boolean force = forceSourceSort && validHomeKey;
+        if (force) {
+            // 先取消在途分类请求，避免残留 sortResult 回灌，再清降级标记并置位站源态
+            cancelPendingSort();
+            ownHomeFallback = false;
+            if (homeModeController != null) homeModeController.onSourceModeEnter();
+        }
+        if (!force && !ownHomeFallback && !isManualSourceMode()
                 && sortFocused >= 0 && sortFocused < fragments.size()) {
             BaseLazyFragment fragment = fragments.get(sortFocused);
             if (fragment instanceof OwnHomeFragment) {
@@ -1181,8 +1164,7 @@ public class HomeActivity extends BaseActivity {
             }
             return;
         }
-        SourceBean home = ApiConfig.get().getHomeSourceBean();
-        if (home != null && !TextUtils.isEmpty(home.getKey())) {
+        if (validHomeKey) {
             loadingSourceKey = home.getKey();
             homeSortLoading = true;
             skipNextUpdate = false;

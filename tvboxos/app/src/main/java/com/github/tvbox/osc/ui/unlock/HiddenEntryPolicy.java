@@ -33,7 +33,7 @@ public final class HiddenEntryPolicy {
     private static final int[] SETTING_LEAVES = {
             R.id.llApi, R.id.llApiRightGroup, R.id.llNewTvboxEntry,
             R.id.llHomeMode, R.id.llHomeApi, R.id.tvHomeLive, R.id.llSourceManage,
-            R.id.llHomeRec, R.id.llHomeRecStyle, R.id.llSearchView,
+            R.id.llHomeRecStyle, R.id.llSearchView,
             R.id.llPlay, R.id.llMediaCodec, R.id.m3u8Ad,
             R.id.danmuOpen, R.id.danmuApi, R.id.llRender,
             R.id.autoSwitchLine, R.id.llDns,

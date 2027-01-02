@@ -11,6 +11,7 @@ import com.github.tvbox.osc.util.SeasonTitle;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -35,6 +36,11 @@ import java.util.regex.Pattern;
  * 与权威年份差 &gt;1 直接排除（如「完美无瑕2007」「(2007)」「2007版」不得混入 1999 右栏），
  * 片名自带的合法年份（如「2007太空之旅」「2001太空漫游」「大话西游之2007」「1984」）不误杀；
  * 带季场景豁免不变。</p>
+ *
+ * <p>v3.1.55：无季守卫仅识别结构化续集标记（尾端独立 1-2 位数字、第N部不含第1部、第N季、
+ * part N、续集、NFKC 后独立罗马数字 ii~viii，以及查询后分隔符副标题）；先剥离画质/规格词与
+ * 4 位年份再判定，避免误杀「阿凡达3D」「星际穿越HDR10」「碟中谍1996」「碟中谍第1部」。
+ * 查询显式带续集号时只放行同号续集，不对查询中任意数字 2-9 关闸。</p>
  */
 public final class PinTitleMatch {
 
@@ -51,6 +57,26 @@ public final class PinTitleMatch {
     private static final Pattern VERSION_YEAR = Pattern.compile(
             "(?:(?<=[(（\\[【·\\-—\\s])|^)((?:19|20)\\d{2})(?=[)）\\]】\\s·\\-—]|版|$)"
                     + "|(?<=[^\\d之])((?:19|20)\\d{2})(?=版|$)");
+
+    /** 画质/规格词：判续集前先剥离，避免「3D」「HDR10」中的数字被当成续集号。 */
+    private static final Pattern QUALITY_SPEC = Pattern.compile(
+            "(?i)(?:3d|hdr\\d*|4k|2k|sd|uhd|imax|杜比|蓝光)");
+    /** 4 位年份（如「碟中谍1996」「2001太空漫游」）不属于续集号。 */
+    private static final Pattern YEAR_FOUR = Pattern.compile("(?:19|20)\\d{2}");
+
+    /** 结构化续集标记：尾端独立 1-2 位数字（2-9 / 10-19）。 */
+    private static final Pattern TAIL_SEQUEL_NUMBER = Pattern.compile("(?<!\\d)(?:[2-9]|1\\d)(?!\\d)$");
+    /** 第N部：不含「第1部 / 第一部」（本部不是续集）。 */
+    private static final Pattern CN_PART_SEQUEL = Pattern.compile("第(?:[二三四五六七八九十]|[2-9]|1\\d)+部");
+    /** 第N季（第2季及以后）。 */
+    private static final Pattern CN_SEASON_SEQUEL = Pattern.compile("第[2-9]季");
+    /** part N。 */
+    private static final Pattern PART_SEQUEL = Pattern.compile("(?i)part\\s*(\\d+)");
+    /** NFKC 后的独立罗马数字 ii~viii（「Ⅱ」已归一为「ii」）。 */
+    private static final Pattern ROMAN_SEQUEL = Pattern.compile(
+            "(?<![a-z])(ii|iii|iv|v|vi|vii|viii)(?![a-z])", Pattern.CASE_INSENSITIVE);
+    /** 查询后紧跟分隔符的副标题（如「碟中谍：最终清算」）。 */
+    private static final Pattern SUBTITLE_SEPARATOR = Pattern.compile("^[:：\\-—·\\s]+");
 
     private PinTitleMatch() {
     }
@@ -127,6 +153,7 @@ public final class PinTitleMatch {
             }
             String t = FilterEngine.normalizeTitle(v.name);
             if (t.length() == 0) continue;
+            if (!seasonGuard && sequelGuardExcludes(query, v.name, q, t)) continue;
             int score = matchScore(q, t, queryDerivative);
             if (seasonQuery && score < 6) score = 6;
             if (score <= 0) continue;
@@ -186,6 +213,139 @@ public final class PinTitleMatch {
     private static String mediaTypeOfType(String type) {
         String ch = PinText.channelFromType(type);
         return mediaTypeOfWorkType(ch);
+    }
+
+    /** 归一化后先剥离画质/规格词与 4 位年份，再判续集。 */
+    private static String stripSpecAndYear(String normTitle) {
+        if (normTitle == null || normTitle.isEmpty()) return "";
+        String withoutSpec = QUALITY_SPEC.matcher(normTitle).replaceAll("");
+        return YEAR_FOUR.matcher(withoutSpec).replaceAll("");
+    }
+
+    /**
+     * 提取结构化续集号：-1 = 无结构化续集标记；0 = 含「续集」但无数字；&gt;0 = 续集号。
+     * 不对查询中任意 2-9 数字关闸（如「2001太空漫游」的年份数字不会触发）。
+     */
+    private static int sequelNumber(String normTitle) {
+        String s = stripSpecAndYear(normTitle);
+        if (s.isEmpty()) return -1;
+        int num = -1;
+        Matcher roman = ROMAN_SEQUEL.matcher(s);
+        if (roman.find()) num = romanValue(roman.group(1));
+        Matcher part = PART_SEQUEL.matcher(s);
+        if (part.find()) {
+            try {
+                num = Integer.parseInt(part.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Matcher cnPart = CN_PART_SEQUEL.matcher(s);
+        if (cnPart.find()) {
+            String partText = cnPart.group();
+            int n = cnNumber(partText.substring(1, partText.length() - 1));
+            if (n > 0) num = n;
+        }
+        Matcher cnSeason = CN_SEASON_SEQUEL.matcher(s);
+        if (cnSeason.find()) {
+            num = Integer.parseInt(String.valueOf(cnSeason.group().charAt(1)));
+        }
+        Matcher tail = TAIL_SEQUEL_NUMBER.matcher(s);
+        if (tail.find()) {
+            try {
+                int n = Integer.parseInt(tail.group());
+                if (num < 0) num = n;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (s.contains("续集")) return num >= 0 ? num : 0;
+        return num;
+    }
+
+    private static int romanValue(String roman) {
+        String r = roman.toLowerCase(Locale.ROOT);
+        if (r.equals("ii")) return 2;
+        if (r.equals("iii")) return 3;
+        if (r.equals("iv")) return 4;
+        if (r.equals("v")) return 5;
+        if (r.equals("vi")) return 6;
+        if (r.equals("vii")) return 7;
+        if (r.equals("viii")) return 8;
+        return -1;
+    }
+
+    private static int cnNumber(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        char first = s.charAt(0);
+        if (first >= '0' && first <= '9') {
+            try {
+                return Integer.parseInt(s);
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        }
+        int total = 0;
+        int digit = 0;
+        for (int i = 0; i < s.length(); i++) {
+            int v = cnDigit(s.charAt(i));
+            if (v < 0) return 0;
+            if (v == 10) {
+                total += (digit == 0 ? 1 : digit) * 10;
+                digit = 0;
+            } else {
+                digit = v;
+            }
+        }
+        return total + digit;
+    }
+
+    private static int cnDigit(char c) {
+        switch (c) {
+            case '二': return 2;
+            case '三': return 3;
+            case '四': return 4;
+            case '五': return 5;
+            case '六': return 6;
+            case '七': return 7;
+            case '八': return 8;
+            case '九': return 9;
+            case '十': return 10;
+            default: return -1;
+        }
+    }
+
+    /** 查询为普通片名时，候选在查询余串中出现结构化续集标记即排除。 */
+    private static boolean hasSequelInTail(String qClean, String tClean) {
+        int idx = tClean.indexOf(qClean);
+        if (idx < 0) return false;
+        String tail = tClean.substring(idx + qClean.length());
+        return !tail.isEmpty() && sequelNumber(tail) >= 0;
+    }
+
+    /** 查询后紧跟分隔符且带非年份、非画质副标题（如「碟中谍：最终清算」）视为续集变体。 */
+    private static boolean hasSequelSubtitle(String rawQuery, String rawName) {
+        if (rawQuery == null || rawName == null) return false;
+        String q = rawQuery.trim();
+        String t = rawName.trim();
+        if (q.isEmpty() || t.length() <= q.length()) return false;
+        if (!t.regionMatches(true, 0, q, 0, q.length())) return false;
+        String rest = t.substring(q.length());
+        Matcher sep = SUBTITLE_SEPARATOR.matcher(rest);
+        if (!sep.find()) return false;
+        String subtitle = rest.substring(sep.end()).trim();
+        return !stripSpecAndYear(FilterEngine.normalizeTitle(subtitle)).isEmpty();
+    }
+
+    /**
+     * 无季续集守卫：查询显式带续集号时仅放行同号续集（不整体关闭守卫）；
+     * 普通片名查询则排除余串中的结构化续集与分隔符副标题。
+     */
+    private static boolean sequelGuardExcludes(String rawQuery, String rawName,
+                                               String normQuery, String normName) {
+        int qSeq = sequelNumber(normQuery);
+        int tSeq = sequelNumber(normName);
+        if (qSeq >= 0) return tSeq != qSeq;
+        return hasSequelInTail(stripSpecAndYear(normQuery), stripSpecAndYear(normName))
+                || hasSequelSubtitle(rawQuery, rawName);
     }
 
     private static int matchScore(String q, String t, boolean queryDerivative) {

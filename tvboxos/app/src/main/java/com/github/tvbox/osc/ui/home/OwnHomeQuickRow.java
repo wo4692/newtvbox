@@ -12,13 +12,13 @@ import androidx.annotation.Nullable;
 import com.github.tvbox.osc.R;
 
 /**
- * 首页快捷行：默认按用户实拍图展示 9 项「历史 / 直播 / 搜索 / 配置 / 线路 / 本地 / 收藏 / 推送 / 设置」。
+ * 首页快捷行：默认按用户实拍图展示 8 项「直播 / 搜索 / 历史 / 收藏 / 配置 / 本地 / 推送 / 设置」。
  * 直播仅跳转 {@code LivePlayActivity}，不内置任何直播源地址。
  */
 public final class OwnHomeQuickRow extends LinearLayout {
 
     public enum Quick {
-        HISTORY, LIVE, SEARCH, CONFIG, LINE, LOCAL, FAVORITE, PUSH, SETTING
+        HISTORY, LIVE, SEARCH, CONFIG, LOCAL, FAVORITE, PUSH, SETTING
     }
 
     public interface Listener {
@@ -26,8 +26,8 @@ public final class OwnHomeQuickRow extends LinearLayout {
     }
 
     private static final Quick[] DEFAULT_QUICKS = {
-            Quick.HISTORY, Quick.LIVE, Quick.SEARCH, Quick.CONFIG, Quick.LINE,
-            Quick.LOCAL, Quick.FAVORITE, Quick.PUSH, Quick.SETTING
+            Quick.LIVE, Quick.SEARCH, Quick.HISTORY, Quick.FAVORITE,
+            Quick.CONFIG, Quick.LOCAL, Quick.PUSH, Quick.SETTING
     };
 
     private Listener listener;
@@ -51,7 +51,7 @@ public final class OwnHomeQuickRow extends LinearLayout {
         this.listener = listener;
     }
 
-    /** 按需配置快捷按钮（空参数回落默认 9 项），顺序与图标一一对应。 */
+    /** 按需配置快捷按钮（空参数回落默认 8 项），顺序与图标一一对应。 */
     public void setQuicks(Quick... quicks) {
         removeAllViews();
         Quick[] items = (quicks == null || quicks.length == 0) ? DEFAULT_QUICKS : quicks;
@@ -69,9 +69,6 @@ public final class OwnHomeQuickRow extends LinearLayout {
                     break;
                 case CONFIG:
                     addButton("配置", R.drawable.icon_config, quick);
-                    break;
-                case LINE:
-                    addButton("线路", R.drawable.icon_line, quick);
                     break;
                 case LOCAL:
                     addButton("本地", R.drawable.icon_local, quick);

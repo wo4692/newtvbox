@@ -1920,9 +1920,7 @@ public class WorkDetailActivity extends BaseActivity {
         boolean noPlaybackConfig = channelTotal <= 0
                 && TextUtils.isEmpty(ApiConfig.get().getSpider());
         if (channelTotal <= 0) {
-            tip = noPlaybackConfig
-                    ? getString(R.string.own_no_source_tip)
-                    : "尚无已启用的频道\n请先在「设置 - 频道管理」中启用数据源";
+            tip = "该影片暂无可用播放源\n可在「设置 - 频道管理」中配置数据源";
         } else if (TextUtils.isEmpty(matchedTitle)) {
             tip = "缺少影片名称，无法匹配播放源";
         } else if (timedOut) {

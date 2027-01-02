@@ -31,10 +31,10 @@ import com.github.tvbox.osc.ui.activity.CollectActivity;
 import com.github.tvbox.osc.ui.activity.FastSearchActivity;
 import com.github.tvbox.osc.ui.activity.HistoryActivity;
 import com.github.tvbox.osc.ui.activity.LivePlayActivity;
-import com.github.tvbox.osc.ui.activity.LocalFileActivity;
 import com.github.tvbox.osc.ui.activity.PushActivity;
 import com.github.tvbox.osc.ui.activity.SearchActivity;
 import com.github.tvbox.osc.ui.activity.SettingActivity;
+import com.github.tvbox.osc.ui.activity.TransferActivity;
 import com.github.tvbox.osc.ui.dialog.GridFilterDialog;
 import com.github.tvbox.osc.ui.tv.widget.LoadMoreView;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
@@ -177,36 +177,35 @@ public final class OwnHomeFragment extends BaseLazyFragment {
             quickRow.setNextFocusUp(R.id.mGridView);
             quickRow.setNextFocusDown(R.id.ownGridView);
             quickRow.setListener(quick -> {
-                if (!isAdded() || mActivity == null || mActivity.isFinishing()) return;
-                Class<?> target = null;
+                if (!isAdded() || mActivity == null || mActivity.isFinishing() || quick == null) return;
                 switch (quick) {
                     case HISTORY:
-                        target = HistoryActivity.class;
+                        startActivity(new Intent(mContext, HistoryActivity.class));
                         break;
                     case LIVE:
-                        target = LivePlayActivity.class;
+                        startActivity(new Intent(mContext, LivePlayActivity.class));
                         break;
                     case SEARCH:
-                        target = SearchActivity.class;
+                        startActivity(new Intent(mContext, SearchActivity.class));
                         break;
                     case CONFIG:
-                    case LINE:
-                    case SETTING:
-                        target = SettingActivity.class;
+                        QuickConfigHelper.showApiDialog(mActivity);
                         break;
                     case LOCAL:
-                        target = SettingActivity.class;
+                        startActivity(new Intent(mContext, TransferActivity.class));
                         break;
                     case FAVORITE:
-                        target = CollectActivity.class;
+                        startActivity(new Intent(mContext, CollectActivity.class));
                         break;
                     case PUSH:
-                        target = PushActivity.class;
+                        startActivity(new Intent(mContext, PushActivity.class));
+                        break;
+                    case SETTING:
+                        startActivity(new Intent(mContext, SettingActivity.class));
                         break;
                     default:
                         break;
                 }
-                if (target != null) startActivity(new Intent(mContext, target));
             });
         }
 

@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.ui.fragment;
 
+import android.app.Activity;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -97,7 +98,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private View llHomeMode;
     private TextView tvSourceManage;
     private TextView tvDns;
-    private TextView tvHomeRec;
     private TextView tvHistoryNum;
     private TextView tvHistoryMerge;
     private TextView tvSearchView;
@@ -172,7 +172,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvApiLine = findViewById(R.id.tvApiLine);
         tvHomeApi = findViewById(R.id.tvHomeApi);
         tvDns = findViewById(R.id.tvDns);
-        tvHomeRec = findViewById(R.id.tvHomeRec);
         tvHistoryNum = findViewById(R.id.tvHistoryNum);
         tvHistoryMerge = findViewById(R.id.tvHistoryMerge);
         tvSearchView = findViewById(R.id.tvSearchView);
@@ -184,7 +183,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
         refreshApiLineText();
 
         tvDns.setText(OkGoHelper.dnsHttpsList.get(Hawk.get(HawkConfig.DOH_URL, 0)));
-        tvHomeRec.setText(getHomeRecName(Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC)));
         tvHistoryNum.setText(HistoryHelper.getHistoryNumName(Hawk.get(HawkConfig.HISTORY_NUM, 0)));
         tvHistoryMerge.setText(Hawk.get(HawkConfig.HISTORY_MERGE, false) ? "开启" : "关闭");
         tvSearchView.setText(getSearchView(Hawk.get(HawkConfig.SEARCH_VIEW, 0)));
@@ -338,11 +336,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
                             ApiConfig.get().setSourceBean(value);
                             tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
                             EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HOME_SOURCE_CHANGE));
-                            if (HomeModeController.readSavedMode()
-                                    == HawkConfig.HOME_MODE_OWN) {
-                                Toast.makeText(mContext, R.string.home_mode_own_source_tip,
-                                        Toast.LENGTH_SHORT).show();
-                            }
                         }
 
                         @Override
@@ -693,42 +686,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 dialog.show();
             }
         });
-        findViewById(R.id.llHomeRec).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                FastClickCheckUtil.check(v);
-                int defaultPos = Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC);
-                ArrayList<Integer> types = new ArrayList<>();
-                types.add(0);
-                types.add(1);
-                types.add(2);
-                SelectDialog<Integer> dialog = new SelectDialog<>(mActivity);
-                dialog.setTip("请选择首页列表数据");
-                dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<Integer>() {
-                    @Override
-                    public void click(Integer value, int pos) {
-                        Hawk.put(HawkConfig.HOME_REC, value);
-                        tvHomeRec.setText(getHomeRecName(value));
-                    }
-
-                    @Override
-                    public String getDisplay(Integer val) {
-                        return getHomeRecName(val);
-                    }
-                }, new DiffUtil.ItemCallback<Integer>() {
-                    @Override
-                    public boolean areItemsTheSame(@NonNull @NotNull Integer oldItem, @NonNull @NotNull Integer newItem) {
-                        return oldItem.intValue() == newItem.intValue();
-                    }
-
-                    @Override
-                    public boolean areContentsTheSame(@NonNull @NotNull Integer oldItem, @NonNull @NotNull Integer newItem) {
-                        return oldItem.intValue() == newItem.intValue();
-                    }
-                }, types, defaultPos);
-                dialog.show();
-            }
-        });
         findViewById(R.id.llSearchView).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -942,7 +899,17 @@ public class ModelSettingFragment extends BaseLazyFragment {
      * 保证简介页返回后按「已加载完成」的新配置快照重算右栏。失败则提示「配置未生效」并结束。
      */
     private void applyConfigSilentlyThenReturn() {
-        Toast.makeText(mContext, "配置已保存，正在加载…", Toast.LENGTH_SHORT).show();
+        applyConfigSilentlyThenReturn(mActivity);
+    }
+
+    /**
+     * 配置地址变更后的公共静默生效流程：等待 loadConfig / loadJar 完成后广播
+     * {@link RefreshEvent#TYPE_CONFIG_APPLIED} 并结束设置页；失败则提示「配置未生效」并结束。
+     * 供设置页与首页快捷「配置」弹窗回调复用，不内置任何接口或 URL。
+     */
+    public static void applyConfigSilentlyThenReturn(Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
+        Toast.makeText(activity, "配置已保存，正在加载…", Toast.LENGTH_SHORT).show();
         clearConfigSwitchCache();
         ApiConfig.get().loadConfig(false, new ApiConfig.LoadConfigCallback() {
             @Override
@@ -952,7 +919,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     ApiConfig.get().loadJar(false, spider, new ApiConfig.LoadConfigCallback() {
                         @Override
                         public void success() {
-                            notifyConfigAppliedAndFinish();
+                            notifyConfigAppliedAndFinish(activity);
                         }
 
                         @Override
@@ -963,11 +930,11 @@ public class ModelSettingFragment extends BaseLazyFragment {
                         public void error(String msg) {
                             LOG.i("own-setting-jar-error:" + msg);
                             Toast.makeText(App.getInstance(), "配置未生效", Toast.LENGTH_SHORT).show();
-                            finishSettingSafely();
+                            finishSettingSafely(activity);
                         }
                     });
                 } else {
-                    notifyConfigAppliedAndFinish();
+                    notifyConfigAppliedAndFinish(activity);
                 }
             }
 
@@ -980,22 +947,23 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 LOG.i("own-setting-config-error:" + msg);
                 // 配置拉取/解析失败时明确提示「配置未生效」，避免把无源空态误认为配置成功
                 Toast.makeText(App.getInstance(), "配置未生效", Toast.LENGTH_SHORT).show();
-                finishSettingSafely();
+                finishSettingSafely(activity);
             }
-        }, mActivity);
+        }, activity);
     }
 
     /** 配置与 jar 均已就绪：先广播就绪事件（携带当前 API_URL），再结束设置页。 */
-    private void notifyConfigAppliedAndFinish() {
-        if (mActivity == null || mActivity.isFinishing()) return;
+    private static void notifyConfigAppliedAndFinish(Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
         EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_CONFIG_APPLIED,
                 Hawk.get(HawkConfig.API_URL, "")));
-        finishSettingSafely();
+        finishSettingSafely(activity);
     }
 
-    private void finishSettingSafely() {
-        if (mActivity != null && !mActivity.isFinishing()) {
-            mActivity.finish();
+    private static void finishSettingSafely(Activity activity) {
+        // 仅结束设置页；首页快捷「配置」弹窗复用本流程时不得结束 HomeActivity
+        if (activity instanceof SettingActivity && !activity.isFinishing()) {
+            activity.finish();
         }
     }
 
@@ -1003,7 +971,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
         applyConfigSilentlyThenReturn();
     }
 
-    private void clearConfigSwitchCache() {
+    private static void clearConfigSwitchCache() {
         try {
             SourceViewModel.clearRuntimeCache();
 //            FileUtils.clearSpiderCacheFiles();
@@ -1269,16 +1237,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
     public void onDestroyView() {
         super.onDestroyView();
         SettingActivity.callback = null;
-    }
-
-    String getHomeRecName(int type) {
-        if (type == 1) {
-            return "站点推荐";
-        } else if (type == 2) {
-            return "观看历史";
-        } else {
-            return "豆瓣热播";
-        }
     }
 
     String getSearchView(int type) {

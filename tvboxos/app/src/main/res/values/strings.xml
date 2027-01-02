@@ -53,16 +53,13 @@
     <string name="new_tvbox_info_statement">声明：本应用仅供非商业学习交流使用，不支持任何盗版链接行为，不提供任何播放源接口、订阅地址或网络端口，与其它 TVBox 客户端及配置仓库无关联。</string>
 
     <!-- v3.1.31：自有首页与外源榜浏览 -->
-    <string name="own_home_title">片单 | NEWTVBOX</string>
+    <string name="own_home_title">片单 | New TVbox</string>
     <string name="own_external_search_tip">已按片名搜索，请选择对应条目</string>
-    <string name="own_no_source_tip">未配置播放源，连续单击此处 8 次打开设置</string>
 
     <!-- v3.1.39：主页模式偏好（与进程内解锁态完全独立） -->
     <string name="home_mode_title">主页模式</string>
     <string name="home_mode_tip">请选择主页模式</string>
     <string name="home_mode_own">自有片单</string>
     <string name="home_mode_source">站源主页</string>
-    <string name="home_source_needed_tip">尚未加载播放源配置，连续单击左上角标题 8 次打开设置并配置</string>
     <string name="home_mode_source_empty_tip">该站源暂无分类，已回到自有片单</string>
-    <string name="home_mode_own_source_tip">已选首页站源；切换「主页模式」为站源主页后生效</string>
 </resources>
