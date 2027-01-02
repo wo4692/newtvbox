@@ -18,14 +18,17 @@ import com.github.tvbox.osc.R;
 public final class OwnHomeQuickRow extends LinearLayout {
 
     public enum Quick {
-        HISTORY, SEARCH, FAVORITE, LIVE
+        HISTORY, LIVE, SEARCH, PUSH, FAVORITE, SETTING, TRANSFER
     }
 
     public interface Listener {
         void onQuick(Quick quick);
     }
 
-    private static final Quick[] DEFAULT_QUICKS = {Quick.HISTORY, Quick.SEARCH, Quick.FAVORITE, Quick.LIVE};
+    private static final Quick[] DEFAULT_QUICKS = {
+            Quick.HISTORY, Quick.LIVE, Quick.SEARCH, Quick.PUSH,
+            Quick.FAVORITE, Quick.SETTING, Quick.TRANSFER
+    };
 
     private Listener listener;
 
@@ -58,14 +61,23 @@ public final class OwnHomeQuickRow extends LinearLayout {
                 case HISTORY:
                     addButton("历史", R.drawable.icon_history, quick);
                     break;
+                case LIVE:
+                    addButton("直播", R.drawable.icon_live, quick);
+                    break;
                 case SEARCH:
                     addButton("搜索", R.drawable.icon_search, quick);
+                    break;
+                case PUSH:
+                    addButton("推送", R.drawable.icon_push, quick);
                     break;
                 case FAVORITE:
                     addButton("收藏", R.drawable.icon_collect, quick);
                     break;
-                case LIVE:
-                    addButton("直播", R.drawable.icon_live, quick);
+                case SETTING:
+                    addButton("设置", R.drawable.icon_setting, quick);
+                    break;
+                case TRANSFER:
+                    addButton("传输", R.drawable.icon_transfer, quick);
                     break;
                 default:
                     break;
@@ -98,20 +110,22 @@ public final class OwnHomeQuickRow extends LinearLayout {
         btn.setOrientation(HORIZONTAL);
         btn.setGravity(Gravity.CENTER_VERTICAL);
         btn.setBackgroundResource(R.drawable.shape_user_focus);
+        btn.setClipChildren(false);
+        btn.setClipToPadding(false);
         btn.setFocusable(true);
         btn.setFocusableInTouchMode(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        lp.setMargins(getResources().getDimensionPixelSize(R.dimen.vs_4),
-                getResources().getDimensionPixelSize(R.dimen.vs_4),
-                getResources().getDimensionPixelSize(R.dimen.vs_4),
-                getResources().getDimensionPixelSize(R.dimen.vs_4));
+                LayoutParams.WRAP_CONTENT, getResources().getDimensionPixelSize(R.dimen.vs_90));
+        lp.setMargins(getResources().getDimensionPixelSize(R.dimen.vs_5),
+                getResources().getDimensionPixelSize(R.dimen.vs_5),
+                getResources().getDimensionPixelSize(R.dimen.vs_5),
+                getResources().getDimensionPixelSize(R.dimen.vs_5));
         btn.setLayoutParams(lp);
-        int pad = getResources().getDimensionPixelSize(R.dimen.vs_6);
+        int pad = getResources().getDimensionPixelSize(R.dimen.vs_14);
         btn.setPadding(pad, pad, pad, pad);
 
         ImageView icon = new ImageView(getContext());
-        int iconSize = getResources().getDimensionPixelSize(R.dimen.vs_30);
+        int iconSize = getResources().getDimensionPixelSize(R.dimen.vs_50);
         icon.setLayoutParams(new LinearLayout.LayoutParams(iconSize, iconSize));
         icon.setImageResource(iconRes);
         icon.setAlpha(0.75f);
@@ -120,12 +134,12 @@ public final class OwnHomeQuickRow extends LinearLayout {
         TextView text = new TextView(getContext());
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        tp.setMarginStart(getResources().getDimensionPixelSize(R.dimen.vs_6));
+        tp.setMarginStart(getResources().getDimensionPixelSize(R.dimen.vs_10));
         text.setLayoutParams(tp);
         text.setText(label);
         text.setTextColor(getResources().getColor(R.color.color_CCFFFFFF));
         text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
-                getResources().getDimension(R.dimen.ts_20));
+                getResources().getDimension(R.dimen.ts_28));
         btn.addView(text);
 
         btn.setOnClickListener(v -> {

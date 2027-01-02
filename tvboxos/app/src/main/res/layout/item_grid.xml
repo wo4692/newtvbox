@@ -8,7 +8,7 @@
 
     <FrameLayout
         android:layout_width="@dimen/vs_214"
-        android:layout_height="@dimen/vs_240">
+        android:layout_height="@dimen/vs_280">
 
         <ImageView
             android:id="@+id/ivThumb"
@@ -38,7 +38,7 @@
                 android:paddingRight="@dimen/vs_5"
                 android:singleLine="true"
                 android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_16" />
+                android:textSize="@dimen/ts_20" />
 
             <TextView
                 android:id="@+id/tvArea"
@@ -53,7 +53,7 @@
                 android:paddingRight="@dimen/vs_5"
                 android:singleLine="true"
                 android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_16" />
+                android:textSize="@dimen/ts_20" />
 
             <TextView
                 android:id="@+id/tvLang"
@@ -68,7 +68,7 @@
                 android:paddingRight="@dimen/vs_5"
                 android:singleLine="true"
                 android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_16" />
+                android:textSize="@dimen/ts_20" />
 
         </LinearLayout>
 
@@ -99,7 +99,7 @@
                 android:shadowRadius="3"
                 android:singleLine="true"
                 android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_14" />
+                android:textSize="@dimen/ts_16" />
 
             <TextView
                 android:id="@+id/tvName"
@@ -108,11 +108,11 @@
                 android:background="@drawable/shape_thumb_bottom_name"
                 android:ellipsize="end"
                 android:gravity="center"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:padding="@dimen/vs_5"
                 android:text="Title"
                 android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_16" />
+                android:textSize="@dimen/ts_18" />
 
             <TextView
                 android:id="@+id/tvActor"
@@ -138,8 +138,8 @@
 
             <ImageView
                 android:id="@+id/imageView"
-                android:layout_width="@dimen/vs_60"
-                android:layout_height="@dimen/vs_60"
+                android:layout_width="@dimen/vs_80"
+                android:layout_height="@dimen/vs_80"
                 android:layout_gravity="center"
                 android:layout_marginBottom="@dimen/vs_20"
                 android:src="@drawable/icon_delete" />

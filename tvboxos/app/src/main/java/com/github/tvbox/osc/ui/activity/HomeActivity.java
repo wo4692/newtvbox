@@ -175,6 +175,7 @@ public class HomeActivity extends BaseActivity {
                 currentSelected = sortFocused;
                 mViewPager.setCurrentItem(sortFocused, false);
                 changeTop(sortFocused != 0);
+                applySourceQuickRow();
             }
         }
     };
@@ -221,7 +222,9 @@ public class HomeActivity extends BaseActivity {
         this.sourceQuickRow = findViewById(R.id.sourceQuickRow);
         this.mViewPager = findViewById(R.id.mViewPager);
         this.sourceQuickRow.setQuicks(OwnHomeQuickRow.Quick.HISTORY,
-                OwnHomeQuickRow.Quick.FAVORITE, OwnHomeQuickRow.Quick.LIVE);
+                OwnHomeQuickRow.Quick.LIVE, OwnHomeQuickRow.Quick.SEARCH,
+                OwnHomeQuickRow.Quick.PUSH, OwnHomeQuickRow.Quick.FAVORITE,
+                OwnHomeQuickRow.Quick.SETTING, OwnHomeQuickRow.Quick.TRANSFER);
         this.sourceQuickRow.setNextFocusUp(R.id.mGridView);
         this.sourceQuickRow.setNextFocusDown(R.id.mGridView);
         this.sourceQuickRow.setListener(quick -> {
@@ -229,18 +232,25 @@ public class HomeActivity extends BaseActivity {
             Class<?> target = null;
             if (quick == OwnHomeQuickRow.Quick.HISTORY) {
                 target = HistoryActivity.class;
-            } else if (quick == OwnHomeQuickRow.Quick.FAVORITE) {
-                target = CollectActivity.class;
             } else if (quick == OwnHomeQuickRow.Quick.LIVE) {
                 target = LivePlayActivity.class;
+            } else if (quick == OwnHomeQuickRow.Quick.SEARCH) {
+                target = SearchActivity.class;
+            } else if (quick == OwnHomeQuickRow.Quick.PUSH) {
+                target = PushActivity.class;
+            } else if (quick == OwnHomeQuickRow.Quick.FAVORITE) {
+                target = CollectActivity.class;
+            } else if (quick == OwnHomeQuickRow.Quick.SETTING) {
+                target = SettingActivity.class;
+            } else if (quick == OwnHomeQuickRow.Quick.TRANSFER) {
+                target = TransferActivity.class;
             }
             if (target != null) startActivity(new Intent(mContext, target));
         });
         this.navAdapter = new OwnHomeNavAdapter();
         this.mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 0, false));
-        // 主导航胶囊横向间距收敛为 0dp：胶囊自身左右 vs_20 padding 已保证标题间隔，
-        // 筛选图标由胶囊自身宽度容纳，不再额外留白
-        this.mGridView.setSpacingWithMargins(0, 0);
+        // v3.1.24 基线：主导航胶囊横向间距 10dp
+        this.mGridView.setSpacingWithMargins(0, AutoSizeUtils.dp2px(this.mContext, 10.0f));
         this.mGridView.setAdapter(this.navAdapter);
         navAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
             @Override
@@ -401,10 +411,10 @@ public class HomeActivity extends BaseActivity {
         });
     }
 
-    /** 站源主页模式显示「历史 / 收藏 / 直播」快捷行；自有首页模式隐藏，避免与 OwnHomeFragment.quickRow 重复。 */
+    /** 仅主页显示 v3.1.24 菜单行；进入热播电影等栏目或自有首页模式隐藏。 */
     private void applySourceQuickRow() {
         if (sourceQuickRow == null) return;
-        sourceQuickRow.setVisibility(isManualSourceMode() ? View.VISIBLE : View.GONE);
+        sourceQuickRow.setVisibility(isManualSourceMode() && currentSelected == 0 ? View.VISIBLE : View.GONE);
     }
 
     private void initViewModel() {
@@ -847,7 +857,7 @@ public class HomeActivity extends BaseActivity {
 
     private void refreshTopInfoTextSize() {
         if (tvName == null || tvDate == null) return;
-        tvName.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_24));
+        tvName.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_30));
         tvDate.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_26));
     }
 
